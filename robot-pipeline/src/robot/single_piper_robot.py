@@ -20,8 +20,8 @@
 
 - 动作维度：Follower 单臂 6 关节（``JOINT=6``，joint 空间）+ 1 夹爪（``GRIPPER=1``，gripper 空间）——
   夹爪不拼在关节向量里。
-- 遥操作：``_get_teleop_target()`` 返回 Leader 主臂的 ``[joint..., gripper]`` 交错向量；
-  当前 Leader 夹爪输入固定为张开值 1。
+- 遥操作：``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 Leader 主臂的关节与
+  夹爪段；当前 Leader 夹爪输入固定为张开值 1。
 - 硬件 SDK（pyAgxArm）**仅在机器人端安装**；obs/action 形态由类常量固定（无 profile）。
 """
 
@@ -114,13 +114,12 @@ class SinglePiperRobot(BaseRobot):
         action[:] = values
 
     def _get_teleop_target(self) -> np.ndarray | None:
-        """遥操作接入位：Leader 主臂 → Follower 从臂。
-
-        读 Leader 主臂关节角度并补入固定夹爪值 1，返回公开动作维度的交错 np.ndarray；
-        主臂读取失败/未连接时返回 None（step() 保持原 target_action 不刷新）。
-        """
+        """读取 Leader 主臂关节；读取失败时返回 None。"""
         joint = self.controllers["leader"].get_leader_joint_angles()
-        gripper = 1
         if joint is None:
             return None
-        return np.concatenate([joint, [gripper]]).astype(np.float32)
+        return np.asarray(joint, dtype=np.float32)
+
+    def _get_teleop_gripper(self) -> np.ndarray:
+        """返回 SinglePiper 当前固定张开的 Leader 夹爪目标。"""
+        return np.ones(self.GRIPPER, dtype=np.float32)

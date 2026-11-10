@@ -20,6 +20,7 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
+from robot.base_robot import BaseRobot
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +138,22 @@ class _FollowerController(_RecordingController):
         return self.gripper
 
 
+def _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, *, warns):
+    robot.target_action = np.full(robot.JOINT + robot.GRIPPER, 0.5)
+    expected = robot.target_action.copy()
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    assert robot.enable_teleop()
+    control_state = np.zeros(robot.JOINT + robot.GRIPPER)
+    robot._refresh_teleop_target(control_state)
+    robot._refresh_teleop_target(control_state)
+
+    np.testing.assert_array_equal(robot.target_action, expected)
+    warning_count = len([args for args in warnings if "Ignoring invalid teleop target" in str(args)])
+    assert warning_count == int(warns)
+
+
 @pytest.mark.parametrize(
     ("joint", "torque_ff", "message"),
     [
@@ -232,21 +249,26 @@ def test_dual_piper_routes_joint_reads_and_identifies_failed_arm(piper_modules):
 
 
 @pytest.mark.parametrize(
-    ("side", "joint", "gripper"),
+    ("side", "joint", "gripper", "warns"),
     [
-        ("left", np.zeros(1), 0.25),
-        ("right", np.zeros(1), 0.75),
-        ("left", [10**400] * 6, 0.25),
-        ("left", np.full(6, np.nan), 0.25),
-        ("right", np.full(6, np.inf), 0.75),
-        ("left", np.zeros(6), "invalid"),
-        ("left", np.zeros(6), np.nan),
-        ("right", np.zeros(6), np.inf),
+        ("left", None, 0.25, False),
+        ("left", np.zeros(6), None, False),
+        ("left", np.zeros(1), 0.25, True),
+        ("right", np.zeros(1), 0.75, True),
+        ("left", [10**400] * 6, 0.25, True),
+        ("left", np.full(6, np.nan), 0.25, True),
+        ("right", np.full(6, np.inf), 0.75, True),
+        ("left", np.zeros(6), "invalid", True),
+        ("left", np.zeros(6), np.nan, True),
+        ("right", np.zeros(6), np.inf, True),
     ],
 )
-def test_dual_piper_rejects_invalid_master_state_before_applying_offset(piper_modules, side, joint, gripper):
+def test_dual_piper_rejects_invalid_master_state_before_applying_offset(
+    piper_modules, monkeypatch, side, joint, gripper, warns
+):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
     robot.controllers = {
         "left_master": _MasterController(np.zeros(6), 0.25),
         "right_master": _MasterController(np.zeros(6), 0.75),
@@ -254,22 +276,69 @@ def test_dual_piper_rejects_invalid_master_state_before_applying_offset(piper_mo
     controller = robot.controllers[f"{side}_master"]
     controller.joint = joint
     controller.gripper = gripper
+    _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, warns=warns)
 
-    assert robot._get_teleop_target() is None
 
-
-def test_dual_piper_master_target_applies_offsets_and_interleaves_arms(piper_modules):
+def test_dual_piper_master_target_returns_separate_segments(piper_modules):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    left_joint = np.arange(6, dtype=np.float64)
+    right_joint = np.arange(6, 12, dtype=np.float64)
     robot.controllers = {
-        "left_master": _MasterController(np.arange(6), 0.25),
-        "right_master": _MasterController(np.arange(6, 12), 0.75),
+        "left_master": _MasterController(left_joint, 0.25),
+        "right_master": _MasterController(right_joint, 0.75),
     }
 
-    target = robot._get_teleop_target()
+    joints = robot._get_teleop_target()
+    gripper = robot._get_teleop_gripper()
 
-    assert target.dtype == np.float32
-    np.testing.assert_allclose(target, [0, 1.1, 2, 3, 4, 5, 0.25, 6, 7.1, 8, 9, 10, 11, 0.75])
+    assert joints.dtype == np.float32
+    assert gripper.dtype == np.float32
+    np.testing.assert_allclose(joints, [0, 1.1, 2, 3, 4, 5, 6, 7.1, 8, 9, 10, 11])
+    np.testing.assert_allclose(gripper, [0.25, 0.75])
+    np.testing.assert_array_equal(left_joint, np.arange(6))
+    np.testing.assert_array_equal(right_joint, np.arange(6, 12))
+
+
+@pytest.mark.parametrize(
+    ("side", "joint", "gripper", "warns"),
+    [
+        ("left", None, 0.25, False),
+        ("left", np.zeros(6), None, False),
+        ("right", np.zeros(1), 0.75, True),
+        ("left", [10**400] * 6, 0.25, True),
+        ("left", np.full(6, np.nan), 0.25, True),
+        ("left", np.zeros(6), "invalid", True),
+        ("right", np.zeros(6), np.inf, True),
+    ],
+)
+def test_dual_alicia_invalid_master_segment_keeps_target(dual_alicia_module, monkeypatch, side, joint, gripper, warns):
+    robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
+    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    robot.controllers = {
+        "left_master": _MasterController(np.zeros(6), 0.25),
+        "right_master": _MasterController(np.zeros(6), 0.75),
+    }
+    controller = robot.controllers[f"{side}_master"]
+    controller.joint = joint
+    controller.gripper = gripper
+    _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, warns=warns)
+
+
+@pytest.mark.parametrize(
+    ("joint", "warns"),
+    [
+        (None, False),
+        (np.zeros(1), True),
+        ([10**400] * 6, True),
+        (np.full(6, np.nan), True),
+    ],
+)
+def test_single_piper_invalid_leader_joint_keeps_target(single_piper_module, monkeypatch, joint, warns):
+    robot = single_piper_module.SinglePiperRobot.__new__(single_piper_module.SinglePiperRobot)
+    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    robot.controllers = {"leader": SimpleNamespace(get_leader_joint_angles=lambda: joint)}
+    _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, warns=warns)
 
 
 def test_single_piper_preserves_legacy_home_and_writes_back_normalized_action(single_piper_module):
@@ -313,7 +382,8 @@ def test_dual_alicia_routes_slave_commands_and_master_target(dual_alicia_module)
     action = np.arange(robot.JOINT + robot.GRIPPER, dtype=np.float64)
 
     robot._apply_action(action)
-    target = robot._get_teleop_target()
+    joints = robot._get_teleop_target()
+    gripper = robot._get_teleop_gripper()
 
     np.testing.assert_array_equal(left.joints, [np.arange(6)])
     np.testing.assert_array_equal(right.joints, [np.arange(6, 12)])
@@ -322,4 +392,5 @@ def test_dual_alicia_routes_slave_commands_and_master_target(dual_alicia_module)
     np.testing.assert_allclose(action[:6], np.arange(6) + 0.1)
     np.testing.assert_allclose(action[6:12], np.arange(6, 12) + 0.2)
     np.testing.assert_array_equal(action[12:], [12, 13])
-    np.testing.assert_array_equal(target, [0, 1, 2, 3, 4, 5, 0.25, 6, 7, 8, 9, 10, 11, 0.75])
+    np.testing.assert_array_equal(joints, np.arange(robot.JOINT))
+    np.testing.assert_array_equal(gripper, [0.25, 0.75])

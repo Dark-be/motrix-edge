@@ -20,7 +20,7 @@
 - 布局（``JOINT`` / ``POSE`` / ``GRIPPER`` / 相机 / 共享内存名）由类常量固定，与
   ``DualPiperAdapter`` 协定一致；
 - 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
-  ``_get_teleop_target()`` 返回 master 主手的逐臂 ``[joint..., gripper]`` 交错向量；
+  ``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 master 主手的关节与夹爪段；
 硬件 SDK（pyAgxArm / pyrealsense2 / v4l2）**仅在机器人端安装**。
 """
 
@@ -163,43 +163,16 @@ class DualPiperRobot(BaseRobot):
         return images
 
     def _get_teleop_target(self) -> np.ndarray | None:
-        """遥操作接入位：master 主手 → slave 从手（左→左、右→右）。
-
-        从 master 主手读取并返回公开动作维度的逐臂交错 np.ndarray；主手读取失败/未连接时
-        返回 None（step() 保持原 target_action 不刷新）。
-        """
-        left_joint = self.controllers["left_master"].get_joint()
-        left_gripper = self.controllers["left_master"].get_gripper()
-        right_joint = self.controllers["right_master"].get_joint()
-        right_gripper = self.controllers["right_master"].get_gripper()
-        if left_joint is None or left_gripper is None or right_joint is None or right_gripper is None:
+        """读取左右 master 主手关节；任一读数缺失时返回 None。"""
+        segments = self._read_teleop_joint_segments(("left_master", "right_master"), self.JOINTS_PER_ARM)
+        if segments is None:
             return None
-        try:
-            left_joint = np.asarray(left_joint, dtype=np.float64)
-            right_joint = np.asarray(right_joint, dtype=np.float64)
-            left_gripper = float(left_gripper)
-            right_gripper = float(right_gripper)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        expected_shape = (self.JOINTS_PER_ARM,)
-        if (
-            left_joint.shape != expected_shape
-            or right_joint.shape != expected_shape
-            or not np.all(np.isfinite(left_joint))
-            or not np.all(np.isfinite(right_joint))
-            or not np.isfinite(left_gripper)
-            or not np.isfinite(right_gripper)
-        ):
-            return None
-        left_joint = left_joint.copy()
-        right_joint = right_joint.copy()
+        left_joint, right_joint = segments
         left_joint[1] += 0.1
         right_joint[1] += 0.1
-        return np.concatenate(
-            [
-                left_joint,
-                [left_gripper],
-                right_joint,
-                [right_gripper],
-            ]
-        ).astype(np.float32)
+        return np.concatenate([left_joint, right_joint]).astype(np.float32)
+
+    def _get_teleop_gripper(self) -> np.ndarray | None:
+        """读取左右 master 主手夹爪；任一读数缺失时返回 None。"""
+        values = self._read_teleop_grippers(("left_master", "right_master"))
+        return None if values is None else values.astype(np.float32)

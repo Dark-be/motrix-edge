@@ -18,7 +18,7 @@
 运动学动作由后续 Cartesian MR 接入。布局由类常量固定，当前复用 ``DualPiperAdapter`` 契约。
 
 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
-``_get_teleop_target()`` 返回 master 主手的逐臂 ``[joint..., gripper]`` 交错向量。
+``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 master 主手的关节与夹爪段。
 硬件 SDK（alicia_d_sdk / pyAgxArm / pyrealsense2 / v4l2）**仅在机器人端安装**。
 """
 
@@ -157,22 +157,14 @@ class DualAliciaPiperRobot(BaseRobot):
         action[:] = values
 
     def _get_teleop_target(self) -> np.ndarray | None:
-        """遥操作接入位：master 主手 → slave 从手（左→左、右→右）。
-
-        从 master 主手读取并返回公开动作维度的逐臂交错 np.ndarray；主手读取失败/未连接时
-        返回 None（step() 保持原 target_action 不刷新）。
-        """
-        left_joint = self.controllers["left_master"].get_joint()
-        left_gripper = self.controllers["left_master"].get_gripper()
-        right_joint = self.controllers["right_master"].get_joint()
-        right_gripper = self.controllers["right_master"].get_gripper()
-        if left_joint is None or left_gripper is None or right_joint is None or right_gripper is None:
+        """读取左右 master 主手关节；任一读数缺失时返回 None。"""
+        segments = self._read_teleop_joint_segments(("left_master", "right_master"), self.JOINTS_PER_ARM)
+        if segments is None:
             return None
-        return np.concatenate(
-            [
-                left_joint,
-                [left_gripper],
-                right_joint,
-                [right_gripper],
-            ]
-        ).astype(np.float32)
+        left_joint, right_joint = segments
+        return np.concatenate([left_joint, right_joint]).astype(np.float32)
+
+    def _get_teleop_gripper(self) -> np.ndarray | None:
+        """读取左右 master 主手夹爪；任一读数缺失时返回 None。"""
+        values = self._read_teleop_grippers(("left_master", "right_master"))
+        return None if values is None else values.astype(np.float32)

@@ -502,10 +502,11 @@ def test_public_action_reports_hardware_normalized_command():
     np.testing.assert_allclose(state[robot.KEY_ACTION], expected)
 
 
-def test_legacy_teleop_maps_public_state_to_internal_segments(monkeypatch):
+def test_teleop_maps_joint_and_gripper_segments_atomically(monkeypatch):
     robot = _SingleArmRobot()
-    master = np.array([0.2] * robot.JOINT + [0.6])
-    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+    master = {"joint": np.array([0.2] * robot.JOINT), "gripper": np.array([0.6])}
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master["joint"].copy())
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master["gripper"].copy())
 
     assert robot.enable_teleop(robot.TELEOP_MODE_ABSOLUTE)
     robot._refresh_teleop_target(robot._read_control_state())
@@ -516,17 +517,31 @@ def test_legacy_teleop_maps_public_state_to_internal_segments(monkeypatch):
     robot._refresh_teleop_target(robot.action)
     np.testing.assert_allclose(robot.target_action, robot.action)
 
-    master[:] = [0.5] * robot.JOINT + [0.8]
+    master["joint"][:] = 0.5
+    master["gripper"][:] = 0.8
     robot._refresh_teleop_target(robot.action)
     np.testing.assert_allclose(robot.target_action, [0.6] * robot.JOINT + [0.6])
 
 
-@pytest.mark.parametrize("invalid", [np.array([0.1]), np.full(7, np.nan), np.zeros((1, 7))])
-def test_legacy_teleop_ignores_invalid_master_state_without_repeating_warning(monkeypatch, invalid):
+@pytest.mark.parametrize(
+    ("segment", "invalid"),
+    [
+        ("joint", np.array([0.1])),
+        ("joint", np.full(6, np.nan)),
+        ("joint", np.zeros((1, 6))),
+        ("joint", [10**400] * 6),
+        ("gripper", np.array([np.nan])),
+        ("gripper", np.array([0.1, 0.2])),
+    ],
+)
+def test_teleop_ignores_invalid_segment_without_repeating_warning(monkeypatch, segment, invalid):
     robot = _SingleArmRobot()
     robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
     expected = robot.target_action.copy()
-    monkeypatch.setattr(robot, "_get_teleop_target", lambda: invalid)
+    master = {"joint": np.zeros(robot.JOINT), "gripper": np.array([0.5])}
+    master[segment] = invalid
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master["joint"])
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master["gripper"])
     warnings = []
     monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
 
@@ -537,6 +552,22 @@ def test_legacy_teleop_ignores_invalid_master_state_without_repeating_warning(mo
 
     np.testing.assert_array_equal(robot.target_action, expected)
     assert len([args for args in warnings if "Ignoring invalid teleop target" in str(args)]) == 1
+
+
+@pytest.mark.parametrize("missing", ["joint", "gripper"])
+def test_teleop_keeps_complete_target_when_one_segment_is_missing(monkeypatch, missing):
+    robot = _SingleArmRobot()
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    expected = robot.target_action.copy()
+    master = {"joint": np.zeros(robot.JOINT), "gripper": np.array([0.5])}
+    master[missing] = None
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master["joint"])
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master["gripper"])
+
+    assert robot.enable_teleop()
+    robot._refresh_teleop_target(robot._read_control_state())
+
+    np.testing.assert_array_equal(robot.target_action, expected)
 
 
 def test_legacy_set_target_action_keeps_public_interleaved_contract():
@@ -575,14 +606,39 @@ def test_teleop_delta_rejects_broadcastable_wrong_shape():
     assert robot.target_action is None
 
 
-def test_execute_clips_gripper_without_mutating_public_action():
+def test_execute_clips_gripper_with_warning_without_mutating_public_action(monkeypatch):
     robot = _SingleArmRobot()
     action = np.array([0.2] * robot.JOINT + [1.5])
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
 
+    robot.execute(action)
     robot.execute(action)
 
     np.testing.assert_array_equal(action, [0.2] * robot.JOINT + [1.5])
     np.testing.assert_allclose(robot.target_action, [0.2] * robot.JOINT + [1.0])
+    assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 1
+
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    robot.execute(action)
+    assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 2
+
+
+@pytest.mark.parametrize("operation", ["reset", "safe_stop", "clear_target"])
+def test_target_reset_starts_a_new_gripper_clipping_period(monkeypatch, operation):
+    robot = _SingleArmRobot()
+    action = np.array([0.2] * robot.JOINT + [1.5])
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    robot.execute(action)
+    if operation == "clear_target":
+        robot.set_target_action(None)
+    else:
+        getattr(robot, operation)()
+    robot.execute(action)
+
+    assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 2
 
 
 def test_step_rejects_invalid_initial_hardware_feedback(monkeypatch):
@@ -638,10 +694,12 @@ def test_delta_teleop_after_failed_write_anchors_to_hardware_state(monkeypatch):
 
     observed_joints = np.array([0.4] * robot.JOINT)
     observed_gripper = np.array([0.7])
-    master = np.array([0.9] * robot.JOINT + [0.2])
+    master_joint = np.array([0.9] * robot.JOINT)
+    master_gripper = np.array([0.2])
     monkeypatch.setattr(robot, "get_observation_joint", lambda: observed_joints.copy())
     monkeypatch.setattr(robot, "get_observation_gripper", lambda: observed_gripper.copy())
-    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master_joint.copy())
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master_gripper.copy())
     monkeypatch.setattr(robot, "_apply_action", original_apply)
 
     assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
@@ -660,6 +718,7 @@ def test_teleop_without_master_target_keeps_action_fallback_live(monkeypatch):
     monkeypatch.setattr(robot, "get_observation_joint", lambda: observed_joints.copy())
     monkeypatch.setattr(robot, "get_observation_gripper", lambda: observed_gripper.copy())
     monkeypatch.setattr(robot, "_get_teleop_target", lambda: None)
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: None)
 
     assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
     robot.step()
@@ -678,8 +737,10 @@ def test_teleop_without_master_target_keeps_action_fallback_live(monkeypatch):
 
 def test_delta_anchor_is_not_partially_committed_when_hardware_read_fails(monkeypatch):
     robot = _SingleArmRobot()
-    master = np.array([0.2] * robot.JOINT + [0.6])
-    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+    master_joint = np.array([0.2] * robot.JOINT)
+    master_gripper = np.array([0.6])
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master_joint.copy())
+    monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master_gripper.copy())
 
     def fail_read():
         raise RuntimeError("read failed")

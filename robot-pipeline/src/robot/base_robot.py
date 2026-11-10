@@ -46,8 +46,8 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   遥操作即人工接管，推理让位，返回 False）；``execute()`` / ``reset()`` / ``safe_stop()``
   仍是程控 / 安全优先，执行即结束遥操作。
 - **遥操作**：``teleop_enabled`` 默认 **False**（adapter 通讯控制中暂时均处于 false）；
-  接入位由子类在 ``_get_teleop_target()`` 实现（返回主臂**绝对**扁平读数），``step()`` 仅在
-  开启时刷新 ``target_action``。
+  子类分别用 ``_get_teleop_target()`` / ``_get_teleop_gripper()`` 提供主臂关节与夹爪读数，
+  ``step()`` 仅在开启时刷新 ``target_action``。
 - **两种遥操作模式**（``teleop_mode``）：``absolute`` 主臂绝对位姿直连从臂 target（示教采集）；
   ``delta``（**人工接管**）``target = slave_ref + (master_now − master_ref)``——锚点在接管后
   首拍采样（主臂读数与从臂位姿同一拍），增量恒从 0 开始，从臂不会因主从位姿差突变；关节与
@@ -131,6 +131,7 @@ class BaseRobot:
         self.teleop_master_ref: np.ndarray | None = None  # 主臂锚点读数（delta 模式）
         self.teleop_slave_ref: np.ndarray | None = None  # 从臂锚点位姿（delta 模式，接管瞬间）
         self._teleop_target_error: str | None = None  # 非法主手读数原因（同原因只告警一次）
+        self._gripper_target_clipped = False  # 连续裁剪期间只告警一次，恢复合法范围后复位
 
         # 帧计数（get_observation() 每帧自增；server 组装 standard_obs 时附带）
         self.seq = 0
@@ -329,6 +330,7 @@ class BaseRobot:
         self.target_action = np.concatenate(
             [np.asarray(self.init_joint, dtype=np.float64), np.asarray(self.init_gripper, dtype=np.float64)]
         )
+        self._gripper_target_clipped = False
 
     def execute(self, action: np.ndarray):
         """直接下发兼容动作：逐臂 ``[joint..., gripper]`` → 内部分段目标。"""
@@ -344,6 +346,10 @@ class BaseRobot:
         if not np.all(np.isfinite(joints)) or not np.all(np.isfinite(gripper)):
             raise ValueError(f"{self.name}: action must contain only finite values")
         clipped = np.clip(gripper, 0.0, 1.0)
+        is_clipped = not np.array_equal(clipped, gripper)
+        if is_clipped and not self._gripper_target_clipped:
+            debug_print(self.name, f"gripper target clipped to [0, 1]: {gripper.tolist()}", "WARNING")
+        self._gripper_target_clipped = is_clipped
         self.target_action = np.concatenate([joints, clipped])
 
     def set_target_action(self, target_action: np.ndarray | None) -> None:
@@ -354,6 +360,7 @@ class BaseRobot:
         """
         if target_action is None:
             self.target_action = None
+            self._gripper_target_clipped = False
             return
         self._set_interleaved_target(target_action)
 
@@ -380,6 +387,7 @@ class BaseRobot:
         """
         self.disable_teleop()  # 退出遥操作（含清空增量锚点）
         self.target_action = None  # 清空整条目标：不再下发新目标（保持当前位姿）
+        self._gripper_target_clipped = False
         debug_print(self.name, "Safe stop executed.", "WARNING")
 
     # ---- 遥操作（模式 / 锚点；adapter 通讯控制中暂时均为 False）-------------------------
@@ -451,15 +459,23 @@ class BaseRobot:
         """本拍遥操作 target 刷新（``step()`` 在遥操作开启时调用；主臂读不到 → 保持原 target）。
 
         ``absolute`` 直连主臂读数；``delta`` 走锚点增量——锚点尚未采样时**本拍先采样**
-        （增量恒 0，target = 从臂当前位姿），保证接管瞬间不突变。
+        （增量恒 0，target = 从臂当前位姿），保证接管瞬间不突变。关节与夹爪两段必须同拍
+        读到并通过校验，才会原子替换完整目标。
         """
-        master_now = self._get_teleop_target()
-        if master_now is None:
-            return  # 主臂读取失败 / 未连接：保持原 target，不突变（下一拍重试）
         try:
-            master_now = np.asarray(master_now, dtype=np.float64)
-            if master_now.shape != (self.action_dim(),) or not np.all(np.isfinite(master_now)):
-                raise ValueError(f"expected exactly {self.action_dim()} finite values, got shape {master_now.shape}")
+            master_joint = self._get_teleop_target()
+            master_gripper = self._get_teleop_gripper()
+            if master_joint is None or master_gripper is None:
+                return  # 主臂任一段读取失败 / 未连接：保持原 target，不突变（下一拍重试）
+            master_joint = np.asarray(master_joint, dtype=np.float64)
+            master_gripper = np.asarray(master_gripper, dtype=np.float64)
+            if master_joint.shape != (self.JOINT,) or not np.all(np.isfinite(master_joint)):
+                raise ValueError(f"expected exactly {self.JOINT} finite joint values, got shape {master_joint.shape}")
+            if master_gripper.shape != (self.GRIPPER,) or not np.all(np.isfinite(master_gripper)):
+                raise ValueError(
+                    f"expected exactly {self.GRIPPER} finite gripper values, got shape {master_gripper.shape}"
+                )
+            master_now = self.interleave_state(master_joint, master_gripper)
             self._teleop_target_error = None
             if self.teleop_mode != self.TELEOP_MODE_DELTA:
                 self._set_interleaved_target(master_now)
@@ -468,18 +484,48 @@ class BaseRobot:
                 slave_now = self.interleave_state(control_state[: self.JOINT], control_state[self.JOINT :])
                 self._capture_teleop_anchor(master_now, slave_now)
             self.set_target_action_delta(master_now - self.teleop_master_ref)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             reason = str(exc) or exc.__class__.__name__
             if reason != self._teleop_target_error:
                 self._teleop_target_error = reason
                 debug_print(self.name, f"Ignoring invalid teleop target: {reason}", "WARNING")
 
     def _get_teleop_target(self) -> np.ndarray | None:
-        """遥操作目标源（主臂 → 从臂；返回主臂**绝对**扁平读数）；默认 None（无遥操作源）。
+        """遥操作关节目标源（主臂 → 从臂；返回 ``JOINT`` 维关节读数）；默认 None。
 
         子类实现「读主臂」这一件事即可：``absolute`` / ``delta`` 的差异全部由本基类映射。
         """
         return None
+
+    def _get_teleop_gripper(self) -> np.ndarray | None:
+        """遥操作夹爪目标源（主臂 → 从臂；返回 ``GRIPPER`` 维夹爪读数）；默认 None。"""
+        return None
+
+    def _read_teleop_grippers(self, controller_keys: tuple[str, ...]) -> np.ndarray | None:
+        """按控制器顺序读取主手夹爪；缺失返回 None，非法值交由遥操作入口统一告警。"""
+        values = []
+        for key in controller_keys:
+            value = self.controllers[key].get_gripper()
+            if value is None:
+                return None
+            values.append(value)
+        return np.asarray(values, dtype=np.float64)
+
+    def _read_teleop_joint_segments(
+        self, controller_keys: tuple[str, ...], segment_dim: int
+    ) -> tuple[np.ndarray, ...] | None:
+        """按控制器顺序读取主手关节段并返回独立副本；缺失返回 None，非法值统一告警。"""
+        segments = []
+        expected_shape = (segment_dim,)
+        for key in controller_keys:
+            value = self.controllers[key].get_joint()
+            if value is None:
+                return None
+            segment = np.asarray(value, dtype=np.float64)
+            if segment.shape != expected_shape:
+                raise ValueError(f"master joint shape must be {expected_shape}, got {key}={segment.shape}")
+            segments.append(segment.copy())
+        return tuple(segments)
 
     # ---- 每帧推进 --------------------------------------------------------------------
     def _read_control_state(self) -> np.ndarray:
