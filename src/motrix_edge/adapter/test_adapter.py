@@ -37,6 +37,7 @@ from motrix_edge.adapter.dual_piper_adapter import (
     DUAL_ARM_ACTION_DIM_PER_ARM,
     DUAL_ARM_HOME_QPOS,
     DUAL_ARM_NAMES,
+    DUAL_ARM_POSE_DIM_PER_ARM,
     DUAL_ARM_QPOS_SLICES,
 )
 from motrix_edge.adapter.http_shm_adapter import HttpShmAdapter
@@ -53,7 +54,7 @@ class TestRobotAdapter(HttpShmAdapter):
     ACTION_DIM = DUAL_ARM_ACTION_DIM  # 完整动作维度
     # 臂布局（与 DualPiperAdapter 同一组常量：双臂结构一致，避免两处重复声明）
     ACTION_DIM_PER_ARM = DUAL_ARM_ACTION_DIM_PER_ARM
-    POSE_DIM_PER_ARM = 6  # TestRobot 进程实际发布每臂 xyz+rpy
+    POSE_DIM_PER_ARM = DUAL_ARM_POSE_DIM_PER_ARM
     ARM_NAMES = DUAL_ARM_NAMES
     ARM_QPOS_SLICES = DUAL_ARM_QPOS_SLICES
     HOME_QPOS = DUAL_ARM_HOME_QPOS

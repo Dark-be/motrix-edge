@@ -33,6 +33,7 @@ DUAL_ARM_NAMES = ("left", "right")
 DUAL_ARM_QPOS_SLICES = {"left": slice(0, 7), "right": slice(7, 14)}
 DUAL_ARM_ACTION_DIM = 14
 DUAL_ARM_ACTION_DIM_PER_ARM = 7
+DUAL_ARM_POSE_DIM_PER_ARM = 6
 DUAL_ARM_HOME_QPOS = [0.0] * DUAL_ARM_ACTION_DIM
 
 
@@ -47,6 +48,7 @@ class DualPiperAdapter(HttpShmAdapter):
     # 双臂 Piper：左 + 右臂，各 6 关节 + 1 夹爪 = 7，共 14
     ACTION_DIM = DUAL_ARM_ACTION_DIM
     ACTION_DIM_PER_ARM = DUAL_ARM_ACTION_DIM_PER_ARM  # 运行时 action_dim = 启用臂数 × 7
+    POSE_DIM_PER_ARM = DUAL_ARM_POSE_DIM_PER_ARM  # 运行时 pose_dim = 启用臂数 × 6
     # 臂布局（基类 configure / _select_qpos / _expand_action 消费）
     ARM_NAMES = DUAL_ARM_NAMES  # 物理顺序臂名
     ARM_QPOS_SLICES = DUAL_ARM_QPOS_SLICES  # 臂名 → qpos 切片

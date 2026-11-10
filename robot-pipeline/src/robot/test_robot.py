@@ -14,8 +14,9 @@
 
 """TestRobot —— 虚拟测试机器人（**无硬件依赖**，离线联调 Edge 侧 TestRobotAdapter）。
 
-结构对齐 ``DualPiperRobot``：**只做装配（控制器 + 相机）、取数与关节/夹爪下发**。虚拟 FK
-在 ``TestArmController``（位姿 = ``POSE_MAP @ q`` 线性映射）；位姿目标由后续 Cartesian MR 接入。
+结构对齐 ``DualPiperRobot``：**只做装配（控制器 + 相机）、取数与关节 / 夹爪下发**。虚拟运动学
+（FK / IK / 限速域）在 ``TestArmController``（位姿 = ``POSE_MAP @ q`` 线性映射），供位姿观测与
+测试内显式开启 Cartesian 的子类复用；生产 ``TestRobot`` 不广告 ``pose`` / ``pose_delta``。
 
 - **控制器**：左/右臂 ``TestArmController``（内部有界随机游走，模拟关节反馈 + 虚拟运动学）；
 - **视觉传感器**：3 相机 ``TestVisionSensor``（每帧生成移动 RGB 渐变，JPEG 输出）；
@@ -27,7 +28,7 @@ import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 
-from robot.base_robot import BaseRobot
+from robot.base_robot import BaseRobot, CartesianActionError
 from robot.controller.test_arm_controller import TestArmController  # noqa: E402
 from robot.sensor.test_vision_sensor import TestVisionSensor  # noqa: E402
 
@@ -49,8 +50,10 @@ class TestRobot(BaseRobot):
     ARM_NAMES = ("left", "right")
     ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
     JOINTS_PER_ARM = 6  # 每臂关节数（joint 空间每臂维度）
+    POSE_DIM_PER_ARM = 6  # 每臂位姿维数（xyz + rpy）
     # 末端位姿：每臂 6 维（xyz + rpy），双臂共 12（对齐 TestRobotAdapter.POSE_DIM_PER_ARM = 6）
     POSE = 12
+    # 虚拟 FK/IK 供离线契约测试复用，但 test_robot 不是 Piper，公开动作能力沿用基类的 joint / gripper。
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     SHM_NAME = "test_robot_obs"
@@ -70,9 +73,9 @@ class TestRobot(BaseRobot):
         }
         self._pose_read_error: str | None = None  # 位姿不可用原因（同原因只告警一条，不刷屏）
 
-    # ---- 取数：关节反馈 / 末端位姿（同一拍关节角正解）----------------------------------
+    # ---- 取数：关节 qpos / 末端位姿（同一拍关节角正解）----------------------------------
     def get_observation_joint(self) -> np.ndarray:
-        """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）：“读取”退化为控制器内部状态（虚拟随机游走）。"""
+        """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）：“读取”退化为控制器内部状态。"""
         return self._read_joints()
 
     def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
@@ -91,23 +94,76 @@ class TestRobot(BaseRobot):
                 debug_print(self.name, f"pose unavailable ({reason}); rejecting observation frame", "WARNING")
             return np.full(self.POSE, np.nan)
         self._pose_read_error = None  # 恢复正常：下次失败重新告警一条
-        arms = joints.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
+        return self._pose_of_joints(joints)
+
+    def _pose_of_joints(self, joints: np.ndarray) -> np.ndarray:
+        """逐臂虚拟正解 → 扁平位姿（``POSE`` 维）；关节值非法 → NaN 向量。"""
+        values = np.asarray(joints, dtype=np.float64).reshape(-1)
+        if values.shape != (self.JOINT,) or not np.all(np.isfinite(values)):
+            return np.full(self.POSE, np.nan)
+        arms = values.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
         return np.concatenate([TestArmController.joint_to_pose(arm) for arm in arms])
+
+    def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """**目标位姿** = ``FK(关节段目标)``（与 ``get_observation_pose()`` 同一套虚拟正解）。"""
+        target = self._target_joints() if joints is None else np.asarray(joints, dtype=np.float64)
+        return self._pose_of_joints(target)
 
     # ---- 下发：关节段（限速跟踪）/ 夹爪段（直接跟随）------------------------------
     def _apply_action(self, action: np.ndarray):
-        """把底层执行向量 ``[关节段 | 夹爪段]`` 逐臂下发（控制线程每拍；关节限速已在 ``step()`` 完成）。"""
+        """把底层目标向量 ``[关节段 | 夹爪段]`` 逐臂下发（控制线程每拍；限速已在 ``step()`` 完成）。"""
         values = np.asarray(action, dtype=np.float64).reshape(-1)
         expected = self.JOINT + self.GRIPPER
         if values.shape != (expected,) or not np.all(np.isfinite(values)):
             raise ValueError(f"{self.name}: hardware action must contain exactly {expected} finite values")
         for index, arm in enumerate(self.ARM_NAMES):
             start = index * self.JOINTS_PER_ARM
-            joint_slice = slice(start, start + self.JOINTS_PER_ARM)
             controller = self._controller_for_arm(arm)
+            joint_slice = slice(start, start + self.JOINTS_PER_ARM)
             values[joint_slice] = controller.set_joint(values[joint_slice].copy())
             controller.set_gripper(float(values[self.JOINT + index]))
         action[:] = values
+
+    def _prepare_target(
+        self,
+        values: np.ndarray,
+        kind: str | None,
+        *,
+        scope: list[str] | None = None,
+        seed: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """准备**关节段目标**：``joint`` 直通；``pose`` / ``pose_delta`` 逐臂解算（虚拟线性运动学）。
+
+        ``pose_delta`` 由基类叠加成绝对目标位姿（基准 = 关节段目标的正解位姿）后再解算。
+        """
+        space = self.normalize_action_space(kind)
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        if space == self.ACTION_SPACE_JOINT:
+            if values.shape != (self.JOINT,):
+                raise ValueError(f"{self.name}: joint action dim {values.shape[0]} != JOINT {self.JOINT}")
+            return values
+        start_joints = self._target_joints() if seed is None else np.asarray(seed, dtype=np.float64).reshape(-1)
+        target = self._absolute_pose_target(space, values, seed=start_joints)
+        return self._solve_pose(target, start_joints, scope=scope)
+
+    def _solve_pose(self, pose: np.ndarray, seed: np.ndarray, *, scope: list[str] | None = None) -> np.ndarray:
+        """绝对目标位姿（每臂 ``xyz + rpy``）→ 关节段目标（逐臂虚拟逆解，起点 ``seed``）。"""
+        start_joints = np.asarray(seed, dtype=np.float64).reshape(-1)
+        home = np.asarray(self.init_joint, dtype=np.float64).reshape(-1)
+        solved = start_joints.copy()
+        selected = set(self.ARM_NAMES if scope is None else scope)
+        for index, arm in enumerate(self.ARM_NAMES):
+            if arm not in selected:
+                continue
+            start = index * self.POSE_DIM_PER_ARM
+            joint_start = index * self.JOINTS_PER_ARM
+            span = slice(joint_start, joint_start + self.JOINTS_PER_ARM)
+            block = pose[start : start + self.POSE_DIM_PER_ARM]
+            result = TestArmController.pose_to_joint(block, start_joints[span], fallback_seeds=(home[span],))
+            if not result.ok:
+                raise CartesianActionError(f"{self.name}: {arm} arm pose target rejected ({result.describe()})")
+            solved[span] = np.asarray(result.q, dtype=np.float64)
+        return solved
 
     def connect(self):
         """连接 test 控制器与视觉传感器（虚拟，无硬件）。"""

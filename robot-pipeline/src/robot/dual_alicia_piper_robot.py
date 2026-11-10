@@ -15,7 +15,8 @@
 """DualAliciaPiperRobot —— Alicia 主手 + Piper 从手 + 3 相机的真实双臂机器人。
 
 **机器人类只做两件事**：装配硬件（``connect`` / ``disconnect``）与**取数 / 转发关节和夹爪目标**。
-运动学动作由后续 Cartesian MR 接入。布局由类常量固定，当前复用 ``DualPiperAdapter`` 契约。
+当前发布同拍 FK 位姿观测，但不声明 ``pose`` / ``pose_delta`` 动作空间。布局由类常量固定，当前复用
+``DualPiperAdapter`` 契约。
 
 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
 ``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 master 主手的关节与夹爪段。
@@ -51,6 +52,8 @@ class DualAliciaPiperRobot(BaseRobot):
     ARM_NAMES = ("left", "right")
     ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
     JOINTS_PER_ARM = 6
+    POSE_DIM_PER_ARM = 6
+    POSE = 12  # 两个 slave 从臂的实测末端位姿（每臂 xyz + rpy）
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     SHM_NAME = "dual_piper_obs"
@@ -77,6 +80,7 @@ class DualAliciaPiperRobot(BaseRobot):
             "cam_left_wrist": Cv2Sensor("cam_left_wrist"),
             "cam_right_wrist": Cv2Sensor("cam_right_wrist"),
         }
+        self._pose_read_error: str | None = None  # 位姿不可用原因（同原因只告警一条，不刷屏）
 
     def connect(self):
         """连接真实双臂 SDK：master 主手（遥操作输入）+ slave 从手（执行） + 相机。
@@ -163,6 +167,25 @@ class DualAliciaPiperRobot(BaseRobot):
             return None
         left_joint, right_joint = segments
         return np.concatenate([left_joint, right_joint]).astype(np.float32)
+
+    def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """两个 slave 从臂的末端位姿，由同拍关节角通过 Piper 静态 FK 得到。
+
+        关节读数缺失 / 非法时返回 NaN 向量，由基类拒绝本帧；同一原因只告警一次。
+        """
+        try:
+            joints = self._read_joints() if joints is None else np.asarray(joints, dtype=np.float64).reshape(-1)
+            if joints.shape != (self.JOINT,) or not np.all(np.isfinite(joints)):
+                raise ValueError(f"joint reading invalid (dim={joints.shape[0]})")
+        except Exception as exc:  # noqa: BLE001 读数不可用：本拍不出位姿，下一拍重试
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._pose_read_error:
+                self._pose_read_error = reason
+                debug_print(self.name, f"pose unavailable ({reason}); rejecting observation frame", "WARNING")
+            return np.full(self.POSE, np.nan)
+        self._pose_read_error = None
+        arms = joints.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
+        return np.concatenate([PiperController.joint_to_pose(arm) for arm in arms])
 
     def _get_teleop_gripper(self) -> np.ndarray | None:
         """读取左右 master 主手夹爪；任一读数缺失时返回 None。"""

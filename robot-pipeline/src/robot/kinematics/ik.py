@@ -34,6 +34,7 @@ from .piper import PiperKinematics
 from .transforms import validate_pose7
 
 _MAX_DAMPING = float(np.sqrt(np.finfo(np.float64).max))
+IK_CONFIG_KEYS = frozenset({"pos_tol", "rot_tol", "max_iters", "damping", "step_size"})
 
 
 @dataclass(frozen=True)

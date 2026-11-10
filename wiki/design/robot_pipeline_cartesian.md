@@ -1,11 +1,13 @@
-# robot-pipeline 位姿动作（运动学基础）
+# robot-pipeline 位姿动作（求解器）
 
 ## 摘要
 
 Piper 的位姿能力建立在 MotrixSim 与官方 URDF 转换的 MJCF 上。正解、雅可比、逆解和软关节
 限位共享同一模型；不再维护一套简化 DH。新运行时控制链路只下发关节目标，不切换到 SDK 的 `move_p` 模式（历史
-`set_pose()` / `set_position()` 兼容入口除外）。本阶段只提供运动学基础，
-`observations/pose` 发布、动作布局和 Edge 契约由后续 robot 栈接入；接入前保持 `pose_dim = 0`。
+`set_pose()` / `set_position()` 兼容入口除外）。`dual_piper` 与 `dual_alicia_piper` 发布同模型的
+Piper FK 位姿，离线 `test_robot` 发布虚拟模型位姿；只有 `dual_piper` 声明 `pose` / `pose_delta`
+动作布局，未声明这些空间的机器人不会广告位姿动作。测试内显式子类复用 `test_robot` 的虚拟 FK/IK
+验证通用 Cartesian 契约，不改变其生产能力声明。
 
 ## 目标与约束
 
@@ -50,6 +52,15 @@ MotrixSim 负责迭代，`max_iters`、`step_size` 和 `damping` 直接遵循其
 -   `joint_limit`：MotrixSim 候选解超出 SDK 软限位；
 -   `stalled`：MotrixSim 求解异常或返回无效结果；
 -   `max_iters`：达到迭代上限仍未满足容差。
+
+## 位姿增量（`pose_delta`）
+
+`pose_delta` 以**当前关节段目标的 FK 位姿**为基准，而不是以实测位姿为基准：底层 MIT 力矩控制下，
+实测关节会持续落后目标；若每次把增量叠在实测位姿上，稳态误差会被重复写入新目标并逐步累积。
+
+处理一条命令时，机器人只取得一次 `[joint | gripper]` 目标快照；该快照的关节段同时用于 FK 基准和
+IK seed。位置分量直接相加，RPY 分量相加后归一化到 `[-π, π)`，再执行一次静态逆解。任一步失败都不
+提交候选目标。
 
 ## 控制器边界
 

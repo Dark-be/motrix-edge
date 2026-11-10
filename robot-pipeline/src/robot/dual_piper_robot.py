@@ -14,13 +14,20 @@
 
 """DualPiperRobot —— 真实双臂 Piper 机器人（master 主手 + slave 从手 + 3 相机）。
 
-**机器人类只做两件事**：装配硬件（``connect`` / ``disconnect``）与**取数 / 转发关节和夹爪目标**。
-运动学动作由后续 Cartesian MR 接入。
+**机器人类只做两件事**：装配硬件（``connect`` / ``disconnect``）与**取数 / 转发目标**——位姿目标或
+关节角度目标都由本层逐臂交给 ``PiperController``；运动学（FK / 姿态求解 / 限位）全在控制器里，
+机器人层不碰解算细节（见 ``wiki/design/robot_pipeline_action_spaces.md``）。
 
 - 布局（``JOINT`` / ``POSE`` / ``GRIPPER`` / 相机 / 共享内存名）由类常量固定，与
   ``DualPiperAdapter`` 协定一致；
-- 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
-  ``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 master 主手的关节与夹爪段；
+- 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；接入位见
+  ``_get_teleop_target()`` / ``_get_teleop_gripper()``（master 主手 → slave 从手）；
+- 位姿动作：``layout="pose"``（每臂 ``xyz + rpy``，长度 12）由本层解算成关节目标
+  （``PiperController.pose_to_joint``，静态纯函数），仍走 MIT 关节通路（**不经 ``move_p``**）；
+  位姿观测由同一模型的静态正解给出（与解算同源）；
+- 配置 ``robot.cartesian.ik``（求解参数）在这里解析后直接用于解算（限位无需配置：解算与下发
+  共用 ``PIPER_JOINT_LIMITS``）。
+
 硬件 SDK（pyAgxArm / pyrealsense2 / v4l2）**仅在机器人端安装**。
 """
 
@@ -28,8 +35,9 @@ import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 
-from robot.base_robot import BaseRobot
+from robot.base_robot import BaseRobot, CartesianActionError
 from robot.controller.piper_controller import PiperController  # noqa: E402
+from robot.kinematics import IK_CONFIG_KEYS
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
 
@@ -55,13 +63,35 @@ class DualPiperRobot(BaseRobot):
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）
 
     # ---- 臂接线：左/右臂各一个 PiperController（执行）----
-    # 本类只负责关节 / 夹爪取数与下发；位姿动作由后续 Cartesian MR 接入。
+    # 本类只管两件事：**取数**（get_observation_joint / get_observation_gripper）与**下发**；位姿目标在这里
+    # 解算成关节角（:meth:`PiperController.pose_to_joint`，静态）后与 ``joint`` 目标走同一条控制通路。
     ARM_NAMES = ("left", "right")
     ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
     JOINTS_PER_ARM = 6  # 每臂关节数（joint 空间每臂维度）
+    POSE_DIM_PER_ARM = 6  # 每臂位姿维数（xyz + rpy）
+    # 每臂 6 维 ``xyz + rpy``（米 / 弧度，法兰坐标系），双臂共 12——由控制器的静态正解算出后写进
+    # ``observations/pose``（与关节角同一拍，机器人始终提供位姿）。
+    POSE = 12
+
+    # 动作空间：关节（每臂 6 关节角）/ 位姿（每臂 xyz + rpy，绝对）/ 位姿增量 /
+    # 夹爪（每臂 1）——位姿（增量）由控制器的静态求解器解算
+    ACTION_SPACES = (
+        BaseRobot.ACTION_SPACE_JOINT,
+        BaseRobot.ACTION_SPACE_POSE,
+        BaseRobot.ACTION_SPACE_POSE_DELTA,
+        BaseRobot.ACTION_SPACE_GRIPPER,
+    )
 
     def __init__(self, robot_config: dict | None = None):
         super().__init__(robot_config)
+        # 位姿动作的求解参数（``robot.cartesian.ik``，可选）：解算在本层做，参数就放在本层
+        self.ik_config = dict((self.robot_config.get("cartesian") or {}).get("ik") or {})
+        unknown_ik_keys = sorted(set(self.ik_config) - IK_CONFIG_KEYS)
+        if unknown_ik_keys:
+            raise ValueError(
+                f"{self.name}: robot.cartesian.ik has unknown keys {unknown_ik_keys}"
+                f" (available: {sorted(IK_CONFIG_KEYS)})"
+            )
         self.ports = self._required_devices("ports", self.PORT_ROLES)
         self.camera_devices = self._required_devices("cameras", self.IMAGE_NAMES)  # 三路均为 RealSense
         # ---- 控制器 / 传感器接入位（硬件 SDK 仅在机器人端；接入时实例化）----
@@ -76,8 +106,9 @@ class DualPiperRobot(BaseRobot):
             "right_master": PiperController("right_master"),
         }
         self.sensors: dict = {name: RealsenseSensor(name) for name in self.IMAGE_NAMES}
+        self._pose_read_error: str | None = None  # 位姿不可用原因（同原因只告警一条，不刷屏）
 
-    # ---- 取数：关节反馈（末端位姿由后续 Cartesian MR 接入）-----------------------------
+    # ---- 取数：关节 qpos / 末端位姿（同一拍关节角正解）----------------------------------
     def get_observation_joint(self) -> np.ndarray:
         """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）——逐臂 ``get_joint``，顺序对齐 ``ARM_NAMES``。
 
@@ -86,6 +117,47 @@ class DualPiperRobot(BaseRobot):
         （``None``）→ ``RuntimeError``（本拍没有可信观测，不拿半个观测充数）。
         """
         return self._read_joints()
+
+    def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """末端位姿（扁平 ``POSE`` 维：各臂 ``xyz + rpy``）——由**同一拍关节角**正解。
+
+        与位姿目标的解算共用同一 MotrixSim 模型，所以「读到的」与「下发的」同系可直接比对。
+        关节读数缺失 / 非法 → **NaN 向量**（而非 ``None``）：基类会拒绝该帧，避免发布坏位姿或
+        留用上一帧旧值；同一原因只告警一条（30Hz 不刷屏）。
+        """
+        try:
+            joints = self._read_joints() if joints is None else np.asarray(joints, dtype=np.float64).reshape(-1)
+            if joints.shape != (self.JOINT,) or not np.all(np.isfinite(joints)):
+                raise ValueError(f"joint reading invalid (dim={joints.shape[0]})")
+        except Exception as exc:  # noqa: BLE001 读数不可用：本拍不出位姿，下一拍重试
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._pose_read_error:
+                self._pose_read_error = reason
+                debug_print(self.name, f"pose unavailable ({reason}); rejecting observation frame", "WARNING")
+            return np.full(self.POSE, np.nan)
+        self._pose_read_error = None  # 恢复正常：下次失败重新告警一条
+        return self._pose_of_joints(joints)
+
+    def _pose_of_joints(self, joints: np.ndarray) -> np.ndarray:
+        """逐臂静态正解 → 扁平位姿（``POSE`` 维）；关节值非法 → NaN 向量（基类拒绝该帧）。
+
+        实测位姿（``get_observation_pose(joints)``）与目标位姿（``get_target_pose()``）共用这一个
+        换算层，保证「读到的」与「下发的目标」严格同系（同一 ``PiperKinematics`` 模型）。
+        """
+        values = np.asarray(joints, dtype=np.float64).reshape(-1)
+        if values.shape != (self.JOINT,) or not np.all(np.isfinite(values)):
+            return np.full(self.POSE, np.nan)
+        arms = values.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
+        return np.concatenate([PiperController.joint_to_pose(arm) for arm in arms])
+
+    def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """**目标位姿** = ``FK(关节段目标)``（每臂 ``xyz + rpy``，法兰系，米 / 弧度）。
+
+        与 ``get_observation_pose()`` 同一套静态正解；调用方可传入本条命令已经取得的关节目标
+        快照，未传时才读取 ``_target_joints()``。因此与 ``observations/pose`` 同系可比。
+        """
+        target = self._target_joints() if joints is None else np.asarray(joints, dtype=np.float64)
+        return self._pose_of_joints(target)
 
     # ---- 下发：关节段（限速跟踪）/ 夹爪段（直接跟随）----------------------------------
     def _apply_action(self, action: np.ndarray):
@@ -104,11 +176,60 @@ class DualPiperRobot(BaseRobot):
             if grip < self.GRIPPER_DEADZONE:
                 grip = 0.0
             controller = self._controller_for_arm(arm)
-            # 控制器返回软限位后的真实下发值；与夹爪死区结果一起写回本拍候选 action。
             values[joint_slice] = controller.set_joint(values[joint_slice].copy())
             values[self.JOINT + index] = grip
             controller.set_gripper(grip)
         action[:] = values
+
+    def _prepare_target(
+        self,
+        values: np.ndarray,
+        kind: str | None,
+        *,
+        scope: list[str] | None = None,
+        seed: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """准备**关节段目标**：``joint`` 直通；``pose`` / ``pose_delta`` 逐臂解算（本层编排）。
+
+        ``pose_delta`` 先由基类 ``_absolute_pose_target()`` 叠成**绝对目标位姿**（基准 = 关节段
+        目标的**正解**位姿，不是实测位姿），再与 ``pose`` 走同一条解算路径。解算起点：``pose``
+        用当前指令位置（保持既有行为）、``pose_delta`` 用关节段目标（增量是相对目标的，起点也用
+        目标才不甩关节）；兜底 ``init_joint`` 段。解算失败 → ``CartesianActionError``
+        （robot server → 422）且**不改既有目标**。
+        """
+        space = self.normalize_action_space(kind)
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        if space == self.ACTION_SPACE_JOINT:
+            if values.shape != (self.JOINT,):
+                raise ValueError(f"{self.name}: joint action dim {values.shape[0]} != JOINT {self.JOINT}")
+            return values
+        start_joints = self._target_joints() if seed is None else np.asarray(seed, dtype=np.float64).reshape(-1)
+        target = self._absolute_pose_target(space, values, seed=start_joints)
+        return self._solve_pose(target, start_joints, scope=scope)
+
+    def _solve_pose(self, pose: np.ndarray, seed: np.ndarray, *, scope: list[str] | None = None) -> np.ndarray:
+        """绝对目标位姿（每臂 ``xyz + rpy``）→ 关节段目标（逐臂静态逆解，起点 ``seed``）。
+
+        逆解在**控制线程**里、每条命令只做一次（不进 30Hz 控制拍）；失败只影响该条命令。
+        """
+        start_joints = np.asarray(seed, dtype=np.float64).reshape(-1)
+        home = np.asarray(self.init_joint, dtype=np.float64).reshape(-1)
+        solved = start_joints.copy()
+        selected = set(self.ARM_NAMES if scope is None else scope)
+        for index, arm in enumerate(self.ARM_NAMES):
+            if arm not in selected:
+                continue
+            start = index * self.POSE_DIM_PER_ARM
+            joint_start = index * self.JOINTS_PER_ARM
+            span = slice(joint_start, joint_start + self.JOINTS_PER_ARM)
+            block = pose[start : start + self.POSE_DIM_PER_ARM]
+            result = PiperController.pose_to_joint(
+                block, start_joints[span], fallback_seeds=(home[span],), **self.ik_config
+            )
+            if not result.ok:
+                raise CartesianActionError(f"{self.name}: {arm} arm pose target rejected ({result.describe()})")
+            solved[span] = np.asarray(result.q, dtype=np.float64)
+        return solved
 
     def connect(self):
         """连接真实双臂 SDK：master 主手（遥操作输入）+ slave 从手（执行） + 3 路 RealSense。
@@ -163,7 +284,11 @@ class DualPiperRobot(BaseRobot):
         return images
 
     def _get_teleop_target(self) -> np.ndarray | None:
-        """读取左右 master 主手关节；任一读数缺失时返回 None。"""
+        """遥操作**关节段**接入位：master 主手 → slave 从手（左→左、右→右）。
+
+        返回扁平 ``JOINT`` 维主臂关节角；主手读取失败 / 未连接时返回 None
+        （step() 保持原 target 不刷新）。
+        """
         segments = self._read_teleop_joint_segments(("left_master", "right_master"), self.JOINTS_PER_ARM)
         if segments is None:
             return None
@@ -173,6 +298,6 @@ class DualPiperRobot(BaseRobot):
         return np.concatenate([left_joint, right_joint]).astype(np.float32)
 
     def _get_teleop_gripper(self) -> np.ndarray | None:
-        """读取左右 master 主手夹爪；任一读数缺失时返回 None。"""
+        """遥操作**夹爪段**接入位：master 主手夹爪读数（每臂 1 维）；读不到 → None。"""
         values = self._read_teleop_grippers(("left_master", "right_master"))
         return None if values is None else values.astype(np.float32)

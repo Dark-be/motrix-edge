@@ -195,11 +195,9 @@ adapter:
 | POST | `/v1/capture/sync`                      | `{meta}`                   | `{status}`                                                                          |
 | POST | `/v1/capture/start` / `/v1/capture/end` | —                          | `{status}`                                                                          |
 
-`layout` 是每臂块内的段序列，当前只宣告已实现的 `joint`、`gripper`及两者排列；
-省略时按 `joint+gripper` 解释历史公开交错向量，纯关节下发须显式指定 `layout="joint"`。
-`arms` 给出有序物理臂作用域；省略时按 discover 的 `state_arms` 控制全部臂，显式作用域
-只更新所列臂。可用布局与段宽度由 discover 的 `action_layouts` 权威声明；未知 layout、
-重复 / 未知臂或维度不匹配均返回 422，且不修改任何目标。位姿 layout 不在本契约内。
+`layout` / `arms` 的请求语义、`action_layouts` 词表、历史缺省值与 422 错误行为统一见
+[robot-pipeline 下发动作布局契约](./robot_pipeline_action_layouts.md)，本文不再复述。该 robot HTTP
+契约已包含 `pose` / `pose_delta`；这不表示 Edge 公共动作 API 已暴露笛卡尔布局，后者属于独立边界。
 
 -   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把观测（qpos + 目标
     action + raw RGB 图像）写入共享内存（`ObsShmWriter`），adapter 经 `ObsShmReader` 读取并

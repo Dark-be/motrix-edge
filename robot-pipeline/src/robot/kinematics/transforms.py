@@ -19,6 +19,12 @@ from __future__ import annotations
 import numpy as np
 
 
+def wrap_angles(angles: np.ndarray) -> np.ndarray:
+    """将 Edge RPY 角度归一化到 ``[-pi, pi)``。"""
+    values = np.asarray(angles, dtype=np.float64)
+    return (values + np.pi) % (2.0 * np.pi) - np.pi
+
+
 def _pose7_values(pose: np.ndarray) -> np.ndarray:
     values = np.asarray(pose, dtype=np.float64).reshape(-1)
     if values.shape != (7,) or not np.all(np.isfinite(values)):

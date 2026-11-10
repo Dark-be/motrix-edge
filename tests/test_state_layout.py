@@ -19,7 +19,8 @@
 - ``observations/qpos``（状态）与 ``action``（实际执行指令）**同维同布局**——每臂「**值 + 夹爪**」交错
   （双臂 7 + 7 = 14、单臂 7）；夹爪**不再单独成观测键**，就是每臂块的末位；
 - 逐维含义由 ``state_layout()`` 自描述（``{index, arm, kind, name}``）；
-- 本 MR 只声明并执行 ``joint`` / ``gripper`` 段；笛卡尔布局由后续 MR 接入。
+- ``dual_piper`` 声明并执行 ``pose`` / ``pose_delta``；非 Piper 机器人保持 ``joint`` / ``gripper``，
+  不得因共享基类或测试用虚拟运动学而意外广告 Cartesian 能力。
 
 硬件 SDK 只装在机器人端；本文件由 ``_stub_hardware_sdks()`` 注入离线占位模块。
 """
@@ -154,6 +155,20 @@ def _commit_now(commit):
     commit()
 
 
+def _cartesian_test_robot(module, *, grippers=(0.2, 0.8)):
+    """用显式测试子类开启虚拟 Cartesian 后端，不改变生产 TestRobot 的公开能力。"""
+
+    class CartesianTestRobot(module.TestRobot):
+        ACTION_SPACES = (
+            module.BaseRobot.ACTION_SPACE_JOINT,
+            module.BaseRobot.ACTION_SPACE_POSE,
+            module.BaseRobot.ACTION_SPACE_POSE_DELTA,
+            module.BaseRobot.ACTION_SPACE_GRIPPER,
+        )
+
+    return CartesianTestRobot({"init_joint": [0.0] * 12, "init_gripper": list(grippers)})
+
+
 # ---- 状态 / 实际执行向量：每臂「值 + 夹爪」--------------------------------------
 
 
@@ -199,6 +214,58 @@ def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_pi
         robot._apply_action(np.concatenate([np.zeros(12), [np.nan, 0.5]]))
 
     assert [left.gripper, right.gripper] == [1.0, 1.0]
+
+
+def test_dual_alicia_publishes_same_sample_pose_without_advertising_cartesian_actions(dual_alicia_piper, monkeypatch):
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
+    )
+    joints = np.arange(12, dtype=np.float64)
+    robot.controllers = {
+        "left_arm": _FakeArm(joints[:6]),
+        "right_arm": _FakeArm(joints[6:]),
+        "left_master": _FakeArm(None),
+        "right_master": _FakeArm(None),
+    }
+    monkeypatch.setattr(
+        dual_alicia_piper.PiperController,
+        "joint_to_pose",
+        staticmethod(lambda arm: np.asarray(arm, dtype=np.float64) + 0.25),
+    )
+
+    np.testing.assert_allclose(robot.get_observation_pose(joints), joints + 0.25)
+    assert "pose" not in robot.action_layouts()
+    assert "pose_delta" not in robot.action_layouts()
+
+
+def test_dual_alicia_direct_pose_read_failure_returns_nan_and_limits_warning(dual_alicia_piper, monkeypatch):
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
+    )
+    robot.controllers = {
+        "left_arm": _FakeArm(None),
+        "right_arm": _FakeArm(np.zeros(6)),
+        "left_master": _FakeArm(None),
+        "right_master": _FakeArm(None),
+    }
+    warnings = []
+    monkeypatch.setattr(dual_alicia_piper, "debug_print", lambda *args: warnings.append(args))
+
+    assert np.all(np.isnan(robot.get_observation_pose()))
+    assert np.all(np.isnan(robot.get_observation_pose()))
+    assert len(warnings) == 1
+
+    robot.controllers["left_arm"].joint = np.zeros(6)
+    monkeypatch.setattr(
+        dual_alicia_piper.PiperController,
+        "joint_to_pose",
+        staticmethod(lambda arm: np.asarray(arm, dtype=np.float64)),
+    )
+    assert np.all(np.isfinite(robot.get_observation_pose()))
+
+    robot.controllers["left_arm"].joint = None
+    assert np.all(np.isnan(robot.get_observation_pose()))
+    assert len(warnings) == 2
 
 
 @pytest.mark.parametrize(
@@ -385,6 +452,119 @@ def test_action_spaces_must_preserve_joint_gripper_compatibility(action_spaces):
         InvalidActionSpacesRobot()
 
 
+def test_action_spaces_reject_unknown_extensions_at_startup():
+    base_robot = _load("robot.base_robot")
+
+    class UnknownActionSpaceRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        ACTION_SPACES = ("joint", "bogus", "gripper")
+
+    with pytest.raises(ValueError, match=r"unsupported spaces \['bogus'\]"):
+        UnknownActionSpaceRobot({"init_joint": [0.0]})
+
+
+def test_pose_observation_requires_hook_at_startup():
+    base_robot = _load("robot.base_robot")
+
+    class MissingPoseObservationRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        POSE = 6
+
+    with pytest.raises(ValueError, match="must implement pose observation when POSE > 0"):
+        MissingPoseObservationRobot({"init_joint": [0.0]})
+
+
+def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
+    base_robot = _load("robot.base_robot")
+
+    class ZeroPoseDimensionRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        POSE = 0
+        POSE_DIM_PER_ARM = 0
+        ACTION_SPACES = ("joint", "pose", "gripper")
+
+        def _prepare_target(self, values, kind, *, scope=None, seed=None):
+            del kind, scope, seed
+            return np.asarray(values)
+
+    with pytest.raises(ValueError, match="POSE_DIM_PER_ARM must be positive"):
+        ZeroPoseDimensionRobot({"init_joint": [0.0]})
+
+    class UnsupportedPoseDimensionRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        POSE = 7
+        POSE_DIM_PER_ARM = 7
+        ACTION_SPACES = ("joint", "pose", "gripper")
+
+        def get_observation_pose(self, joints=None):
+            del joints
+            return np.zeros(self.POSE)
+
+        def _prepare_target(self, values, kind, *, scope=None, seed=None):
+            del kind, scope, seed
+            return np.asarray(values)
+
+    with pytest.raises(ValueError, match=r"POSE_DIM_PER_ARM must equal 6 \(xyz \+ rpy\)"):
+        UnsupportedPoseDimensionRobot({"init_joint": [0.0]})
+
+    class MissingPoseDimensionsRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        ACTION_SPACES = ("joint", "pose", "pose_delta", "gripper")
+
+        def get_observation_pose(self, joints=None):
+            del joints
+            return np.zeros(self.POSE)
+
+    with pytest.raises(ValueError, match="POSE .* must equal POSE_DIM_PER_ARM"):
+        MissingPoseDimensionsRobot({"init_joint": [0.0]})
+
+    class MissingCartesianHooksRobot(MissingPoseDimensionsRobot):
+        POSE = 6
+
+    with pytest.raises(ValueError, match="must implement Cartesian target preparation"):
+        MissingCartesianHooksRobot({"init_joint": [0.0]})
+
+    class PoseOnlyRobot(MissingPoseDimensionsRobot):
+        ACTION_SPACES = ("joint", "pose", "gripper")
+        POSE = 6
+
+        def _prepare_target(self, values, kind, *, scope=None, seed=None):
+            del kind, scope, seed
+            return np.asarray(values)
+
+    PoseOnlyRobot({"init_joint": [0.0]})
+
+    class MissingDeltaTargetFkRobot(PoseOnlyRobot):
+        ACTION_SPACES = ("joint", "pose_delta", "gripper")
+
+    with pytest.raises(ValueError, match="must implement target FK when declaring 'pose_delta'"):
+        MissingDeltaTargetFkRobot({"init_joint": [0.0]})
+
+
+def test_complete_joint_gripper_layout_does_not_pass_uninitialized_seed():
+    base_robot = _load("robot.base_robot")
+
+    class SeedProbeRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+
+        def _prepare_target(self, values, kind, *, scope=None, seed=None):
+            del kind, scope
+            self.received_seed = seed
+            return np.asarray(values)
+
+    robot = SeedProbeRobot({"init_joint": [0.0]})
+    robot.execute([0.25, 0.75], commit_guard=_commit_now)
+
+    assert robot.received_seed is None
+    np.testing.assert_allclose(robot.target_action, [0.25, 0.75])
+
+
 def test_arm_names_must_be_unique():
     base_robot = _load("robot.base_robot")
 
@@ -438,7 +618,7 @@ def test_rollout_layout_validates_before_touching_target(dual_piper):
     """layout + arms：臂名 / 维度 / 有限性非法 → ValueError，且**不改动目标**（校验只读）。"""
     robot = _robot(dual_piper)
 
-    for layout in ("", "unknown"):
+    for layout in ("", "unknown", "pose+joint", "pose+pose"):
         with pytest.raises(ValueError, match="invalid layout"):
             robot.rollout([0.0] * 14, layout=layout, commit_guard=_commit_now)
     with pytest.raises(ValueError, match="unique subset"):
@@ -519,3 +699,198 @@ def test_state_layout_describes_every_dim(dual_piper):
     assert layout["state_dims"][7] == {"index": 7, "arm": "right", "kind": "joint", "name": "j1"}
     assert layout["state_dims"][13] == {"index": 13, "arm": "right", "kind": "gripper", "name": "gripper"}
     assert [d["index"] for d in layout["state_dims"]] == list(range(14))
+
+
+def test_cartesian_layouts_are_advertised_for_dual_piper(dual_piper):
+    layouts = dual_piper.DualPiperRobot.action_layouts()
+
+    assert {"pose", "pose_delta", "pose+gripper", "gripper+pose_delta"} <= set(layouts)
+    assert dual_piper.DualPiperRobot.action_dims() == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
+
+
+def test_dual_piper_scoped_pose_uses_static_solver_and_preserves_other_arm(dual_piper, monkeypatch):
+    robot = _robot(dual_piper)
+    left = np.full(6, 0.2)
+    right = np.full(6, 0.3)
+    robot.target_action = np.concatenate([left, right, [0.4, 0.6]])
+
+    def unexpected_target_fk(joints=None):
+        del joints
+        raise AssertionError("absolute pose must not require target FK")
+
+    monkeypatch.setattr(robot, "get_target_pose", unexpected_target_fk)
+    calls = []
+
+    def solve(pose, seed, fallback_seeds=(), **kwargs):
+        calls.append((np.asarray(pose).copy(), np.asarray(seed).copy(), fallback_seeds, kwargs))
+        return types.SimpleNamespace(ok=True, q=np.full(6, 0.9), describe=lambda: "ok")
+
+    monkeypatch.setattr(dual_piper.PiperController, "pose_to_joint", staticmethod(solve))
+    right_pose = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
+
+    robot.execute(right_pose, layout="pose", arms=["right"], commit_guard=_commit_now)
+
+    np.testing.assert_allclose(robot.target_action, np.concatenate([left, np.full(6, 0.9), [0.4, 0.6]]))
+    assert len(calls) == 1
+    np.testing.assert_allclose(calls[0][0], right_pose)
+    np.testing.assert_allclose(calls[0][1], right)
+
+
+def test_dual_piper_rejects_unknown_ik_config_keys(dual_piper):
+    config = {
+        "init_joint": _QPOS,
+        "init_gripper": _GRIPPER,
+        "cartesian": {"ik": {"max_iter": 10}},
+        **_DEVICES,
+    }
+
+    with pytest.raises(ValueError, match=r"robot\.cartesian\.ik has unknown keys \['max_iter'\]"):
+        dual_piper.DualPiperRobot(config)
+
+
+def test_dual_piper_rejects_bad_feedback_shape(dual_piper):
+    robot = _robot(dual_piper, left_joint=np.zeros(7))
+
+    with pytest.raises(RuntimeError, match=r"left joint shape \(7,\) != \(6,\)"):
+        robot.get_observation_joint()
+
+
+def test_dual_piper_solver_failure_is_atomic(dual_piper, monkeypatch):
+    robot = _robot(dual_piper)
+    robot.target_action = np.concatenate([np.full(12, 0.25), [0.4, 0.6]])
+    before = robot.target_action.copy()
+    monkeypatch.setattr(
+        dual_piper.PiperController,
+        "pose_to_joint",
+        staticmethod(lambda *args, **kwargs: types.SimpleNamespace(ok=False, describe=lambda: "no_solution")),
+    )
+
+    with pytest.raises(dual_piper.CartesianActionError, match="no_solution"):
+        robot.execute(np.zeros(6), layout="pose", arms=["right"], commit_guard=_commit_now)
+
+    np.testing.assert_array_equal(robot.target_action, before)
+
+
+def test_first_pose_delta_reuses_one_control_snapshot(monkeypatch):
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot)
+    snapshot = np.concatenate([np.full(12, 0.25), [0.2, 0.8]])
+    reads = []
+
+    def read_control_state():
+        reads.append(True)
+        return snapshot.copy()
+
+    monkeypatch.setattr(robot, "_read_control_state", read_control_state)
+
+    robot.execute(np.zeros(6), layout="pose_delta", arms=["right"], commit_guard=_commit_now)
+
+    assert len(reads) == 1
+    np.testing.assert_allclose(robot.target_action, snapshot)
+
+
+def test_test_robot_applies_full_and_scoped_absolute_pose_targets():
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot)
+    robot.reset()
+    left = np.array([0.25, 0.5, 0.75, 0.1, 0.2, 0.3])
+    right = np.array([0.5, 0.75, 1.0, 0.4, 0.5, 0.6])
+    full_pose = np.concatenate(
+        [test_robot.TestArmController.joint_to_pose(left), test_robot.TestArmController.joint_to_pose(right)]
+    )
+
+    robot.execute(full_pose, layout="pose", commit_guard=_commit_now)
+
+    np.testing.assert_allclose(robot.target_action, np.concatenate([left, right, [0.2, 0.8]]))
+
+    next_right = np.array([1.0, 1.25, 1.5, 0.7, 0.8, 0.9])
+    robot.execute(
+        test_robot.TestArmController.joint_to_pose(next_right),
+        layout="pose",
+        arms=["right"],
+        commit_guard=_commit_now,
+    )
+
+    np.testing.assert_allclose(robot.target_action, np.concatenate([left, next_right, [0.2, 0.8]]))
+
+
+def test_test_robot_pose_delta_uses_target_fk_not_measured_pose():
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot)
+    left = np.full(6, 0.25)
+    right = np.full(6, 0.5)
+    robot.target_action = np.concatenate([left, right, [0.2, 0.8]])
+    robot.controllers["right_arm"].state["joint"] = np.full(6, 1.5)  # 与 target 故意不同
+    delta = np.array([0.02, 0.04, 0.06, 0.1, 0.2, 0.3])
+
+    robot.execute(delta, layout="pose_delta", arms=["right"], commit_guard=_commit_now)
+
+    expected_right = right + np.array([0.1, 0.2, 0.3, 0.1, 0.2, 0.3])
+    np.testing.assert_allclose(robot.target_action, np.concatenate([left, expected_right, [0.2, 0.8]]))
+
+
+def test_pose_delta_wraps_rpy_to_signed_pi_range(monkeypatch):
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot)
+    left = np.zeros(6)
+    right = np.array([0.0, 0.0, 0.0, 1.9, 0.1, 0.5])
+    robot.target_action = np.concatenate([left, right, [0.2, 0.8]])
+    solved_poses = []
+
+    def solve(pose, seed, fallback_seeds=(), **kwargs):
+        del fallback_seeds, kwargs
+        solved_poses.append(np.asarray(pose, dtype=np.float64).copy())
+        return types.SimpleNamespace(ok=True, q=np.asarray(seed, dtype=np.float64).copy(), describe=lambda: "ok")
+
+    monkeypatch.setattr(test_robot.TestArmController, "pose_to_joint", staticmethod(solve))
+    delta = np.array([0.0, 0.0, 0.0, 1.5, -3.5, 2 * np.pi])
+
+    robot.execute(delta, layout="pose_delta", arms=["right"], commit_guard=_commit_now)
+
+    expected_rpy = (right[3:] + delta[3:] + np.pi) % (2 * np.pi) - np.pi
+    np.testing.assert_allclose(solved_poses[0][3:], expected_rpy)
+
+
+def test_test_robot_publishes_pose_without_advertising_cartesian_actions():
+    test_robot = _load("robot.test_robot")
+    robot = test_robot.TestRobot({"init_joint": [0.0] * 12, "init_gripper": [0.2, 0.8]})
+    joints = np.zeros(12)
+
+    np.testing.assert_allclose(robot.get_observation_pose(joints=joints), np.zeros(12))
+    assert "pose" not in robot.action_layouts()
+    assert "pose_delta" not in robot.action_layouts()
+
+
+def test_test_robot_pose_gripper_failure_is_atomic_including_clip_state():
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot)
+    robot.reset()
+    robot._gripper_target_clipped_arms.add("left")
+    before = robot.target_action.copy()
+    before_clip_state = robot._gripper_target_clipped_arms.copy()
+    unreachable_pose_and_gripper = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5])
+
+    with pytest.raises(test_robot.CartesianActionError, match="joint_limit"):
+        robot.execute(
+            unreachable_pose_and_gripper,
+            layout="pose+gripper",
+            arms=["right"],
+            commit_guard=_commit_now,
+        )
+
+    np.testing.assert_array_equal(robot.target_action, before)
+    assert robot._gripper_target_clipped_arms == before_clip_state
+
+
+def test_test_robot_rejects_unreachable_pose_without_changing_target():
+    test_robot = _load("robot.test_robot")
+    robot = _cartesian_test_robot(test_robot, grippers=(1.0, 1.0))
+    robot.reset()
+    before = robot.target_action.copy()
+    pose = np.zeros(12)
+    pose[0] = 1.0
+
+    with pytest.raises(test_robot.CartesianActionError, match="joint_limit"):
+        robot.execute(pose, layout="pose", commit_guard=_commit_now)
+
+    assert np.array_equal(robot.target_action, before)

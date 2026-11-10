@@ -211,7 +211,8 @@ class BaseEnv:
         """直接下发动作指令并等待控制线程回执（同步校验维度 / 段名 / 作用域）。
 
         ``layout`` / ``arms`` 见 ``BaseRobot.execute``（layout 缺省 = ``joint+gripper``，
-        arms 缺省 = 全部臂）。
+        arms 缺省 = 全部臂）；``layout="pose"`` / ``"pose_delta"`` 由 robot 在控制线程解算，
+        失败只影响该条命令且不改既有目标。
         """
         self._check_payload(flat_action, layout=layout, arms=arms)
         debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)} layout={layout}", "INFO")

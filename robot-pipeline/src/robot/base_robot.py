@@ -63,7 +63,13 @@ from typing import Callable
 import numpy as np
 from utils.data_handler import debug_print
 
+from robot.kinematics import wrap_angles
+
 CommitGuard = Callable[[Callable[[], None]], None]
+
+
+class CartesianActionError(ValueError):
+    """位姿动作不可用，或无法在保持既有目标不变的前提下完成解算。"""
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,7 @@ class BaseRobot:
     JOINT = 12  # ``joint`` 空间维度（每臂 6 关节角）
     # 位姿是可选观测：只有真正实现 FK 的机器人显式覆盖为非零，避免发布全零伪位姿。
     POSE = 0  # 末端位姿观测维度（每臂 xyz + rpy）；0 = 本机器人不提供位姿
+    POSE_DIM_PER_ARM = 6
     GRIPPER = 2  # ``gripper`` 空间维度（每臂 1 夹爪）
     ARM_NAMES: tuple[str, ...] = ()
     ARM_CONTROLLERS: dict[str, str] = {}
@@ -97,11 +104,15 @@ class BaseRobot:
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
     ACTION_SPACE_JOINT = "joint"
+    ACTION_SPACE_POSE = "pose"
+    ACTION_SPACE_POSE_DELTA = "pose_delta"
     ACTION_SPACE_GRIPPER = "gripper"
     # #68 的 BaseRobot 公开动作恒含这两个段；顺序只影响枚举展示，不定义省略 layout 的 wire 语义。
     ACTION_SPACES: tuple[str, ...] = (ACTION_SPACE_JOINT, ACTION_SPACE_GRIPPER)
     STATE_SPACE = ACTION_SPACE_JOINT
-    VALUE_LABELS = {ACTION_SPACE_JOINT: ("j1", "j2", "j3", "j4", "j5", "j6")}
+    VALUE_LABELS = {
+        ACTION_SPACE_JOINT: ("j1", "j2", "j3", "j4", "j5", "j6"),
+    }
     LAYOUT_SEPARATOR = "+"
 
     # ---- 臂与取数 / 下发（子类按自己的接线实现）----
@@ -176,11 +187,56 @@ class BaseRobot:
                 f"{type(self).__name__}.JOINT {self.JOINT} must be positive and divisible by GRIPPER {self.GRIPPER}"
             )
         required_spaces = {self.ACTION_SPACE_JOINT, self.ACTION_SPACE_GRIPPER}
-        if len(self.ACTION_SPACES) != len(required_spaces) or set(self.ACTION_SPACES) != required_spaces:
+        declared_spaces = set(self.ACTION_SPACES)
+        if not required_spaces.issubset(declared_spaces) or len(declared_spaces) != len(self.ACTION_SPACES):
             raise ValueError(
                 f"{type(self).__name__}.ACTION_SPACES must declare joint and gripper exactly once;"
                 f" got {self.ACTION_SPACES}"
             )
+        supported_spaces = {
+            self.ACTION_SPACE_JOINT,
+            self.ACTION_SPACE_POSE,
+            self.ACTION_SPACE_POSE_DELTA,
+            self.ACTION_SPACE_GRIPPER,
+        }
+        unknown_spaces = sorted(declared_spaces - supported_spaces)
+        if unknown_spaces:
+            raise ValueError(
+                f"{type(self).__name__}.ACTION_SPACES contains unsupported spaces {unknown_spaces};"
+                f" supported spaces are {sorted(supported_spaces)}"
+            )
+        if self.POSE > 0 and type(self).get_observation_pose is BaseRobot.get_observation_pose:
+            raise ValueError(f"{type(self).__name__} must implement pose observation when POSE > 0")
+        cartesian_spaces = {self.ACTION_SPACE_POSE, self.ACTION_SPACE_POSE_DELTA} & declared_spaces
+        if cartesian_spaces:
+            if self.POSE_DIM_PER_ARM <= 0:
+                raise ValueError(
+                    f"{type(self).__name__}.POSE_DIM_PER_ARM must be positive when declaring {sorted(cartesian_spaces)}"
+                )
+            if self.POSE_DIM_PER_ARM != 6:
+                raise ValueError(
+                    f"{type(self).__name__}.POSE_DIM_PER_ARM must equal 6 (xyz + rpy)"
+                    f" when declaring {sorted(cartesian_spaces)}; got {self.POSE_DIM_PER_ARM}"
+                )
+            expected_pose = self.POSE_DIM_PER_ARM * self.state_arm_count()
+            if self.POSE != expected_pose:
+                raise ValueError(
+                    f"{type(self).__name__}.POSE {self.POSE} must equal POSE_DIM_PER_ARM"
+                    f" {self.POSE_DIM_PER_ARM} × {self.state_arm_count()} arms when declaring"
+                    f" {sorted(cartesian_spaces)}"
+                )
+            if type(self)._prepare_target is BaseRobot._prepare_target:
+                raise ValueError(
+                    f"{type(self).__name__} must implement Cartesian target preparation"
+                    f" when declaring {sorted(cartesian_spaces)}"
+                )
+            if (
+                self.ACTION_SPACE_POSE_DELTA in cartesian_spaces
+                and type(self).get_target_pose is BaseRobot.get_target_pose
+            ):
+                raise ValueError(
+                    f"{type(self).__name__} must implement target FK when declaring {self.ACTION_SPACE_POSE_DELTA!r}"
+                )
         if not self.ARM_NAMES:
             return  # 自定义读取/下发的机器人只需满足状态段维度约束
         if len(self.ARM_NAMES) != self.GRIPPER:
@@ -316,32 +372,51 @@ class BaseRobot:
     def segment_dims(cls) -> dict[str, int]:
         """每个动作段的单臂维度。"""
         arms = cls.state_arm_count()
-        return {
+        dims = {
             cls.ACTION_SPACE_JOINT: cls.JOINT // arms,
+            cls.ACTION_SPACE_POSE: cls.POSE_DIM_PER_ARM,
+            cls.ACTION_SPACE_POSE_DELTA: cls.POSE_DIM_PER_ARM,
             cls.ACTION_SPACE_GRIPPER: cls.GRIPPER // arms,
         }
+        return {kind: dim for kind, dim in dims.items() if kind in cls.ACTION_SPACES and dim > 0}
 
     @classmethod
     def action_layouts(cls) -> dict[str, tuple[tuple[str, int], ...]]:
         """支持的段布局，布局名中的顺序即单臂块内顺序。"""
         dims = cls.segment_dims()
-        joint = cls.ACTION_SPACE_JOINT
         gripper = cls.ACTION_SPACE_GRIPPER
-        return {
-            joint: ((joint, dims[joint]),),
-            gripper: ((gripper, dims[gripper]),),
-            f"{joint}+{gripper}": ((joint, dims[joint]), (gripper, dims[gripper])),
-            f"{gripper}+{joint}": ((gripper, dims[gripper]), (joint, dims[joint])),
-        }
+        layouts = {kind: ((kind, dim),) for kind, dim in dims.items()}
+        if gripper in dims:
+            for kind, dim in dims.items():
+                if kind != gripper:
+                    layouts[f"{kind}+{gripper}"] = ((kind, dim), (gripper, dims[gripper]))
+                    layouts[f"{gripper}+{kind}"] = ((gripper, dims[gripper]), (kind, dim))
+        return layouts
 
     @classmethod
     def parse_layout(cls, layout: str | None) -> tuple[tuple[str, int], ...]:
         """解析并校验 layout；缺省固定为公开交错向量的 joint+gripper。"""
         name = f"{cls.ACTION_SPACE_JOINT}+{cls.ACTION_SPACE_GRIPPER}" if layout is None else str(layout).strip()
-        layouts = cls.action_layouts()
-        if name not in layouts:
-            raise ValueError(f"{cls.__name__}: invalid layout {name!r} (available: {sorted(layouts)})")
-        return layouts[name]
+        parts = [part.strip() for part in name.split(cls.LAYOUT_SEPARATOR)]
+        dims = cls.segment_dims()
+        value_kinds = set(dims) - {cls.ACTION_SPACE_GRIPPER}
+        if (
+            not parts
+            or any(not part for part in parts)
+            or len(set(parts)) != len(parts)
+            or any(part not in dims for part in parts)
+            or sum(part in value_kinds for part in parts) > 1
+        ):
+            raise ValueError(f"{cls.__name__}: invalid layout {name!r} (available: {sorted(cls.action_layouts())})")
+        return tuple((part, dims[part]) for part in parts)
+
+    @classmethod
+    def normalize_action_space(cls, action_space: str | None) -> str:
+        """校验内部单段语义名；缺省仅用于内部 joint 路径。"""
+        space = cls.ACTION_SPACE_JOINT if action_space is None else str(action_space)
+        if space not in cls.ACTION_SPACES:
+            raise ValueError(f"action space {space!r} not supported (available: {list(cls.ACTION_SPACES)})")
+        return space
 
     # ---- 状态向量（``observations/qpos`` / ``action``）：每臂「值 + 夹爪」-----------------
     # 值段 / 夹爪段在**内部**是分段排布（关节段在前、夹爪段在后，见 ``target_action``），对外观测
@@ -492,11 +567,22 @@ class BaseRobot:
         per_arm = self.state_value_dim_per_arm()
         gripper_values = None
         clipped_values = None
-        if self.ACTION_SPACE_JOINT in offsets:
-            offset, dim = offsets[self.ACTION_SPACE_JOINT]
+        value_kind = next((kind for kind in offsets if kind != self.ACTION_SPACE_GRIPPER), None)
+        if value_kind is not None:
+            offset, dim = offsets[value_kind]
+            if value_kind == self.ACTION_SPACE_JOINT:
+                full = target[: self.JOINT].copy()
+            else:
+                full = np.zeros(self.POSE, dtype=np.float64)
             for row, arm in enumerate(plan.scope):
                 index = names.index(arm)
-                target[index * per_arm : (index + 1) * per_arm] = plan.blocks[row, offset : offset + dim]
+                full[index * dim : (index + 1) * dim] = plan.blocks[row, offset : offset + dim]
+            seed = None if value_kind == self.ACTION_SPACE_JOINT else target[: self.JOINT]
+            solved = self._prepare_target(full, value_kind, scope=plan.scope, seed=seed)
+            for arm in plan.scope:
+                index = names.index(arm)
+                span = slice(index * per_arm, (index + 1) * per_arm)
+                target[span] = solved[span]
         if self.ACTION_SPACE_GRIPPER in offsets:
             offset, _ = offsets[self.ACTION_SPACE_GRIPPER]
             gripper_values = plan.blocks[:, offset]
@@ -510,6 +596,43 @@ class BaseRobot:
             self.target_action = target
 
         commit_guard(commit_target)
+
+    def _prepare_target(
+        self,
+        values: np.ndarray,
+        kind: str | None,
+        *,
+        scope: list[str] | None = None,
+        seed: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """将语义目标转换为内部关节段目标。"""
+        del scope, seed
+        space = self.normalize_action_space(kind)
+        if space != self.ACTION_SPACE_JOINT:
+            raise CartesianActionError(f"{self.name}: action space {space!r} is not implemented")
+        joints = np.asarray(values, dtype=np.float64).reshape(-1)
+        if joints.shape != (self.JOINT,):
+            raise ValueError(f"{self.name}: joint action dim {joints.size} != JOINT {self.JOINT}")
+        return joints
+
+    def _absolute_pose_target(self, space: str, values: np.ndarray, *, seed: np.ndarray | None = None) -> np.ndarray:
+        """将绝对或增量位姿请求转换为绝对目标位姿。"""
+        target = np.asarray(values, dtype=np.float64).reshape(-1)
+        if target.shape != (self.POSE,) or not np.all(np.isfinite(target)):
+            raise CartesianActionError(f"{self.name}: {space} action must contain {self.POSE} finite values")
+        if space == self.ACTION_SPACE_POSE:
+            return target
+        base = self.get_target_pose(seed)
+        if base is None or np.asarray(base).shape != (self.POSE,) or not np.all(np.isfinite(base)):
+            raise CartesianActionError(f"{self.name}: {space} needs a valid target pose")
+        target = np.asarray(base, dtype=np.float64) + target
+        for start in range(0, self.POSE, self.POSE_DIM_PER_ARM):
+            target[start + 3 : start + 6] = wrap_angles(target[start + 3 : start + 6])
+        return target
+
+    def _target_joints(self) -> np.ndarray:
+        """返回作为 FK 基准和 IK 起点的当前指令关节段。"""
+        return self._target_snapshot()[: self.JOINT]
 
     # ---- 控制：HTTP（reset/execute/rollout/safe_stop）只修改两段目标 ----------------
     def reset(self):
@@ -925,6 +1048,11 @@ class BaseRobot:
         不提供位姿的机器人（``POSE = 0``）**不用覆盖**：此处返回 ``None``（观测里没有
         ``observations/pose`` 键）。
         """
+        return None
+
+    def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """支持位姿动作时，返回 ``joints``（或当前目标）的正解位姿。"""
+        del joints
         return None
 
     def get_observation_gripper(self) -> np.ndarray:

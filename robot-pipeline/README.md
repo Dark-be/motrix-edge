@@ -27,6 +27,7 @@ src/                      # robot-pipeline 包（src 布局，包名 config/env/
     *.yml                 # test_robot / dual_piper / dual_alicia_piper / single_piper
   env/                    # BaseEnv：控制线程（30Hz 限速步进）/ 观测线程（取帧发布）/ 命令队列 / 采集控制
   robot/                  # BaseRobot + 具体机器人 + controller / sensor
+    kinematics/           # MotrixSim + Piper MJCF：正解 / 雅可比 / 逆解
   server/                 # robot_server.py 入口 + contract_server.py（/v1 契约服务器）
   collector/              # 数据采集（act_mcap：MCAP 流式写入 + 元信息 JSON）
   utils/                  # 工具（data_handler / load_file）
@@ -62,10 +63,11 @@ collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 **队列 / 单写者 / 频率与诊断 / 停机语义等设计细节**见
 [robot-pipeline 运行时](../wiki/design/robot_pipeline_runtime.md)（单一事实来源）。
 
-一个 robot server 对应一个 Edge adapter：观测键（`observations/qpos`、`action`、
-`observations/images/<cam>`、机器人提供末端位姿时另有 `observations/pose`）、HTTP 端点、
-共享内存布局都由 **motrix_edge.adapter** 下的
-契约文件单点定义；robot server 复用这些定义，env 只负责控制 robot，不碰 HTTP / 共享内存。
+一个 robot server 对应一个 Edge adapter：观测键（`observations/qpos` **状态向量** = 每臂「值 +
+夹爪」交错、`action` **实际执行向量** = 同维同布局、`observations/images/<cam>`，机器人提供末端位姿时
+另有 `observations/pose`）、HTTP 端点、共享内存布局都由
+**motrix_edge.adapter** 下的契约文件单点定义；robot server 复用这些定义，env 只负责控制 robot，
+不碰 HTTP / 共享内存。
 
 ## 依赖与运行前提
 
@@ -95,7 +97,7 @@ collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 | 注册类型                  | 实现                                                 | 说明                                 |
 | ------------------------- | ---------------------------------------------------- | ------------------------------------ |
 | `test_robot`              | `robot.test_robot.TestRobot`                         | 虚拟（无硬件，离线联调）             |
-| `dual_piper_robot`        | `robot.dual_piper_robot.DualPiperRobot`              | Piper 主手 + 从手 + 3 相机           |
+| `dual_piper_robot`        | `robot.dual_piper_robot.DualPiperRobot`              | 双 Piper 主手 + 从手 + 3 相机        |
 | `dual_alicia_piper_robot` | `robot.dual_alicia_piper_robot.DualAliciaPiperRobot` | 双臂：Alicia 主手 + Piper 从手遥操作 |
 | `single_piper_robot`      | `robot.single_piper_robot.SinglePiperRobot`          | 单臂 Leader+Follower 遥操作          |
 
@@ -134,17 +136,28 @@ host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` 
 
 ## 接入机器人
 
-1.  在 `src/robot/controller/` 接入机械臂控制器，在 `src/robot/sensor/` 接入传感器；
+**职责边界（依赖方向：robot → controller → kinematics）**：`robot/kinematics` 是纯运动学 / 求解器
+（无状态）；`PiperController` 只管**关节 / 夹爪读写 + 限位把关**，并对外提供**静态**位姿转换
+（`joint_to_pose` / `pose_to_joint`）；`BaseRobot` **只有骨架**（目标状态机、逐拍限速、遥操作映射、
+观测组装）；机器人类**编排**——robot 收到 `pose` 目标时自己调解算得到关节角，再进同一条控制通路。
+
+1.  在 `src/robot/controller/` 接入机械臂控制器（需提供 `get_joint` / `set_joint` / `get_gripper` /
+    `set_gripper`；要支持 `pose` 动作还需**静态** `joint_to_pose`（正解）/ `pose_to_joint`（解算，
+    只解算不下发）），在 `src/robot/sensor/` 接入传感器；
 2.  在 `src/robot/` 组装机器人（`BaseRobot` 子类），用**类常量**固定 obs/action 形态：
-    -   `JOINT`：扁平关节段维度（每臂关节连续排列，不含夹爪）
-    -   `GRIPPER`：扁平夹爪段维度（每臂 1 维）
-    -   `ARM_NAMES` / `ARM_CONTROLLERS` / `JOINTS_PER_ARM`：臂顺序、臂到控制器的映射及每臂关节数；
-        声明后夹爪读取可直接复用基类；关节读取仍需在子类的 `get_observation_joint()` 中调用
-        `_read_joints()`（或实现自定义硬件读取）
+    -   `JOINT` / `GRIPPER`：`joint` 空间维度（各臂关节角拼接）与 `gripper` 空间维度（每臂 1 夹爪）
+    -   `ARM_NAMES` / `ARM_CONTROLLERS`：臂名（物理顺序）与「臂 → `controllers` 键」映射——自己的取数 /
+        下发按它遍历
+    -   `JOINTS_PER_ARM` / `POSE_DIM_PER_ARM`：每臂关节数（6）与每臂位姿维数（6）；每臂夹爪 1
     -   `POSE`：扁平末端位姿维度（各臂 `xyz + rpy`；**0 = 不提供位姿观测**）——实现
-        `get_observation_pose()` 返回它，robot server 据此把位姿写入共享内存（布局 v3）
+        `get_observation_pose()` 用静态正解返回它，robot server 据此把**实测位姿**写入共享内存
+    -   `GRIPPER_DEADZONE`：`DualPiperRobot` 的夹爪死区私有约定（当前为 0.2）
     -   `IMAGE_NAMES` / `IMAGES`：相机名与分辨率
     -   `SHM_NAME`：观测共享内存名
+    -   `ACTION_SPACES`：支持的动作空间（四个：`joint` / `pose` / `pose_delta` / `gripper`；缺省
+        `joint` + `gripper`）——控制器能解算 `pose` 时才声明它；位姿动作需实现 `_prepare_target()`，
+        `pose_delta` 还依赖 `get_target_pose()`。robot server 据此校验下发 layout；Edge adapter 的
+        公共能力声明由其自身已接入的契约决定
     -   `CAPABILITIES`：能力声明（capture / execute / streaming）
     -   身份常量：`NAME`（展示名缺省值，配置 `robot.name` 可覆盖）/ `ADAPTER_TYPE` /
         `ROBOT_MODEL_ID` / `ROBOT_MODEL_VERSION`
@@ -152,9 +165,8 @@ host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` 
     `robot.type` 即按此自动匹配。
 
 机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `step_rad` / `init_joint` /
-`init_gripper`）。旧版逐臂交错的 `init_qpos` 仍可读取，但仅用于兼容迁移，新配置不应继续使用。
-**硬件接线参数**
-也在此段描述（现场接线不同时只改这里，无需改代码）：
+`init_gripper` / `cartesian`）。
+**硬件接线参数**也在此段描述（现场接线不同时只改这里，无需改代码）：
 
 ```yaml
 robot:
@@ -225,8 +237,8 @@ robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 | POST | `/v1/discover`       | —                                             | 自描述探活：身份 + 连接参数（`endpoint` / `shm_name`），Edge adapter 据此实例化 |
 | GET  | `/v1/health`         | —                                             | 健康检查 `{ok, detail, control_hz, measured_hz, enabled, mode}`                 |
 | POST | `/v1/reset`          | —                                             | 复位到 home（非阻塞）                                                           |
-| POST | `/v1/execute`        | `{action: [...], layout?: str, arms?: [str]}` | 直接下发 raw 动作                                                               |
-| POST | `/v1/rollout`        | `{action: [...], layout?: str, arms?: [str]}` | 推理动作                                                                        |
+| POST | `/v1/execute`        | `{action: [...], layout?: str, arms?: [str]}` | 直接下发 raw 动作（`pose` / `pose_delta` 由机器人侧解算）                       |
+| POST | `/v1/rollout`        | `{action: [...], layout?: str, arms?: [str]}` | 推理动作（遥操作中 → 409；IK 失败 → 422）                                       |
 | POST | `/v1/teleop`         | `{enabled: bool, mode?: str}`                 | 遥操作 / 人工接管（`absolute` / `delta`）                                       |
 | POST | `/v1/safe_stop`      | —                                             | 安全停止（软停：停发指令 + 保持位姿，不断电）                                   |
 | POST | `/v1/capture/start`  | —                                             | 开始一轮采集（episode 开始）                                                    |
@@ -234,11 +246,8 @@ robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 | POST | `/v1/capture/sync`   | `{meta: {...}}`                               | 同步采集元信息（operator / task_name 等）                                       |
 | GET  | `/v1/capture/status` | —                                             | 采集状态（运行位 / 元信息 / 数据目录）                                          |
 
-`execute` / `rollout` 的 `layout` 是每臂块内的段序列，当前支持 `joint`、`gripper`、
-`joint+gripper` 和 `gripper+joint`；省略时使用 `joint+gripper`，保持历史公开交错向量兼容。
-纯关节下发必须显式指定 `layout="joint"`。`arms` 是有序的物理臂作用域，省略时按
-`/v1/discover` 返回的 `state_arms` 控制全部臂；显式指定时只更新所列臂，其余臂目标保持不变。
-可用布局及其每臂宽度由 `/v1/discover` 的 `action_layouts` 权威声明。
+`execute` / `rollout` 请求体中的 `layout` / `arms`、`/v1/discover` 广播的可用布局以及校验与错误语义，
+统一见 [layout + arms 下发契约](../wiki/design/robot_pipeline_action_layouts.md)。
 
 `execute` / `rollout` 等待控制线程发布最终同步回执；控制线程会完成动作校验、目标提交和动作方法收尾后返回 `accepted`，这表示
 命令已提交目标，不代表下一次 `robot.step()` 已完成硬件运动。请求可能返回 `422`（动作校验失败）、
@@ -263,13 +272,16 @@ collector:
 ```
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为
-    `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos` /
-    `action` 用 `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
+    `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos`（**状态向量**
+    = 每臂「值 + 夹爪」交错）/ `action`（**实际执行向量**，同维同布局）用
+    `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
     `sensor_msgs/msg/CompressedImage`（JPEG）。帧时间取 obs 内 `timestamp` 作
-    `log_time`，可在 Foxglove 中按时间轴查看；该 `timestamp` 由观测线程在取帧完成并选定最新完整
-    状态后打点，qpos / action 来自最近完整控制拍。两者偏移会随线程调度变化，控制线程停顿时可能
-    超过一个控制周期，因此**不能按固定滞后做时间平移校正**。**流式写入**：`start` → `collect`
-    直接落盘 → `finish`。
+    `log_time`，可在 Foxglove 中按时间轴查看；该 `timestamp` 是**观测拍时刻**（观测线程
+    `build_observation()` 在取帧完成、且选定最新完整状态后打点，故帧内状态不晚于该时间戳），
+    qpos / action 来自最近完整控制拍——控制循环健康时通常相差约 1/`HZ`（≈ 33ms），但偏移会逐帧
+    波动，控制线程调度停顿时还可能更久，**不能按固定滞后做时间平移校正，也不能把一个控制周期当作
+    硬上界**。**流式写入**：`start` → `collect` 直接落盘 → `finish`。
+
 -   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 结束并落盘（在观测线程
     生效，≤ 1/`OBS_HZ`；与运动指令**跨队列顺序不保证**，见
     [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」）。
@@ -301,6 +313,14 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
     侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
     在采集开始前或采集中同步均可；结束写 JSON 时附加。
 
+## 位姿与作用域动作
+
+`POST /v1/execute` / `POST /v1/rollout` 用 `layout` 描述每臂块内的段序，用 `arms` 选择本次写入的
+机械臂；未选择的臂保持原目标。`pose` / `pose_delta` 由机器人侧 MotrixSim 后端解算为关节目标，
+仍经既有 MIT 关节通路执行，失败返回 422 且不改目标。完整下发契约见
+[layout + arms](../wiki/design/robot_pipeline_action_layouts.md)，运动学模型、求解器和坐标系见
+[位姿动作](../wiki/design/robot_pipeline_cartesian.md)。
+
 ## 遥操作
 
 -   `single_piper`：Leader 主臂（读取）+ Follower 从臂（执行），同构映射；
@@ -322,4 +342,4 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 **遥操作期间推理让位**：遥操作开着（不分模式：遥操作即人工接管）时，`POST /v1/rollout` 返回
 `409`（不改 target、不退出遥操作）；`execute` / `reset` / `safe_stop` 不受影响（执行即结束
 遥操作）。Edge 侧 adapter 的 `rollout()` 据此返回 `False`，推理会话跳过该拍、遥操作关闭后
-自动恢复。
+自动恢复。按臂子集的下发（`layout` + `arms`，如 `layout="joint+gripper"`）同款让位（同样回 409）。

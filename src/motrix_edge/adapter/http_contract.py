@@ -52,10 +52,13 @@
   [robot-pipeline 遥操作](../../../wiki/design/robot_pipeline_teleop.md)。
 - ``/v1/execute`` / ``/v1/rollout`` 的 ``layout``（缺省 ``joint+gripper``，兼容既有公开交错
   动作向量）：每臂块内的**段序列**，段名用 ``+`` 连接、**书写顺序即块内顺序**
-  （``joint`` / ``gripper`` / ``joint+gripper`` / ``gripper+joint``）；未知 / 未声明的 layout
-  → 422（附可用清单）。纯关节下发须显式使用 ``layout="joint"``。
+  （``joint`` / ``pose`` / ``pose_delta`` / ``gripper`` / ``joint+gripper`` / ``pose+gripper`` …）；
+  约束是「**至多一个值段** + 可选 ``gripper``」；未知 / 未声明的 layout → 422（附可用清单）。
+  纯关节下发须显式使用 ``layout="joint"``；位姿布局由机器人侧解算，失败 → 422 且不改既有目标。
 - ``arms``（缺省 = 机器人**全部臂**）：**作用域**——给定时只写这些臂，其余臂目标**原样保留**；
   缺省时 ``action`` 的维度按全部臂算（edge adapter 会先把未启用臂用 ``HOME`` 填成全部臂）。
+- **位姿增量叠在目标上**：``pose_delta`` 的基准是机器人自己的**关节段目标**（不是实测位姿），
+  避免把跟踪误差累积进后续目标。
 """
 
 from __future__ import annotations
@@ -97,7 +100,7 @@ FIELD_SUPPORTED_ADAPTERS = "supported_adapters"  # robot：声明支持的 adapt
 FIELD_ROBOT_MODEL_ID = "robot_model_id"  # connect / robot：机器人型号
 FIELD_ROBOT_MODEL_VERSION = "robot_model_version"  # robot：机器人型号版本
 FIELD_ACTION_DIM = "action_dim"  # robot：公开组合动作向量维度（兼容字段，如双臂 14）
-FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 {joint: 12, gripper: 2}）
+FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 joint/pose/pose_delta=12, gripper=2）
 FIELD_OBSERVATION_KEYS = "observation_keys"  # robot：观测键布局（含 observations/images/<cam>）
 FIELD_CONTROLLERS = "controllers"  # robot：控制器列表
 FIELD_SENSORS = "sensors"  # robot：传感器列表

@@ -37,9 +37,6 @@ flowchart LR
 -   **HTTP 线程**（server handler）把 `execute` / `rollout` 入队并等待控制线程同步回执（不直接碰
     robot），读取 env 缓存（`observe()` / `health()` / `capture_status()`）；其它控制指令仍只入队。
 -   **控制线程**：消费运动指令 → `robot.step()` 限速接近 target → `robot.sample_state()` 采样机械臂状态。
-    `step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
-    不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
-    快照（不提前提交 `action`）；delta 接管用该快照建立锚点，保证不会回退到陈旧 target 或 home。
 -   **观测线程**：消费采集指令 → `robot.build_observation()`（缓存状态 + 本拍相机帧）→ 帧钩子
     `on_frame`（server 据此发布共享内存）→ 采集落盘。
 
@@ -49,6 +46,10 @@ flowchart LR
 | -------- | ---------------- | ------------------------------------------------------------------ | ------------------ | ---------------------------------------------- |
 | 控制线程 | `HZ`（30Hz）     | 机器人控制器 / `action` / `target_action` / `motion_state` / `seq` | `commands`         | 运动指令 → `step()` → `sample_state()`         |
 | 观测线程 | `OBS_HZ`（10Hz） | collector / `observation`                                          | `capture_commands` | 采集指令 → `build_observation()` → 发布 → 落盘 |
+
+`step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
+不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
+快照（不提前提交 `action`）；delta 接管用该快照建立锚点，保证不会回退到陈旧 target 或 home。
 
 指令分类固定：`robot_reset` / `robot_execute` / `robot_rollout` / `robot_safe_stop` /
 `robot_set_teleop` 入 `commands`；`robot_capture_start` / `robot_capture_end` /
@@ -95,17 +96,16 @@ flowchart LR
 -   正常控制 / 采样更新期间保留上一份完整 `motion_state`，观测线程仍可发布它；新快照完整构造后
     再一次性替换引用，避免控制与观测的固定相位反复撞上更新空窗。`sample_state()` 调
     `get_observation_joint()` 与 `get_observation_gripper()`，把两段按每臂「关节 + 夹爪」交错组装，
-    附上同布局的 `action`，`seq` 自增；成功结果**缓存**进 `motion_state`（机械臂侧状态快照，
+    附上同布局的实际执行 `action`，`seq` 自增；成功结果**缓存**进 `motion_state`（机械臂侧状态快照，
     **不含帧时刻**）。本拍控制、取数或校验任一失败时清空共享缓存；观测线程在取帧完成后才在锁内
     选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。机器人提供
-    位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose`
-    一并放进快照——位姿与 qpos **同拍**，下游不会读到错拍的组合。
+    位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与 qpos
+    **同拍**，下游不会读到错拍的组合。
 -   `capture_images()`（观测线程）：调 `get_observation_images()`，组装为
     `observations/images/<cam_name>`。
 -   `build_observation()`（观测线程）：`motion_state` + 本拍相机帧，并写入帧时刻 `timestamp`
     （**本线程打点**，观测拍取帧完成、且在锁内选定最新完整 `motion_state` 之后）；`motion_state`
-    为空（首个快照尚未产生，或最近一次控制 /
-    采样失败）时返回 `None`，该拍不出观测，下一拍重试。
+    为空（首个快照尚未产生，或最近一次控制 / 采样失败）时返回 `None`，该拍不出观测，下一拍重试。
 -   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
     （同样在取帧完成后打点 `timestamp`）。
 
@@ -116,23 +116,44 @@ flowchart LR
 `motion_state` 来自最近完整控制拍；控制循环健康时偏移通常约一个控制周期，但会随线程调度变化，
 控制线程停顿时也可能更久。因此下游不要按固定滞后做时间平移校正。
 
-## 状态、动作与末端位姿观测
+## 观测（`observations/qpos` / `pose`）+ 实际执行向量 `action`
 
--   `observations/qpos` 是状态向量，按物理臂排列，每臂块为 `joint + gripper`；
--   `action` 是本拍实际执行向量，与状态向量同维同布局；尚未成功执行时回退为当前状态；
--   内部控制目标使用分段布局 `[all joints | all grippers]`，机器人边界负责在两种布局间转换；
--   `observations/pose` 是可选的实测末端位姿，不与夹爪交错；具体布局如下。
+观测键、形状、布局、夹爪归属与同拍语义由
+[动作空间与观测契约](./robot_pipeline_action_spaces.md#观测契约)单点定义。本节只说明各机型如何生成位姿、
+失败时如何拒帧，以及采集边界：
 
--   **每臂 6 维** `xyz + rpy`，扁平顺序与 qpos 的臂布局一致（对齐 Edge 侧适配器的
-    `POSE_DIM_PER_ARM = 6`）；
--   **test_robot**（虚拟）无真实运动学：用固定可逆映射从**同一拍关节段**派生——「关节动 → EEF
-    跟着动」，夹爪不参与 FK，预览与笛卡尔闭环都可解释；
--   **真机**（piper 系列）从同一拍关节反馈经共享 FK 生成位姿，使观测与笛卡尔目标的 IK 使用
-    同一模型和坐标系；SDK 法兰位姿只用于兼容读取与现场标定。运动学契约见
-    [Piper 笛卡尔运动学](./robot_pipeline_cartesian.md)。当前分阶段交付中，运动学基础已具备，
-    `POSE` 发布与笛卡尔动作编排由后续 robot 栈接入；接入前仍保持 `pose_dim = 0`。
--   采集（`ActMcapCollector`）只落 qpos / action / images，**位姿不入 mcap**（数据集格式未定，
-    暂不扩 schema）。
+-   **test_robot**（虚拟）无真实运动学：用固定可逆映射 `POSE_MAP`（对角：`x←j1 y←j2 z←j3
+rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——「关节动 → EEF 跟着动」，
+    用于位姿预览；生产能力只声明 `joint` / `gripper`，虚拟 IK 仅供测试子类验证通用 Cartesian 契约；
+-   **dual_piper（真机，已实现）**：`POSE = 12` + `get_observation_pose(joints=None)` 用**同一拍关节角**经
+    MotrixSim 正解解算（米 / 弧度，与 edge 契约同量纲同约定）——**与位姿目标的解算共用
+    同一个运动学模型**，所以「读到的位姿」与「下发的位姿目标」同系可直接比对；底层硬件依赖
+    只剩关节读写与 MIT 关节控制。SDK 法兰位姿（`get_flange_pose()`）**不在运行时链路**，只在现场
+    标定时读取对照（见 [位姿动作](./robot_pipeline_cartesian.md)）；
+-   **dual_alicia_piper（真机，已实现）**：同样发布两个 Piper slave 从臂的同拍 MotrixSim FK 位姿，
+    但不声明 `pose` / `pose_delta` 动作空间，因此只提供位姿观测、不广告 Cartesian 下发；
+-   **读取失败 → 拒绝本帧**：真机 FK 读取失败时返回 NaN 向量，`BaseRobot.sample_state()` 在组装
+    快照前执行维度与有限性校验并拒绝整帧，因此坏位姿不会进入共享内存，也不会复用上一帧位姿
+    冒充新观测（同原因只告警一条）；
+-   采集（`ActMcapCollector`）落 `observations/qpos`（**状态向量** = 每臂「值 + 夹爪」）+ `action`
+    （**实际执行向量**，同维同布局）+ 相机 topic，**位姿不入 mcap**（数据集格式未定，暂不扩 schema）。
+
+## 位姿动作下发：不经 `move_p`
+
+`pose` 是**动作语义**而非控制模式：机器人收到每臂 `xyz + rpy` 后，先由 `robot/kinematics` 的
+求解器解算成关节目标，之后与关节动作**走同一条通路**（`target_action` 限速插值 → MIT 位置环）。
+夹爪是独立段；需要与位姿原子提交时，在同一请求使用 `layout="pose+gripper"` + `arms`，不要拆成
+两条命令（见[下发契约](./robot_pipeline_action_layouts.md)）。求解器、坐标系约定、失败语义见
+[robot-pipeline 位姿动作](./robot_pipeline_cartesian.md)。
+
+**为什么不用 `move_p`**（SDK 约束，与实现选择无关）：
+
+-   piper SDK 的 `move_mit` / `move_j` / `move_p` 是**互斥的运动模式**，且默认“自动切模式”
+    （`_maybe_set_motion_mode`）——两套指令交替下发会**每帧互切运动模式**，30Hz 的力矩环会把
+    位姿目标冲掉；
+-   引入「单一控制模式」等于给机械臂加第二套控制通路（模式切换 + 切换时锚定状态），复杂度与
+    现场风险都高于「一次 IK + 单一路径」；
+-   故笛卡尔目标**一帧都不进 `move_p`**：解算完成后，控制层看到的始终只有关节目标。
 
 ## 频率与诊断
 
@@ -161,8 +182,11 @@ flowchart LR
 ## 与 Edge 的交互
 
 -   控制面：Edge adapter 经 `/v1/*` 调用 env 的 `robot_*` / `capture_*` 方法。`execute` / `rollout`
-    等待 `MOTION_REPLY_TIMEOUT` 常量定义的同步回执，采集、reset、teleop、safe_stop 仍只入队并立即返回。该常量约束从命令入队到目标提交开始的总预算（包括排队和提交前的动作准备）；目标提交开始后，为保证动作方法的最终错误仍能回传，调用方会继续等待同步动作方法返回，极慢或卡死的自定义动作可能使请求
-    超过该常量。异步提交、取消和回收语义见后续 issue #75。
+    等待 `MOTION_REPLY_TIMEOUT` 常量定义的同步回执，因此 IK / 接管拒绝可准确映射为 422 / 409，
+    超时映射为 504；采集、reset、teleop、safe_stop 仍只入队并立即返回。该常量约束从命令入队到
+    目标提交开始的总预算（包括排队和提交前的动作准备）；目标提交开始后，为保证动作方法的最终
+    错误仍能回传，调用方会继续等待同步动作方法返回，极慢或卡死的自定义动作可能使请求超过该
+    常量。异步提交、取消和回收语义见后续 issue #75。
 -   观测面：共享内存由 server 在 `on_frame` 回调中发布，发布频率等于观测线程频率；env 不碰共享内存。
 -   健康面：`/v1/health` 的 `control_hz` / `measured_hz` 由 env 提供，字段契约单点定义在
     `motrix_edge.adapter.http_contract`。

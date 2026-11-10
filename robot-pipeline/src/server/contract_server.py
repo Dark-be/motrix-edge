@@ -121,7 +121,7 @@ def _robot_name(robot) -> str:
 
 
 def _robot_action_dims(robot) -> dict[str, int]:
-    """各**已声明**动作段的维度——机器人自己算（``action_dims()``）。"""
+    """各**已声明**动作段的维度（joint / pose / pose_delta / gripper）。"""
     action_dims = getattr(robot, "action_dims", None)
     if callable(action_dims):
         return {str(key): int(value) for key, value in action_dims().items()}
@@ -200,13 +200,14 @@ class ActionRequest(BaseModel):
 
     action: list[float] = Field(
         ...,
-        description=("动作（按臂展开）：joint = 各臂关节角；gripper = 各臂 1 夹爪"),
+        description=("动作（按臂展开）：joint = 各臂关节角；pose / pose_delta = 各臂 xyz+rpy；gripper = 各臂 1 夹爪"),
     )
     layout: str | None = Field(
         default=None,
         description=(
             "下发布局：每臂块内的段序列，段名用 '+' 连接、书写顺序即块内顺序，"
-            "如 joint / gripper / joint+gripper（缺省 joint+gripper，兼容公开交错动作向量）"
+            "如 joint / pose / pose_delta / gripper / pose+gripper"
+            "（缺省 joint+gripper，兼容公开交错动作向量）"
         ),
     )
     arms: list[str] | None = Field(
@@ -457,7 +458,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
 
     @app.post(PATH_EXECUTE)
     def execute(req: ActionRequest):
-        """直接下发 raw 动作（与 rollout 一样只修改唯一目标，主循环限速跟踪）。"""
+        """直接下发 raw 动作；位姿布局由机器人解算，失败 → 422 且不改既有目标。"""
         return _apply_action(req, env.robot_execute)
 
     @app.post(PATH_ROLLOUT)

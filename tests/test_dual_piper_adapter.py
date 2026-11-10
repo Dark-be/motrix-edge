@@ -78,8 +78,8 @@ def test_identity_and_capabilities():
 
     assert (adapter.name, adapter.type) == ("Piper", "dual_piper")
     assert caps.action_dim == 14
-    assert caps.pose_dim == 0
-    assert KEY_POSE not in caps.observation_keys
+    assert caps.pose_dim == 12
+    assert KEY_POSE in caps.observation_keys
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert all(caps.supports(cap) for cap in AdapterCapability)
 
@@ -212,7 +212,7 @@ def test_observe_builds_edge_observation(monkeypatch):
     # action 取 SHM 里进程侧的实际执行动作，而不是 qpos 副本（preview 显示真实指令）；
     # 未裁剪（全臂）→ 完整 14 维
     assert np.array_equal(obs[KEY_ACTION], np.arange(14, dtype=np.float32) + 100)
-    assert KEY_POSE not in obs  # DualPiper 进程尚未发布受支持的 pose 契约
+    assert np.array_equal(obs[KEY_POSE], np.arange(12, dtype=np.float64) + 200)
     for name in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
         encoded = obs[f"{CAMERA_PREFIX}{name}"]
         assert isinstance(encoded, bytes)
@@ -244,7 +244,7 @@ def test_observe_action_follows_enabled_arm(monkeypatch):
 
     assert np.array_equal(obs[KEY_QPOS], np.arange(7, 14, dtype=np.float32))  # 右臂 qpos
     assert np.array_equal(obs[KEY_ACTION], np.arange(7, 14, dtype=np.float32) + 100)
-    assert KEY_POSE not in obs
+    assert np.array_equal(obs[KEY_POSE], np.arange(6, 12, dtype=np.float64) + 200)
 
 
 def test_observe_rejects_camera_count_mismatch(monkeypatch):
