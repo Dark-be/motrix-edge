@@ -23,7 +23,7 @@
 
 - ``header``：固定 numpy dtype（magic / 几何 / 动态状态），记录各数据区偏移。
 - ``qpos``：``float64[dim]`` 关节数据。
-- ``action``：``float64[dim]`` **当前目标动作**（SDK 侧 "正在执行的指令"，无指令时回退 qpos）——
+- ``action``：``float64[dim]`` **本拍实际执行动作**（SDK 侧已接受的指令，尚无可信执行值时回退 qpos）——
   与 qpos 分开传输，edge 侧观测的 ``action`` 才是真指令，而不是实测关节值的副本。
 - ``pose``：``float64[pose_dim]`` **末端位姿**（每臂 6 维 xyz + rpy，物理顺序同臂布局）——
   LLM agent 执行层（见 wiki/design/motrix_edge_primitives.md）的观测输入（到位判定 / 原语目标）。

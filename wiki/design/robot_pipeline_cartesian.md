@@ -62,5 +62,5 @@ MotrixSim Pose7。后端可变 `SceneData` 按线程隔离，后者只求解、�
 ## 验证
 
 -   离线测试覆盖 Pose6/Pose7 边界、Pose7 / 雅可比有限差分、IK 成功与各失败原因、软限位及
-    出厂 `init_qpos`；
+    出厂 `init_joint`；
 -   现场误差超过阈值时应先核对 MJCF、关节零位和方向，不得通过放宽 IK 容差掩盖模型错误。

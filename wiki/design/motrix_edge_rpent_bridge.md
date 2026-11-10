@@ -246,8 +246,9 @@ robots/motrix_edge/
 **位姿能力是前置条件**（真机 dual piper 曾踩过）：适配器**没声明 `pose_delta` 空间**时
 （也就没有 `observations/pose_target`）——`move_delta` / `rotate_delta` 会
 `ok=false kind=unsupported`、`settle` 回 `reached: null`，故 agent 启动就该拦。机器人侧需实现：
-`POSE = 12`（每臂 6 维 `xyz+rpy`、米/弧度）+ `get_observation_pose(qpos=None)`（与位姿解算
-**同一套运动学**，位姿动作设计文档随位姿动作 MR 合入）+ `get_target_pose()`
+`POSE = 12`（每臂 6 维 `xyz+rpy`、米/弧度）+ `get_observation_pose(joints=None)`（输入为不含夹爪的
+纯关节段，并与位姿解算使用**同一套运动学**；位姿动作设计文档随位姿动作 MR 合入）+
+`get_target_pose()`
 （= `FK(关节段目标)`：增量基准与上位判到位的参考）+ `POSE_FRAME`（与位姿下发同系，piper 为
 `flange`）。
 

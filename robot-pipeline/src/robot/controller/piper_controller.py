@@ -248,7 +248,7 @@ class PiperController(ArmController):
         return np.clip(gripper_state.msg.value * 10, 0, 1)
 
     @_require_robot
-    def set_joint(self, joint: np.ndarray, torque_ff: np.ndarray | None = None):
+    def set_joint(self, joint: np.ndarray, torque_ff: np.ndarray | None = None) -> np.ndarray:
         """下发关节命令（MIT：``p_des`` + 固定 ``kp`` / ``kd``）。
 
         ``torque_ff`` = 可选的**前馈力矩**（6 维，Nm）：不传则用 MIT 配置的 ``t_ref``（当前为 0）——
@@ -262,18 +262,17 @@ class PiperController(ArmController):
         关节与前馈力矩任一值为 NaN / Inf 时整条拒绝，绝不把非有限数交给硬件 SDK；
         ``torque_ff`` 仅在 MIT 模式有效，其他控制模式传入时显式拒绝。
         输入会先规范化为 float64 副本，避免整型动作在软限位裁切时截断浮点边界。
+        返回值是经过软限位裁切、实际交给 SDK 的关节命令。
         """
         joint = np.asarray(joint, dtype=np.float64).reshape(-1)
         if joint.shape[0] != 6:
-            debug_print(self.name, "set_joint() input size should be 6", "ERROR")
-            return
+            raise ValueError(f"{self.name}: set_joint() input size must be 6")
         if not np.all(np.isfinite(joint)):
             raise ValueError(f"{self.name}: refusing non-finite joint target")
         if torque_ff is not None:
             torque_ff = np.asarray(torque_ff, dtype=np.float64).reshape(-1)
             if torque_ff.shape[0] != 6:
-                debug_print(self.name, "set_joint() torque_ff size should be 6", "ERROR")
-                return
+                raise ValueError(f"{self.name}: set_joint() torque_ff size must be 6")
             if not np.all(np.isfinite(torque_ff)):
                 raise ValueError(f"{self.name}: refusing non-finite torque feed-forward")
             if self.ctrl_mode != "mit":
@@ -300,8 +299,11 @@ class PiperController(ArmController):
 
         elif self.ctrl_mode == "joint":
             self.robot.move_j(joint.tolist())
+        else:
+            raise RuntimeError(f"{self.name}: unsupported control mode {self.ctrl_mode!r}")
 
         debug_print(self.name, f"set joint to {joint}", "DEBUG")
+        return joint.copy()
 
     def _warn_joint_limits(self, requested: np.ndarray, clipped: np.ndarray) -> None:
         """关节目标超出软限位：告警一条（**同一组超限关节只打一条**，避免 30Hz 刷屏）。
@@ -328,6 +330,9 @@ class PiperController(ArmController):
         ``move_gripper_m`` 取米（行程 0.1 m）→ 归一化值 / 10；与 ``get_gripper`` 的
         ``* 10`` 互为逆变换。
         """
+        gripper = float(gripper)
+        if not np.isfinite(gripper):
+            raise ValueError("gripper target must be finite")
         gripper = float(np.clip(gripper, 0, 1))
         self.gripper.move_gripper_m(gripper / 10)
         debug_print(self.name, f"set gripper to {gripper}", "DEBUG")

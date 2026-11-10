@@ -58,9 +58,9 @@ edge `adapter` 的真实承载端——robot server 对外提供统一 `/v1` 指
 edge 经 `RobotAdapter` 下发指令（`execute` / `rollout` / `safe_stop` / `reset` / 采集回合
 控制等）并读取观测。
 
--   **控制循环**：`env`（BaseEnv）30Hz 主循环 + 命令队列；`robot`（BaseRobot）按
-    `step_rad` 对 action / target_action **限速逼近**，每帧 `step()` 后回读
-    `get_observation()`（qpos + images）；
+-   **控制循环**：`env`（BaseEnv）30Hz 主循环 + 命令队列；`robot`（BaseRobot）的关节段按
+    `step_rad` 限速逼近 target，夹爪段直接跟随；控制拍在 `step()` 后以 `sample_state()`
+    采样机械臂状态，观测线程另以 `build_observation()` 拼装状态与相机帧；
 -   **数据采集**：`collector`（act_mcap）把每轮 episode 流式写为 Foxglove MCAP + 同名
     JSON 元信息；
 -   **遥操作**：Leader→Follower / master→slave 主从跟随；

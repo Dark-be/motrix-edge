@@ -27,7 +27,7 @@ flowchart LR
         Q1 --> C["控制线程 HZ（默认 30Hz）"]
         Q2 --> OB["观测线程 OBS_HZ（默认 10Hz）"]
     end
-    C -->|"step() / sample_qpos()"| R["BaseRobot（控制器 + 传感器）"]
+    C -->|"step() / sample_state()"| R["BaseRobot（控制器 + 传感器）"]
     OB -->|"build_observation()"| R
     OB -->|"on_frame(observation)"| PUB["server：写观测共享内存"]
     OB -->|"collect()"| COL["collector：MCAP 流式落盘"]
@@ -35,7 +35,10 @@ flowchart LR
 
 -   **HTTP 线程**（server handler）只做两件事：把指令入队、读 env 缓存（`observe()` / `health()` /
     `capture_status()`），不直接碰 robot 与 collector。
--   **控制线程**：消费运动指令 → `robot.step()` 限速接近 target → `robot.sample_qpos()` 采样机械臂状态。
+-   **控制线程**：消费运动指令 → `robot.step()` 限速接近 target → `robot.sample_state()` 采样机械臂状态。
+    `step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
+    不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
+    快照（不提前提交 `action`）；delta 接管用该快照建立锚点，保证不会回退到陈旧 target 或 home。
 -   **观测线程**：消费采集指令 → `robot.build_observation()`（缓存状态 + 本拍相机帧）→ 帧钩子
     `on_frame`（server 据此发布共享内存）→ 采集落盘。
 
@@ -43,7 +46,7 @@ flowchart LR
 
 | 线程     | 频率             | 唯一写者                                                           | 消费队列           | 每拍动作                                       |
 | -------- | ---------------- | ------------------------------------------------------------------ | ------------------ | ---------------------------------------------- |
-| 控制线程 | `HZ`（30Hz）     | 机器人控制器 / `action` / `target_action` / `motion_state` / `seq` | `commands`         | 运动指令 → `step()` → `sample_qpos()`          |
+| 控制线程 | `HZ`（30Hz）     | 机器人控制器 / `action` / `target_action` / `motion_state` / `seq` | `commands`         | 运动指令 → `step()` → `sample_state()`         |
 | 观测线程 | `OBS_HZ`（10Hz） | collector / `observation`                                          | `capture_commands` | 采集指令 → `build_observation()` → 发布 → 落盘 |
 
 指令分类固定：`robot_reset` / `robot_execute` / `robot_rollout` / `robot_safe_stop` /
@@ -57,7 +60,7 @@ flowchart LR
 
 -   **同一拍**内 drain 到 `capture start` + `capture end`（`capturing` 先真后假、`_episode_open`
     从未置位）→ **不产出任何文件**（静默丢弃，连空 episode 都没有）；
--   **相邻两拍**各自生效 → **只含 1 帧**的 episode（start 那拍记 1 帧，end 在下一拍开头生效并在该拍末尾收尾）。
+-   **相邻两拍**各自生效 → **只含 1 帧**的 episode（start 那拍记 1 帧，end 在下一拍开头生效并立即收尾）。
 
 ### 跨队列顺序（有意弱化）
 
@@ -77,26 +80,31 @@ flowchart LR
 
 ## 观测组装（单点定义在 BaseRobot）
 
-`BaseRobot` 持有观测键常量（`KEY_QPOS` / `CAMERA_PREFIX` / `KEY_TIMESTAMP`）与两个**取数
-钩子**（子类实现，返回原始数据，不含契约键 / 时间戳）：
+`BaseRobot` 持有观测键常量（`KEY_QPOS` / `CAMERA_PREFIX` / `KEY_TIMESTAMP`）与三个**取数
+钩子**（返回原始数据，不含契约键 / 时间戳）：
 
-| 钩子                       | 实现方       | 取数内容                                  | 所属线程 |
-| -------------------------- | ------------ | ----------------------------------------- | -------- |
-| `get_observation_qpos()`   | 各机器人子类 | 控制器读出的扁平 qpos                     | 控制线程 |
-| `get_observation_images()` | 各机器人子类 | 各相机 raw RGB 帧（顺序 = `IMAGE_NAMES`） | 观测线程 |
+| 钩子                        | 实现方                   | 取数内容                                  | 所属线程 |
+| --------------------------- | ------------------------ | ----------------------------------------- | -------- |
+| `get_observation_joint()`   | 各机器人子类             | 控制器读出的扁平关节段                    | 控制线程 |
+| `get_observation_gripper()` | 基类通用实现或机器人子类 | 控制器读出的扁平夹爪段                    | 控制线程 |
+| `get_observation_images()`  | 各机器人子类             | 各相机 raw RGB 帧（顺序 = `IMAGE_NAMES`） | 观测线程 |
 
 在钩子之上，`BaseRobot` 提供按线程划分的入口：
 
--   `sample_qpos()`（控制线程）：调 `get_observation_qpos()`，附上 `action`，`seq` 自增，
-    结果**缓存**进 `motion_state`（机械臂侧状态快照，**不含帧时刻**）；机器人提供位姿时
-    （`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与
-    qpos **同拍**，下游不会读到错拍的组合。
+-   正常控制 / 采样更新期间保留上一份完整 `motion_state`，观测线程仍可发布它；新快照完整构造后
+    再一次性替换引用，避免控制与观测的固定相位反复撞上更新空窗。`sample_state()` 调
+    `get_observation_joint()` 与 `get_observation_gripper()`，把两段按每臂「关节 + 夹爪」交错组装，
+    附上同布局的 `action`，`seq` 自增；成功结果**缓存**进 `motion_state`（机械臂侧状态快照，
+    **不含帧时刻**）。本拍控制、取数或校验任一失败时清空共享缓存，阻止后续观测借出旧状态；
+    已在取帧的在途观测可能持有旧引用，因此当前契约不保证失败后撤销在途观测，也不检测无异常的
+    控制停滞。机器人提供位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose`
+    一并放进快照——位姿与 qpos **同拍**，下游不会读到错拍的组合。
 -   `capture_images()`（观测线程）：调 `get_observation_images()`，组装为
     `observations/images/<cam_name>`。
 -   `build_observation()`（观测线程）：`motion_state` + 本拍相机帧，并写入帧时刻 `timestamp`
-    （**本线程打点**，观测拍取帧之前）；`motion_state` 为空（控制线程尚未采到第一拍）时返回
-    `None`，该拍不出观测，下一拍重试。
--   `get_observation()`（单线程脚本 / 调试）：`sample_qpos()` + `capture_images()` 现场取整帧
+    （**本线程打点**，观测拍取帧之前）；`motion_state` 为空（首个快照尚未产生，或最近一次控制 /
+    采样失败）时返回 `None`，该拍不出观测，下一拍重试。
+-   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
     （同样在取帧前打点 `timestamp`）。
 
 ⚠️ 相机取帧会阻塞，**控制线程不得调用取相机的方法**（`capture_images` / `get_observation` /
@@ -118,8 +126,8 @@ flowchart LR
 
 -   **每臂 6 维** `xyz + rpy`，扁平顺序与 qpos 的臂布局一致（对齐 Edge 侧适配器的
     `POSE_DIM_PER_ARM = 6`）；
--   **test_robot**（虚拟）无真实运动学：用固定可逆映射从**同一拍 qpos** 派生——「关节动 → EEF
-    跟着动」，预览与笛卡尔闭环都可解释；
+-   **test_robot**（虚拟）无真实运动学：用固定可逆映射从**同一拍关节段**派生——「关节动 → EEF
+    跟着动」，夹爪不参与 FK，预览与笛卡尔闭环都可解释；
 -   **真机**（piper 系列）从同一拍关节反馈经共享 FK 生成位姿，使观测与笛卡尔目标的 IK 使用
     同一模型和坐标系；SDK 法兰位姿只用于兼容读取与现场标定。运动学契约见
     [Piper 笛卡尔运动学](./robot_pipeline_cartesian.md)。当前分阶段交付中，运动学基础已具备，
@@ -147,9 +155,9 @@ flowchart LR
     最长 5s）→ `robot.disconnect()`。超时未退出的线程是 daemon，随进程退出。
 -   `safe_stop` 语义不变：清空 `target_action`，`step()` 不再下发；线程与观测继续运行，可直接恢复。
 -   **采集落盘边界**：`capture start/end` 都在观测拍**开头**（`_drain_capture_commands()`）生效，
-    `capture end` 使**本拍** `capturing=False` → **本拍帧不写入**，末尾 `_update_capture()` 才
-    调用 `finish()`（写 footer + 元信息 JSON）；相机卡顿时 episode 落盘相应延后。与运动指令的
-    相对顺序不保证，见「跨队列顺序（有意弱化）」。
+    `capture end` 使**本拍** `capturing=False` → **本拍帧不写入**，并在构建本拍观测前立即调用
+    `finish()`（写 footer + 元信息 JSON）；收尾不依赖机械臂状态或相机取帧成功。与运动指令的相对
+    顺序不保证，见「跨队列顺序（有意弱化）」。
 
 ## 与 Edge 的交互
 

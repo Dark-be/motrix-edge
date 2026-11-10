@@ -196,8 +196,8 @@ def test_read_returns_latest_frame():
         writer.unlink()
 
 
-def test_read_returns_target_action_not_qpos():
-    """action 区独立传输：读到的是进程侧**目标动作**，而不是 qpos 的副本。"""
+def test_read_returns_executed_action_not_qpos():
+    """action 区独立传输：读到的是进程侧**实际执行动作**，而不是 qpos 的副本。"""
     name = _new_name()
     writer = _make_writer(name)
     reader = ObsShmReader(name)

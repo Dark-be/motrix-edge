@@ -12,16 +12,14 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""DualPiperRobot —— 真实双臂机器人骨架（**接入位预留，未接入硬件**）。
+"""DualAliciaPiperRobot —— Alicia 主手 + Piper 从手 + 3 相机的真实双臂机器人。
 
-结构对齐原 ``alicia_piper_teleop_robot``：master（alicia 主手）+ slave（piper 从手）
-双控制器 + 3 相机。本骨架只声明布局 / 控制状态机（**无 profile**，obs/action 形态由
-类常量固定，与 DualPiperAdapter 协定一致）；硬件 SDK（alicia_d_sdk / pyAgxArm /
-pyrealsense2 / v4l2）**仅在机器人端安装**，接入时在 ``connect()`` / ``get_observation_qpos()`` /
-``get_observation_images()`` / ``_apply_action()`` 中填充。
+**机器人类只做两件事**：装配硬件（``connect`` / ``disconnect``）与**取数 / 转发关节和夹爪目标**。
+运动学动作由后续 Cartesian MR 接入。布局由类常量固定，当前复用 ``DualPiperAdapter`` 契约。
 
 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
-接入位见 ``_get_teleop_target()``（master 主手 → slave 从手）。
+``_get_teleop_target()`` 返回 master 主手的逐臂 ``[joint..., gripper]`` 交错向量。
+硬件 SDK（alicia_d_sdk / pyAgxArm / pyrealsense2 / v4l2）**仅在机器人端安装**。
 """
 
 import cv2
@@ -38,6 +36,7 @@ from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
 
 class DualAliciaPiperRobot(BaseRobot):
     NAME = "dual_alicia_piper"
+    # 独立 Edge adapter 在下一层契约 MR 注册；本层暂沿用已存在的 dual_piper 类型，保证可独立部署。
     ADAPTER_TYPE = "dual_piper"
     ROBOT_MODEL_ID = "dual-piper"
     ROBOT_MODEL_VERSION = "0.0.0"
@@ -47,7 +46,11 @@ class DualAliciaPiperRobot(BaseRobot):
         "streaming": True,
     }
 
-    QPOS = 14
+    JOINT = 12  # slave 从臂：每臂 6 关节（joint 空间）
+    GRIPPER = 2  # slave 从臂：每臂 1 夹爪（gripper 空间）
+    ARM_NAMES = ("left", "right")
+    ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
+    JOINTS_PER_ARM = 6
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     SHM_NAME = "dual_piper_obs"
@@ -104,25 +107,13 @@ class DualAliciaPiperRobot(BaseRobot):
             sensor.disconnect()
             debug_print(self.name, f"Disconnect sensor {name} done", "INFO")
 
-    def get_observation_qpos(self) -> np.ndarray:
-        """读取当前帧原始观测的 qpos（扁平 QPOS 维）——从 slave 从臂控制器「手搓」。
+    def get_observation_joint(self) -> np.ndarray:
+        """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）——从 slave 从臂控制器取。
 
-        布局（对齐 QPOS=14 / init_qpos）：左 6 关节 + 左夹爪 + 右 6 关节 + 右夹爪。
+        ``sample_state()`` 再把它与 ``get_observation_gripper()`` 交错成状态向量
+        （``observations/qpos``：每臂「值 + 夹爪」）。
         """
-        left_joint = self.controllers["left_arm"].get_joint()
-        left_gripper = self.controllers["left_arm"].get_gripper()
-        right_joint = self.controllers["right_arm"].get_joint()
-        right_gripper = self.controllers["right_arm"].get_gripper()
-        if left_joint is None or left_gripper is None or right_joint is None or right_gripper is None:
-            raise RuntimeError("DualPiperRobot.get_observation_qpos: 从臂控制器读取失败（返回 None）")
-        return np.concatenate(
-            [
-                left_joint,
-                [left_gripper],
-                right_joint,
-                [right_gripper],
-            ]
-        ).astype(np.float32)
+        return self._read_joints()
 
     def get_observation_images(self) -> list:
         """读取当前帧原始观测的 images——从相机传感器直接取 color。
@@ -149,22 +140,26 @@ class DualAliciaPiperRobot(BaseRobot):
         return images
 
     def _apply_action(self, action: np.ndarray):
-        """把目标 action 拆分到 slave 从臂下发（限速已在 step() 内完成）。
+        """把底层执行向量 ``[关节段 | 夹爪段]`` 拆分到 slave 从臂下发（关节限速已在 step() 内完成）。
 
-        布局：左 6 关节 + 左夹爪 + 右 6 关节 + 右夹爪（对齐 QPOS=14）。
-        set_joint 内部会复制为 float64 后 clip，不会原地修改 self.action；此处保留独立切片以明确边界。
+        传 copy，避免控制器实现持有或改写 self.action 的切片视图。
         """
-        left = self.controllers["left_arm"]
-        right = self.controllers["right_arm"]
-        left.set_joint(np.asarray(action[:6], dtype=np.float64).copy())
-        left.set_gripper(float(action[6]))
-        right.set_joint(np.asarray(action[7:13], dtype=np.float64).copy())
-        right.set_gripper(float(action[13]))
+        values = np.asarray(action, dtype=np.float64).reshape(-1)
+        expected = self.JOINT + self.GRIPPER
+        if values.shape != (expected,) or not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: hardware action must contain exactly {expected} finite values")
+        for index, arm in enumerate(self.ARM_NAMES):
+            start = index * self.JOINTS_PER_ARM
+            joint_slice = slice(start, start + self.JOINTS_PER_ARM)
+            controller = self._controller_for_arm(arm)
+            values[joint_slice] = controller.set_joint(values[joint_slice].copy())
+            controller.set_gripper(float(values[self.JOINT + index]))
+        action[:] = values
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作接入位：master 主手 → slave 从手（左→左、右→右）。
 
-        从 master 主手读取并返回扁平 QPOS 维 np.ndarray；主手读取失败/未连接时
+        从 master 主手读取并返回公开动作维度的逐臂交错 np.ndarray；主手读取失败/未连接时
         返回 None（step() 保持原 target_action 不刷新）。
         """
         left_joint = self.controllers["left_master"].get_joint()
@@ -173,7 +168,6 @@ class DualAliciaPiperRobot(BaseRobot):
         right_gripper = self.controllers["right_master"].get_gripper()
         if left_joint is None or left_gripper is None or right_joint is None or right_gripper is None:
             return None
-        # print(f"Teleop target: left_gripper={left_gripper}, right_gripper={right_gripper}")
         return np.concatenate(
             [
                 left_joint,

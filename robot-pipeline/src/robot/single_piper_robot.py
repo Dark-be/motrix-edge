@@ -18,9 +18,10 @@
 主臂模式，用 ``get_leader_joint_angles()`` 读关节），一个为 Follower（从臂，执行动作）。
 **无相机**（obs 只有 qpos，无 images）。
 
-- 动作维度：Follower 单臂 6 关节 + 1 夹爪 = 7（``QPOS=7``），扁平 ``[j1..j6, gripper]``。
-- 遥操作：``_get_teleop_target()`` 读 Leader 主臂关节角度（``get_leader_joint_angles()``）
-  + 夹爪（``get_gripper()``），映射到 Follower 从臂（同构，角度可直接下发）。
+- 动作维度：Follower 单臂 6 关节（``JOINT=6``，joint 空间）+ 1 夹爪（``GRIPPER=1``，gripper 空间）——
+  夹爪不拼在关节向量里。
+- 遥操作：``_get_teleop_target()`` 返回 Leader 主臂的 ``[joint..., gripper]`` 交错向量；
+  当前 Leader 夹爪输入固定为张开值 1。
 - 硬件 SDK（pyAgxArm）**仅在机器人端安装**；obs/action 形态由类常量固定（无 profile）。
 """
 
@@ -42,19 +43,23 @@ class SinglePiperRobot(BaseRobot):
         "streaming": False,
     }
 
-    QPOS = 7  # Follower 单臂：6 关节 + 1 夹爪
+    JOINT = 6  # Follower 单臂：6 关节角（joint 空间）
+    GRIPPER = 1  # Follower 单臂：1 夹爪（gripper 空间）
     IMAGE_NAMES: list[str] = []  # 无相机
     IMAGES: dict[str, tuple[int, int]] = {}
     SHM_NAME = "single_piper_obs"
 
-    # 默认复位目标（config 未提供 init_qpos 时使用）：6 关节 0 + 夹爪张开 1
-    DEFAULT_INIT_QPOS = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    # 默认复位目标（config 未提供时使用）：6 关节 0 + 夹爪张开 1
+    DEFAULT_INIT_JOINT = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    DEFAULT_INIT_GRIPPER = [1.0]
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports）----
     PORT_ROLES = ("leader", "follower")  # 主 / 从臂 CAN 接口名
 
     def __init__(self, robot_config: dict | None = None):
         robot_config = dict(robot_config or {})
-        robot_config.setdefault("init_qpos", self.DEFAULT_INIT_QPOS)
+        if "init_qpos" not in robot_config:
+            robot_config.setdefault("init_joint", self.DEFAULT_INIT_JOINT)
+            robot_config.setdefault("init_gripper", self.DEFAULT_INIT_GRIPPER)
         super().__init__(robot_config)
         # 控制器：Leader 主臂（只读取，遥操作输入）+ Follower 从臂（执行）
         # 端口在 robot.ports 里**必填**；固件版本可经 robot_config 配置（*_firmware，缺省 v188）
@@ -83,39 +88,50 @@ class SinglePiperRobot(BaseRobot):
             ctrl.disconnect()
             debug_print(self.name, f"Disconnect controller {name} done", "INFO")
 
-    def get_observation_qpos(self) -> np.ndarray:
-        """读取当前帧原始观测的 qpos（扁平 QPOS 维）——从 Follower 从臂控制器「手搓」。
+    def get_observation_joint(self) -> np.ndarray:
+        """当前帧**关节角**（扁平 ``JOINT`` 维 = 6 关节）——从 Follower 从臂控制器取。
 
-        布局（对齐 QPOS=7）：6 关节 + 夹爪。
+        ``sample_state()`` 再把它与 ``get_observation_gripper()`` 交错成状态向量
+        （``observations/qpos``：每臂「值 + 夹爪」）。
         """
         joint = self.controllers["follower"].get_joint()
+        if joint is None:
+            raise RuntimeError("SinglePiperRobot.get_observation_joint: 从臂控制器读取失败（返回 None）")
+        return self._exact_vector(joint, self.JOINT, "follower joint")
+
+    def get_observation_gripper(self) -> np.ndarray:
+        """当前帧夹爪（扁平 ``GRIPPER`` 维 = 1）——读不到时给 NaN（基类拒绝该观测帧）。"""
         gripper = self.controllers["follower"].get_gripper()
-        if joint is None or gripper is None:
-            raise RuntimeError("SinglePiperRobot.get_observation_qpos: 从臂控制器读取失败（返回 None）")
-        return np.concatenate([joint, [gripper]]).astype(np.float32)
+        if gripper is None:
+            return np.full(self.GRIPPER, np.nan)
+        return self._exact_vector(gripper, self.GRIPPER, "follower gripper")
 
     def get_observation_images(self) -> list:
         """无相机（IMAGE_NAMES 为空），返回空列表。"""
         return []
 
     def _apply_action(self, action: np.ndarray):
-        """把目标 action 下发到 Follower 从臂（限速已在 step() 内完成）。
+        """把底层执行向量 ``[关节段(6) | 夹爪段(1)]`` 下发到 Follower 从臂（关节限速已在 step() 内完成）。
 
-        布局：6 关节 + 夹爪（对齐 QPOS=7）。
-        set_joint 内部会复制为 float64 后 clip，不会原地修改 self.action；此处保留独立切片以明确边界。
+        传 copy，避免控制器实现持有或改写 self.action 的切片视图。
         """
-        self.controllers["follower"].set_joint(np.asarray(action[:6], dtype=np.float64).copy())
-        self.controllers["follower"].set_gripper(float(action[6]))
+        values = np.asarray(action, dtype=np.float64).reshape(-1)
+        expected = self.JOINT + self.GRIPPER
+        if values.shape != (expected,) or not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: hardware action must contain exactly {expected} finite values")
+        follower = self.controllers["follower"]
+        values[: self.JOINT] = follower.set_joint(values[: self.JOINT].copy())
+        follower.set_gripper(float(values[self.JOINT]))
+        action[:] = values
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作接入位：Leader 主臂 → Follower 从臂。
 
-        读 Leader 主臂关节角度（get_leader_joint_angles）+ 夹爪（get_gripper），返回扁平
-        QPOS 维 np.ndarray；主臂读取失败/未连接时返回 None（step() 保持原 target_action 不刷新）。
+        读 Leader 主臂关节角度并补入固定夹爪值 1，返回公开动作维度的交错 np.ndarray；
+        主臂读取失败/未连接时返回 None（step() 保持原 target_action 不刷新）。
         """
         joint = self.controllers["leader"].get_leader_joint_angles()
-        # gripper = self.controllers["leader"].get_gripper()
         gripper = 1
-        if joint is None or gripper is None:
+        if joint is None:
             return None
         return np.concatenate([joint, [gripper]]).astype(np.float32)

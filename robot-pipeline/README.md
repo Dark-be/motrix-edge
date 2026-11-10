@@ -47,16 +47,17 @@ robot server（contract_server：HTTP + 共享内存发布）
         │
         ▼
 env（BaseEnv：控制线程 / 观测线程 + 命令队列 + 采集控制）
-        │  控制拍 step() + sample_qpos()；观测拍 build_observation()
+        │  控制拍 step() + sample_state()；观测拍 build_observation()
         ▼
-robot（BaseRobot：action / target_action 限速逼近）
-        │  get_observation_qpos()（控制线程）/ get_observation_images()（观测线程）
+robot（BaseRobot：关节限速逼近 / 夹爪直接跟随）
+        │  get_observation_joint() + get_observation_gripper()（控制线程）
+        │  get_observation_images()（观测线程）
         ▼
 collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 ```
 
 **控制 / 观测分线程**：`BaseEnv` 起**控制线程**（`HZ`=30Hz：运动指令 → `step()` 限速步进 →
-`sample_qpos()` 采样机械臂状态）与**观测线程**（`OBS_HZ`=10Hz，**真实取观测的频率**：取相机帧 + 拼装观测 →
+`sample_state()` 采样机械臂状态）与**观测线程**（`OBS_HZ`=10Hz，**真实取观测的频率**：取相机帧 + 拼装观测 →
 共享内存发布 → 采集落盘）；相机或磁盘卡顿只表现为观测丢帧，机械臂仍按 30Hz 稳定步进。
 **队列 / 单写者 / 频率与诊断 / 停机语义等设计细节**见
 [robot-pipeline 运行时](../wiki/design/robot_pipeline_runtime.md)（单一事实来源）。
@@ -94,13 +95,14 @@ collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 | 注册类型                  | 实现                                                 | 说明                                 |
 | ------------------------- | ---------------------------------------------------- | ------------------------------------ |
 | `test_robot`              | `robot.test_robot.TestRobot`                         | 虚拟（无硬件，离线联调）             |
-| `dual_piper_robot`        | `robot.dual_piper_robot.DualPiperRobot`              | 真实双臂接入位                       |
+| `dual_piper_robot`        | `robot.dual_piper_robot.DualPiperRobot`              | Piper 主手 + 从手 + 3 相机           |
 | `dual_alicia_piper_robot` | `robot.dual_alicia_piper_robot.DualAliciaPiperRobot` | 双臂：Alicia 主手 + Piper 从手遥操作 |
 | `single_piper_robot`      | `robot.single_piper_robot.SinglePiperRobot`          | 单臂 Leader+Follower 遥操作          |
 
 每个 robot server 一份配置（`src/config/*.yml`，作为 package data 随包提供），顶层键为
 `INFO_LEVEL`（日志级别 DEBUG / INFO / ERROR，robot server 启动时读）、`server`（监听
-host/port）、`robot`（name / type / step_rad / init_qpos / `ports` / `cameras`）、`collector`：
+host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` / `ports` / `cameras`）、
+`collector`：
 
 -   `test_robot.yml` —— `robot.type: test_robot`（默认，虚拟机器人无硬件）
 -   `dual_piper.yml` —— `robot.type: dual_piper_robot`
@@ -134,7 +136,11 @@ host/port）、`robot`（name / type / step_rad / init_qpos / `ports` / `cameras
 
 1.  在 `src/robot/controller/` 接入机械臂控制器，在 `src/robot/sensor/` 接入传感器；
 2.  在 `src/robot/` 组装机器人（`BaseRobot` 子类），用**类常量**固定 obs/action 形态：
-    -   `QPOS`：扁平动作维度（各臂关节 + 夹爪拼接）
+    -   `JOINT`：扁平关节段维度（每臂关节连续排列，不含夹爪）
+    -   `GRIPPER`：扁平夹爪段维度（每臂 1 维）
+    -   `ARM_NAMES` / `ARM_CONTROLLERS` / `JOINTS_PER_ARM`：臂顺序、臂到控制器的映射及每臂关节数；
+        声明后夹爪读取可直接复用基类；关节读取仍需在子类的 `get_observation_joint()` 中调用
+        `_read_joints()`（或实现自定义硬件读取）
     -   `POSE`：扁平末端位姿维度（各臂 `xyz + rpy`；**0 = 不提供位姿观测**）——实现
         `get_observation_pose()` 返回它，robot server 据此把位姿写入共享内存（布局 v3）
     -   `IMAGE_NAMES` / `IMAGES`：相机名与分辨率
@@ -145,7 +151,9 @@ host/port）、`robot`（name / type / step_rad / init_qpos / `ports` / `cameras
 3.  在 `src/robot/__init__.py` 的 `ROBOT_REGISTRY` 中注册；在 `src/config/*.yml` 配置
     `robot.type` 即按此自动匹配。
 
-机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `step_rad` / `init_qpos`）。**硬件接线参数**
+机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `step_rad` / `init_joint` /
+`init_gripper`）。旧版逐臂交错的 `init_qpos` 仍可读取，但仅用于兼容迁移，新配置不应继续使用。
+**硬件接线参数**
 也在此段描述（现场接线不同时只改这里，无需改代码）：
 
 ```yaml

@@ -92,7 +92,8 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 `observation_keys` 同口径（不随 Edge 的 `configure` 变化，固定 qpos + action + 可选 pose +
 该机型全部相机）。
 
-其中 `action` 是**进程侧当前目标动作**（SDK 侧正在执行的指令；尚无指令时进程回退为 qpos），
+其中 `action` 是**进程侧本拍实际执行动作**（关节段经过 `step_rad` 限速；夹爪段钳到 `[0, 1]`
+后直接跟随，具体机型还可施加死区；整条向量均为已交给 SDK 的指令；尚无执行值时进程回退为 qpos），
 经共享内存单独传输，**不是 qpos 的副本**——所以 preview 显示的是真实指令。裁剪后
 `qpos` / `action` 与机器人提供位姿时的 `pose` 都按同一份启用臂列表和物理顺序裁剪，
 观测内臂布局始终自洽。

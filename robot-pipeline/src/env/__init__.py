@@ -15,7 +15,7 @@
 """env 包 —— 机器人运行环境（server 进程侧；无硬件依赖，可离线导入）。
 
 层次：
-  server (HTTP) → env (控制 / 观测线程 + 命令队列) → robot (action/target_action/step 限速)
+  server (HTTP) → env (控制 / 观测线程 + 命令队列) → robot (关节限速 / 夹爪直接跟随)
 
 - ``base_env.py``：唯一运行环境（只控制 robot）。机器人实现在 ``robot`` 包
   （``src/robot/``：BaseRobot 基类 + 各机器人实现，均无 profile，obs/action 形态由类常量固定）。
@@ -39,7 +39,8 @@ def get_env(base_cfg):
 
         robot:
           type: test_robot        # ROBOT_REGISTRY 键
-          init_qpos: [...]
+          init_joint: [...]       # 各臂关节段
+          init_gripper: [...]     # 各臂夹爪段
 
         collector:                # 可选
           type: act_mcap          # 当前支持 act_mcap（act_hdf5 暂不可用）

@@ -16,7 +16,7 @@
 
 职责（不碰 HTTP / 共享内存 / 契约——那些归 robot server / contract_server）：
 - **控制线程**（``HZ``，默认 30Hz）：取本拍运动指令 → ``robot.step()`` 限速接近 target
-  → ``robot.sample_qpos()`` 采样机械臂状态（qpos / action）缓存。
+  → ``robot.sample_state()`` 采样机械臂状态（joint / gripper，并在契约边界拼成 qpos / action）缓存。
   相机取帧与采集落盘都**不在**本线程，故相机 / 磁盘卡顿不会拖慢或中断机械臂控制。
 - **观测线程**（``OBS_HZ``，默认 10Hz = **真实取观测的频率**）：取相机帧 + 缓存状态拼装观测 → 帧钩子 ``on_frame``
   （server 据此读取观测并发布共享内存）→ 采集落盘。
@@ -38,7 +38,7 @@
   （判据都是 ``robot.teleop_enabled``，**不分遥操作模式**）；``execute`` / ``reset`` / ``safe_stop``
   不受影响（程控 / 安全优先，执行即结束遥操作）。
 
-层次：server (HTTP + 共享内存) → env (控制 / 观测线程 + 命令队列) → robot (action/target_action/step 限速)
+层次：server (HTTP + 共享内存) → env (控制 / 观测线程 + 命令队列) → robot (关节限速 / 夹爪直接跟随)
 
 env 收到采集开关的请求启动采集开关，从收到采集开始，到收到采集结束，会保存其中的一段episode（mcap）
 env 收到启动遥操作请求后，robot就会进入遥操作模式，robot会自行开始跟随遥操作。
@@ -425,30 +425,41 @@ class BaseEnv:
         采样结果缓存进 ``robot.motion_state``，供观测线程拼装观测；本拍不读相机，
         故相机 / 磁盘卡顿不会占住控制回路。
         """
-        self._drain_commands()
-        self.robot.step()
-        self.robot.sample_qpos()
+        try:
+            self._drain_commands()
+            self.robot.step()
+        except Exception:
+            # 正常更新期间保留上一份完整快照；控制失败后使共享缓存失效。并发观测可能已经
+            # 借出旧引用，其原子撤销与状态年龄检测由后续 observation snapshot MR 统一处理。
+            self.robot.invalidate_motion_state()
+            raise
+        # sample_state() 自己只在采样失败时清空快照，成功时完整构造后一次性替换。
+        self.robot.sample_state()
 
     def step_observe(self):
         """观测拍（观测线程，OBS_HZ）：取相机帧 + 缓存状态 → 观测副本 → 帧回调 → 采集落盘。
 
         ``robot.build_observation()`` 只在本方法调用；帧回调（如共享内存发布）读
-        ``self.observation`` 副本，不重复触发取数。控制线程尚未采到第一拍时本拍无观测。
+        ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
+        本拍无观测；正常控制更新期间继续使用上一份完整快照。并发失败后的旧引用撤销与
+        无异常停滞检测由后续 observation snapshot MR 处理。
 
         观测帧的 ``timestamp`` 由 ``build_observation()``（本线程）在打帧时写入，故帧时刻反映
         观测节奏（``OBS_HZ``），不是控制拍的机械臂采样时刻。
         """
         self._drain_capture_commands()
+        # episode 收尾不依赖本拍机械臂状态或相机取帧成功。
+        self._finish_capture_if_needed()
         observation = self.robot.build_observation()
         if observation is None:
-            return  # 控制线程尚未采到第一拍（启动瞬间）：本拍不出观测，下一拍重试
+            return  # 当前无有效状态快照：本拍不出观测，下一拍重试
         self.observation = observation  # 保留最新原始观测副本
         if self.on_frame is not None:
             self.on_frame(self.observation)
         self._update_capture()
 
     def _update_capture(self):
-        """按 capturing 记录观测：True→记录本帧；False→结束并保存为一条 episode。
+        """capturing=True 时记录当前有效观测。
 
         ⚠️ 采集开关在同一拍**开头**（``_drain_capture_commands``）统一生效：同一拍内 drain 到
         ``capture_start`` + ``capture_end``（``capturing`` 先真后假、``_episode_open`` 从未置位）
@@ -458,13 +469,17 @@ class BaseEnv:
         调用 start() 打开文件（UUID 命名），之后每拍 collect 直接落盘；缓冲式 collector
         （如缓冲式 collector）无 start，仍按 collect→finish 一次性保存。
         """
-        if self.capturing:
-            if not self._episode_open:
-                self._episode_open = True
-                start = getattr(self._collector, "start", None)
-                if start is not None:
-                    start()
-            self._collector.collect(self.observation)
-        elif self._episode_open:
+        if not self.capturing:
+            return
+        if not self._episode_open:
+            self._episode_open = True
+            start = getattr(self._collector, "start", None)
+            if start is not None:
+                start()
+        self._collector.collect(self.observation)
+
+    def _finish_capture_if_needed(self) -> None:
+        """结束已打开的 episode；必须在尝试构建本拍观测之前调用。"""
+        if not self.capturing and self._episode_open:
             self._episode_open = False
             self._collector.finish()  # 写 footer + 同名 JSON 元信息（文件列表不经契约上报）

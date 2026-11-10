@@ -14,16 +14,13 @@
 
 """TestRobot —— 虚拟测试机器人（**无硬件依赖**，离线联调 Edge 侧 TestRobotAdapter）。
 
-参考 DualPiperRobot 的结构：由 **test 控制器 + test 视觉传感器**组装——动作经
-``_apply_action`` 下发到控制器，qpos 从控制器「手搓」读取，图像从传感器读取并解码
-为 raw RGB。
+结构对齐 ``DualPiperRobot``：**只做装配（控制器 + 相机）、取数与关节/夹爪下发**。虚拟 FK
+在 ``TestArmController``（位姿 = ``POSE_MAP @ q`` 线性映射）；位姿目标由后续 Cartesian MR 接入。
 
-- **控制器**：左/右臂 ``TestArmController``（内部有界随机游走，模拟关节反馈）。
-- **视觉传感器**：3 相机 ``TestVisionSensor``（每帧生成移动 RGB 渐变，JPEG 输出）。
-- **末端位姿**：无真实运动学 → 复用 ``TestArmController.joint_to_pose()`` 从同一拍关节派生，
-  保证「关节动 → EEF 跟着动」；供预览显示与笛卡尔策略的位姿观测（共享内存布局 v3）。
-- 身份 / 共享内存名（``type="test_robot"`` / ``SHM="test_robot_obs"``）对齐
-  ``TestRobotAdapter``；换真实 SDK 进程即可无缝替换。
+- **控制器**：左/右臂 ``TestArmController``（内部有界随机游走，模拟关节反馈 + 虚拟运动学）；
+- **视觉传感器**：3 相机 ``TestVisionSensor``（每帧生成移动 RGB 渐变，JPEG 输出）；
+- 身份 / 共享内存名（``type="test_robot"`` / ``SHM="test_robot_obs"``）对齐 ``TestRobotAdapter``；
+  换真实 SDK 进程即可无缝替换。
 """
 
 import cv2
@@ -45,8 +42,13 @@ class TestRobot(BaseRobot):
         "execute": True,
         "streaming": True,
     }
-    # 双臂：左 + 右臂，各 6 关节 + 1 夹爪 = 7，共 14
-    QPOS = 14
+    # 双臂：左 + 右臂，各 6 关节（joint 空间 12）；夹爪独立为 gripper 空间（每臂 1，共 2）
+    JOINT = 12
+    GRIPPER = 2
+    # ---- 臂接线：左/右臂各一个 TestArmController（虚拟执行 + 虚拟运动学）----
+    ARM_NAMES = ("left", "right")
+    ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
+    JOINTS_PER_ARM = 6  # 每臂关节数（joint 空间每臂维度）
     # 末端位姿：每臂 6 维（xyz + rpy），双臂共 12（对齐 TestRobotAdapter.POSE_DIM_PER_ARM = 6）
     POSE = 12
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
@@ -66,6 +68,46 @@ class TestRobot(BaseRobot):
             "cam_left_wrist": TestVisionSensor("cam_left_wrist"),
             "cam_right_wrist": TestVisionSensor("cam_right_wrist"),
         }
+        self._pose_read_error: str | None = None  # 位姿不可用原因（同原因只告警一条，不刷屏）
+
+    # ---- 取数：关节反馈 / 末端位姿（同一拍关节角正解）----------------------------------
+    def get_observation_joint(self) -> np.ndarray:
+        """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）：“读取”退化为控制器内部状态（虚拟随机游走）。"""
+        return self._read_joints()
+
+    def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """末端位姿（扁平 ``POSE`` 维）：每臂由虚拟运动学正解，与位姿目标的解算同一模型。
+
+        关节读数缺失 / 非法 → **NaN 向量**（基类拒绝该观测帧）；同一原因只告警一条。
+        """
+        try:
+            joints = self._read_joints() if joints is None else np.asarray(joints, dtype=np.float64).reshape(-1)
+            if joints.shape != (self.JOINT,) or not np.all(np.isfinite(joints)):
+                raise ValueError(f"joint reading invalid (dim={joints.shape[0]})")
+        except Exception as exc:  # noqa: BLE001 读数不可用：本拍不出位姿，下一拍重试
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._pose_read_error:
+                self._pose_read_error = reason
+                debug_print(self.name, f"pose unavailable ({reason}); rejecting observation frame", "WARNING")
+            return np.full(self.POSE, np.nan)
+        self._pose_read_error = None  # 恢复正常：下次失败重新告警一条
+        arms = joints.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
+        return np.concatenate([TestArmController.joint_to_pose(arm) for arm in arms])
+
+    # ---- 下发：关节段（限速跟踪）/ 夹爪段（直接跟随）------------------------------
+    def _apply_action(self, action: np.ndarray):
+        """把底层执行向量 ``[关节段 | 夹爪段]`` 逐臂下发（控制线程每拍；关节限速已在 ``step()`` 完成）。"""
+        values = np.asarray(action, dtype=np.float64).reshape(-1)
+        expected = self.JOINT + self.GRIPPER
+        if values.shape != (expected,) or not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: hardware action must contain exactly {expected} finite values")
+        for index, arm in enumerate(self.ARM_NAMES):
+            start = index * self.JOINTS_PER_ARM
+            joint_slice = slice(start, start + self.JOINTS_PER_ARM)
+            controller = self._controller_for_arm(arm)
+            values[joint_slice] = controller.set_joint(values[joint_slice].copy())
+            controller.set_gripper(float(values[self.JOINT + index]))
+        action[:] = values
 
     def connect(self):
         """连接 test 控制器与视觉传感器（虚拟，无硬件）。"""
@@ -87,53 +129,7 @@ class TestRobot(BaseRobot):
             sensor.disconnect()
             debug_print(self.name, f"Disconnect sensor {name} done", "INFO")
 
-    # ---- 控制 / 观测 ----
-    def _apply_action(self, action: np.ndarray):
-        """把目标 action 拆分到左/右臂控制器下发（限速已在 step() 内完成）。
-
-        布局：左 6 关节 + 左夹爪 + 右 6 关节 + 右夹爪（对齐 QPOS=14）。
-        """
-        left = self.controllers["left_arm"]
-        right = self.controllers["right_arm"]
-        left.set_joint(np.asarray(action[:6], dtype=np.float64).copy())
-        left.set_gripper(float(action[6]))
-        right.set_joint(np.asarray(action[7:13], dtype=np.float64).copy())
-        right.set_gripper(float(action[13]))
-
-    def get_observation_qpos(self) -> np.ndarray:
-        """读取当前帧原始观测的 qpos（扁平 QPOS 维）——从控制器「手搓」。
-
-        布局（对齐 QPOS=14）：左 6 关节 + 左夹爪 + 右 6 关节 + 右夹爪。
-        """
-        left_joint = self.controllers["left_arm"].get_joint()
-        left_gripper = self.controllers["left_arm"].get_gripper()
-        right_joint = self.controllers["right_arm"].get_joint()
-        right_gripper = self.controllers["right_arm"].get_gripper()
-        if left_joint is None or left_gripper is None or right_joint is None or right_gripper is None:
-            raise RuntimeError("TestRobot.get_observation_qpos: 控制器读取失败（返回 None）")
-        return np.concatenate(
-            [
-                np.asarray(left_joint).ravel(),
-                np.asarray(left_gripper).ravel(),
-                np.asarray(right_joint).ravel(),
-                np.asarray(right_gripper).ravel(),
-            ]
-        ).astype(np.float32)
-
-    def get_observation_pose(self, qpos=None) -> np.ndarray | None:
-        """末端位姿（扁平 12 维：左 xyz+rpy + 右 xyz+rpy，顺序同 QPOS 的臂布局）。
-
-        由**同一拍 qpos** 经 ``TestArmController.joint_to_pose()`` 派生：左臂取 ``qpos[0:6]``、
-        右臂取 ``qpos[7:13]``（与 ``_apply_action`` 的切片一致，夹爪不参与位姿）。
-        位姿与关节同源 → 预览里关节动则 EEF 跟着动，笛卡尔策略的观测/执行口径一致。
-        """
-        source = self.get_observation_qpos() if qpos is None else qpos
-        values = np.asarray(source, dtype=np.float64).reshape(-1)
-        if values.shape[0] < self.QPOS:
-            raise RuntimeError(f"TestRobot.get_observation_pose: qpos dim {values.shape[0]} < QPOS {self.QPOS}")
-        left = TestArmController.joint_to_pose(values[0:6])
-        right = TestArmController.joint_to_pose(values[7:13])
-        return np.concatenate([left, right]).astype(np.float64)
+    # ---- 相机（取数的一部分：由 capture_images() 组装为契约键）-------------------------
 
     def get_observation_images(self) -> list:
         """读取各相机 raw RGB 帧（顺序对齐 IMAGE_NAMES）。

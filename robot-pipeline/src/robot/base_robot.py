@@ -15,20 +15,21 @@
 """BaseRobot —— 机器人基类（**无 profile**；obs/action 形态由各机器人类常量固定）。
 
 机器人是「会动」的一层：持有 ``action``（当前指令）与 ``target_action``（目标），由运行
-环境（env）控制线程每拍调用 ``step()`` 限速接近 target 并执行。本基类**不依赖
+环境（env）控制线程每拍调用 ``step()``，关节限速接近 target、夹爪直接跟随并执行。本基类**不依赖
 motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 / 相机布局）由子类
 **类常量固定声明**，与对应 adapter 协定一致。
 
 约定：
-- **扁平动作**：一维数组，维度由 ``QPOS`` 声明（各臂关节 + 夹爪拼接）。
-  例：双臂 6 关节 + 1 夹爪 → ``QPOS`` = 14，动作 ``[左6关节, 左夹爪, 右6关节, 右夹爪]``。
-- **原始观测**：``sample_qpos()`` / ``build_observation()``（单线程调试可用 ``get_observation()``）
-  产出 ``{observations/qpos, observations/images/<cam>, action, timestamp}``（机器人提供末端位姿时
-  额外带 ``observations/pose``）——键名复用 adapter 契约常量（``KEY_QPOS`` / ``KEY_POSE`` /
-  ``CAMERA_PREFIX`` / ``KEY_TIMESTAMP``）；robot server（contract_server）据此组装 standard_obs 并
-  写入共享内存。
+- **扁平动作**：公开兼容向量按臂交错为 ``[joint..., gripper]``；内部关节段和夹爪段分开保存。
+  例：双臂内部为 ``JOINT = 12``、``GRIPPER = 2``，公开向量仍为 14 维。
+- **原始观测缓存**：``sample_state()`` / ``build_observation()``（单线程调试可用 ``get_observation()``）
+  产出 ``{observations/qpos, action, timestamp}``，支持位姿的机器人另含 ``observations/pose``——
+  ``observations/qpos``（**状态**）与 ``action``（**本拍实际执行指令**）**同维同布局**：都按**每臂「关节 + 夹爪」**
+  交错展开；实测位姿另占公开键（每臂 6 维、不交错）。键名复用
+  adapter 契约常量（``KEY_QPOS`` / ``KEY_POSE`` / ``CAMERA_PREFIX`` / ``KEY_TIMESTAMP``）；
+  robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **控制 / 观测分线程（env 双线程序列）**：控制线程每拍 ``step()`` 限速推进 +
-  ``sample_qpos()`` 采样机械臂状态（qpos / action / pose）缓存进 ``motion_state``；观测线程每拍
+  ``sample_state()`` 采样机械臂状态（关节角 / 夹爪 / action）缓存进 ``motion_state``；观测线程每拍
   ``build_observation()``（= 缓存状态 + 本拍相机帧），观测帧的 ``timestamp`` 由**观测线程**在打帧时
   写入（不是控制拍的采样时刻）。
   机械臂读取与相机取帧因此分处两线程，相机卡顿只会让观测丢帧，不会拖慢机械臂步进；
@@ -39,7 +40,8 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   由子类声明）；**值必填**，缺失 / 空串 → 构造即报错。代码不内置现场值，**也不虚构占位值**
   （写假序列号只会把错误推迟到 SDK「找不到设备」）。详见 ``robot-pipeline/README.md``。
 - **控制**：``reset()`` / ``execute()`` / ``rollout()`` / ``safe_stop()`` 只修改
-  ``target_action``，实际运动由 env 控制线程每拍 ``step()`` 限速推进（单一目标模型）。
+  ``target_action``；实际运动由 env 控制线程每拍 ``step()`` 推进，关节段按 ``step_rad`` 限速，
+  夹爪段钳到 ``[0, 1]`` 后直接跟随（单一目标模型）。
 - **遥操作优先于推理**：``teleop_enabled`` 期间 ``rollout()`` **一律被拒绝**（不分模式：
   遥操作即人工接管，推理让位，返回 False）；``execute()`` / ``reset()`` / ``safe_stop()``
   仍是程控 / 安全优先，执行即结束遥操作。
@@ -49,7 +51,7 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
 - **两种遥操作模式**（``teleop_mode``）：``absolute`` 主臂绝对位姿直连从臂 target（示教采集）；
   ``delta``（**人工接管**）``target = slave_ref + (master_now − master_ref)``——锚点在接管后
   首拍采样（主臂读数与从臂位姿同一拍），增量恒从 0 开始，从臂不会因主从位姿差突变；关节与
-  夹爪同一套增量语义，逐拍限速仍由 ``step_rad`` 唯一负责。详
+  夹爪同一套增量映射语义，关节逐拍限速仍由 ``step_rad`` 唯一负责，夹爪直接跟随。详
   ``wiki/design/robot_pipeline_teleop.md``。
 """
 
@@ -68,18 +70,34 @@ class BaseRobot:
     CAPABILITIES: dict[str, bool] = {}
 
     # ---- 布局 / 特性（子类覆盖）----
-    QPOS = 14  # 扁平动作维度（各臂关节 + 夹爪拼接）
-    POSE = 0  # 扁平末端位姿维度（各臂 xyz + rpy 拼接）；0 = 本机器人不提供位姿观测
+    # 每个动作空间的值**按臂展开**（每臂等长），维度 = 每臂维数 × 臂数：
+    JOINT = 12  # ``joint`` 空间维度（每臂 6 关节角）
+    # 位姿是可选观测：只有真正实现 FK 的机器人显式覆盖为非零，避免发布全零伪位姿。
+    POSE = 0  # 末端位姿观测维度（每臂 xyz + rpy）；0 = 本机器人不提供位姿
+    GRIPPER = 2  # ``gripper`` 空间维度（每臂 1 夹爪）
+    ARM_NAMES: tuple[str, ...] = ()
+    ARM_CONTROLLERS: dict[str, str] = {}
+    JOINTS_PER_ARM = 0
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
+    # ---- 臂与取数 / 下发（子类按自己的接线实现）----
+    # 机器人只做两件事：**从控制器 / 传感器取数**（``get_observation_joint`` / ``get_observation_gripper`` /
+    # ``get_observation_images``）与**下发目标**（``_apply_action``）。
+    # 运动学与限位都在控制器里（``robot/controller``），本层不碰。
+
     # ---- 观测键（adapter 契约约定，与 Edge 侧 / robot server 保持一致；勿改）----
-    KEY_QPOS = "observations/qpos"  # 关节 qpos 键
-    KEY_ACTION = "action"  # 进程侧当前目标动作（非 qpos 副本，共享内存单独一段）
-    KEY_POSE = "observations/pose"  # 末端位姿键（POSE > 0 时写入；笛卡尔策略的观测输入）
+    # ``observations/qpos`` = **状态向量**（每臂「关节 + 夹爪」）：夹爪是每臂块的最后一位，
+    # 不再单独成键（``action`` 同维同布局）。
+    KEY_QPOS = "observations/qpos"
+    KEY_POSE = "observations/pose"  # 实测末端位姿键（POSE > 0 时写入；每臂 xyz + rpy，**不交错**）
+    KEY_ACTION = "action"  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
     CAMERA_PREFIX = "observations/images/"  # 相机图像键前缀（<prefix><cam_name>）
     KEY_TIMESTAMP = "timestamp"  # 观测帧时刻（观测线程打帧时写入，非控制拍采样时刻）
+
+    # ---- 状态向量（``observations/qpos`` / ``action``）的布局 ----
+    # 状态 / 实际执行向量 = 每臂「**关节 + 夹爪**」交错展开（双臂 7 + 7 = 14、单臂 7）。
 
     # ---- 遥操作模式（取值与 /v1/teleop 的 mode 同名；子类一般不用覆盖）----
     TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target（示教采集）
@@ -95,19 +113,23 @@ class BaseRobot:
         self.ready = False
         self.last_error = None
 
-        # 控制状态：action 当前执行位置；target_action 目标（reset/execute/rollout 都只覆盖它）
+        # 控制状态：**单条底层向量** ``[关节段 | 夹爪段]``（关节段在前，长度 JOINT / GRIPPER）——
+        # 底层始终是关节控制，夹爪只是同一向量里的另一段。
+        #   action / target_action：当前位置 / 目标（reset / execute / rollout 都只覆盖对应段）
         self.action: np.ndarray | None = None
         self.target_action: np.ndarray | None = None
-        # 复位目标：默认全零（子类可按配置 init_qpos 覆盖）
-        self.init_qpos = self.robot_config.get("init_qpos")
-        if self.init_qpos is None:
-            raise ValueError(f"Robot {self.name} init_qpos is not set in robot_config.")
+        self._validate_state_layout()
+        self._migrate_legacy_init_qpos()
+        # 复位目标：关节段（init_joint，必填）+ 夹爪段（init_gripper，缺省全 1 = 张开）
+        self.init_joint = self._init_vector("init_joint", self.JOINT, required=True)
+        self.init_gripper = self._init_vector("init_gripper", self.GRIPPER, required=False, fill=1.0)
 
         # 遥操作：开关 + 映射模式 + 增量锚点（锚点在接管后首拍采样，见 _capture_teleop_anchor）
         self.teleop_enabled = False
         self.teleop_mode = self.TELEOP_MODE_ABSOLUTE
         self.teleop_master_ref: np.ndarray | None = None  # 主臂锚点读数（delta 模式）
         self.teleop_slave_ref: np.ndarray | None = None  # 从臂锚点位姿（delta 模式，接管瞬间）
+        self._teleop_target_error: str | None = None  # 非法主手读数原因（同原因只告警一次）
 
         # 帧计数（get_observation() 每帧自增；server 组装 standard_obs 时附带）
         self.seq = 0
@@ -116,8 +138,57 @@ class BaseRobot:
         self.controllers: dict = {}
         self.sensors: dict = {}
 
-        # 机械臂侧状态缓存（控制线程每拍 sample_qpos() 覆盖；观测线程只读）
+        # 机械臂侧状态缓存（控制线程每拍 sample_state() 覆盖；观测线程只读）
         self.motion_state: dict | None = None
+
+    def _validate_state_layout(self) -> None:
+        """在启动期校验状态布局常量，避免 discover 成功后才在控制拍暴露错维度。"""
+        if self.GRIPPER <= 0:
+            raise ValueError(f"{type(self).__name__}.GRIPPER must be positive, got {self.GRIPPER}")
+        if self.JOINT <= 0 or self.JOINT % self.GRIPPER != 0:
+            raise ValueError(
+                f"{type(self).__name__}.JOINT {self.JOINT} must be positive and divisible by GRIPPER {self.GRIPPER}"
+            )
+        if not self.ARM_NAMES:
+            return  # 自定义读取/下发的机器人只需满足状态段维度约束
+        if len(self.ARM_NAMES) != self.GRIPPER:
+            raise ValueError(
+                f"{type(self).__name__}.ARM_NAMES has {len(self.ARM_NAMES)} arms, expected GRIPPER {self.GRIPPER}"
+            )
+        if self.JOINTS_PER_ARM <= 0 or self.JOINTS_PER_ARM * len(self.ARM_NAMES) != self.JOINT:
+            raise ValueError(
+                f"{type(self).__name__}.JOINTS_PER_ARM {self.JOINTS_PER_ARM} × {len(self.ARM_NAMES)} arms"
+                f" must equal JOINT {self.JOINT}"
+            )
+        missing = [arm for arm in self.ARM_NAMES if arm not in self.ARM_CONTROLLERS]
+        if missing:
+            raise ValueError(f"{type(self).__name__}.ARM_CONTROLLERS is missing arms {missing}")
+
+    def _migrate_legacy_init_qpos(self) -> None:
+        """兼容旧配置的逐臂 ``[joint..., gripper]`` 复位向量。
+
+        新键始终优先；旧键只补齐缺失的 ``init_joint`` / ``init_gripper``，使现场配置升级时
+        不会启动失败，更不会像单臂默认值那样静默丢掉用户声明的 home。
+        """
+        legacy = self.robot_config.get("init_qpos")
+        if legacy is None:
+            return
+        if "init_joint" in self.robot_config and "init_gripper" in self.robot_config:
+            return
+        values = np.asarray(legacy, dtype=np.float64).reshape(-1)
+        arms = self.state_arm_count()
+        per_arm = self.JOINT // arms
+        expected = arms * (per_arm + 1)
+        if values.size != expected or not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: legacy init_qpos must contain exactly {expected} finite values")
+        blocks = values.reshape(arms, per_arm + 1)
+        self.robot_config.setdefault("init_joint", blocks[:, :per_arm].reshape(-1).tolist())
+        self.robot_config.setdefault("init_gripper", blocks[:, per_arm].tolist())
+        debug_print(
+            self.name,
+            "robot.init_qpos is deprecated; use separate init_joint and init_gripper values",
+            "WARNING",
+        )
 
     # ---- 硬件接线（robot.ports / robot.cameras：**值必填**，代码内不存现场值）----
     def _required_devices(self, section: str, keys: tuple[str, ...] | list[str]) -> dict[str, str]:
@@ -137,21 +208,152 @@ class BaseRobot:
             raise ValueError(f"配置缺少 robot.{section}：{missing}（必填，无代码缺省值；请按现场接线填写）")
         return {key: str(values[key]).strip() for key in keys}
 
+    def _exact_vector(self, value, dim: int, label: str) -> np.ndarray:
+        """把控制器读数转为一维向量，并拒绝缺维或超长反馈。"""
+        values = np.asarray(value, dtype=np.float64)
+        if values.ndim == 0 and dim == 1:
+            values = values.reshape(1)
+        if values.shape != (dim,):
+            raise RuntimeError(f"{self.name}: {label} shape {values.shape} != ({dim},)")
+        return values
+
+    def _controller_for_arm(self, arm: str):
+        """按子类 ``ARM_CONTROLLERS`` 映射取得执行控制器。"""
+        key = self.ARM_CONTROLLERS.get(arm)
+        if key is None or key not in self.controllers:
+            raise RuntimeError(f"{self.name}: controller {key!r} for arm {arm!r} is not assembled")
+        return self.controllers[key]
+
+    def _read_joints(self) -> np.ndarray:
+        """逐臂读取精确维度的关节反馈。"""
+        if not self.ARM_NAMES or self.JOINTS_PER_ARM <= 0:
+            raise NotImplementedError(
+                f"{type(self).__name__} must declare ARM_NAMES and JOINTS_PER_ARM or override get_observation_joint()"
+            )
+        parts = []
+        for arm in self.ARM_NAMES:
+            joint = self._controller_for_arm(arm).get_joint()
+            if joint is None:
+                raise RuntimeError(f"{self.name}: arm {arm!r} joint read failed (None)")
+            parts.append(self._exact_vector(joint, self.JOINTS_PER_ARM, f"{arm} joint"))
+        return np.concatenate(parts)
+
     # ---- 布局 / 解析（无 profile；obs/action 形态由类常量固定）------------------
+    def _init_vector(self, key: str, dim: int, *, required: bool, fill: float = 0.0) -> np.ndarray:
+        """读复位向量（「空间名」结尾：``init_joint`` 关节段 / ``init_gripper`` 夹爪段）。
+
+        长度必须等于该空间维度（``JOINT`` / ``GRIPPER``）；夹爪已独立为 ``gripper`` 空间，
+        不再拼在关节维度里，故旧的 14 维 ``init_joint`` 在这里就被拦住（在启动期报错，
+        而不是等控制拍拿到错长度的目标）。
+        """
+        raw = self.robot_config.get(key)
+        if raw is None:
+            if required:
+                raise ValueError(f"Robot {self.name} {key} is not set in robot_config.")
+            return np.full(dim, float(fill))
+        values = np.asarray(raw, dtype=np.float64).reshape(-1)
+        if values.shape[0] != dim:
+            raise ValueError(
+                f"{self.name}: {key} dim {values.shape[0]} != {dim}"
+                "（夹爪已独立为 gripper 动作空间，不再拼在关节维度里）"
+            )
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: {key} must contain only finite values")
+        if key == "init_gripper":
+            clipped = np.clip(values, 0.0, 1.0)
+            if not np.allclose(clipped, values):
+                debug_print(self.name, f"init_gripper clipped to [0, 1]: {values.tolist()}", "WARNING")
+            values = clipped
+        return values
+
     @classmethod
     def action_dim(cls) -> int:
-        return cls.QPOS  # 扁平动作维度（各臂关节 + 夹爪拼接）
+        """当前 HTTP 兼容动作维度：与公开状态向量同形。"""
+        return cls.state_vector_dim()
 
-    # ---- 控制：HTTP（reset/execute/rollout/safe_stop）都只修改 target_action -----------
+    # ---- 状态向量（``observations/qpos`` / ``action``）：每臂「值 + 夹爪」-----------------
+    # 值段 / 夹爪段在**内部**是分段排布（关节段在前、夹爪段在后，见 ``target_action``），对外观测
+    # 按**臂**交错——与 RPent 的「每臂值 + 夹爪」同构，也让数采拿到的状态 / 动作自解释。
+    @classmethod
+    def state_arm_count(cls) -> int:
+        """状态向量的臂数：每臂 1 夹爪，故恒等于 ``GRIPPER`` 维数（1 维 = 单臂）。"""
+        return max(int(cls.GRIPPER), 1)
+
+    @classmethod
+    def state_value_dim_per_arm(cls) -> int:
+        """状态向量关节段的每臂维数。"""
+        return int(cls.JOINT) // cls.state_arm_count()
+
+    @classmethod
+    def state_vector_dim(cls) -> int:
+        """状态向量总维数 = 臂数 × （值每臂维数 + 1 夹爪）：双臂 14、单臂 7。"""
+        return cls.state_arm_count() * (cls.state_value_dim_per_arm() + 1)
+
+    @classmethod
+    def interleave_state(cls, values, gripper) -> np.ndarray:
+        """「值段（每臂等长）+ 夹爪段（每臂 1，分段排布）」→ 状态向量（每臂「值 + 夹爪」交错）。"""
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        gripper = np.asarray(gripper, dtype=np.float64).reshape(-1)
+        arms, per_arm = cls.state_arm_count(), cls.state_value_dim_per_arm()
+        if values.size != arms * per_arm or gripper.size != arms:
+            raise ValueError(
+                f"{cls.__name__}: state vector needs values {arms * per_arm} + gripper {arms},"
+                f" got values {values.size} + gripper {gripper.size}"
+            )
+        return np.concatenate(
+            [
+                np.concatenate([values[index * per_arm : (index + 1) * per_arm], [gripper[index]]])
+                for index in range(arms)
+            ]
+        )
+
+    @classmethod
+    def split_state(cls, vector) -> tuple[np.ndarray, np.ndarray]:
+        """状态向量 → ``(值段扁平, 夹爪段扁平)``（``interleave_state()`` 的逆）。"""
+        values = np.asarray(vector, dtype=np.float64).reshape(-1)
+        arms, per_arm = cls.state_arm_count(), cls.state_value_dim_per_arm()
+        if values.size != arms * (per_arm + 1):
+            raise ValueError(f"{cls.__name__}: state vector dim {values.size} != {arms * (per_arm + 1)}")
+        blocks = values.reshape(arms, per_arm + 1)
+        return blocks[:, :per_arm].reshape(-1), blocks[:, per_arm].copy()
+
+    # ---- 控制：HTTP（reset/execute/rollout/safe_stop）只修改两段目标 ----------------
     def reset(self):
-        """程序复位到 home（非阻塞）：target_action = init_qpos（env 每帧限速接近）。"""
+        """程序复位到 home（非阻塞）：关节段 = ``init_joint``，夹爪段 = ``init_gripper``。
+
+        只覆盖两段目标（关节段 = home、夹爪段 = init_gripper）。
+        """
         self.disable_teleop()
-        self.set_target_action(self.init_qpos)
+        self.target_action = np.concatenate(
+            [np.asarray(self.init_joint, dtype=np.float64), np.asarray(self.init_gripper, dtype=np.float64)]
+        )
 
     def execute(self, action: np.ndarray):
-        """直接下发动作指令（raw）：扁平动作 → target_action。"""
-        self.disable_teleop()
-        self.set_target_action(action)
+        """直接下发兼容动作：逐臂 ``[joint..., gripper]`` → 内部分段目标。"""
+        self._set_interleaved_target(action)
+        self.disable_teleop()  # 完整校验并写入目标后才交回程控
+
+    def _set_interleaved_target(self, action: np.ndarray) -> None:
+        """把公开逐臂交错动作转换为内部分段目标，不改变遥操作开关。"""
+        action = np.asarray(action, dtype=np.float64)
+        if action.shape != (self.action_dim(),):
+            raise ValueError(f"{self.name}: action shape {action.shape} != ({self.action_dim()},)")
+        joints, gripper = self.split_state(action)
+        if not np.all(np.isfinite(joints)) or not np.all(np.isfinite(gripper)):
+            raise ValueError(f"{self.name}: action must contain only finite values")
+        clipped = np.clip(gripper, 0.0, 1.0)
+        self.target_action = np.concatenate([joints, clipped])
+
+    def set_target_action(self, target_action: np.ndarray | None) -> None:
+        """兼容旧 Python 调用：写公开逐臂交错目标；``None`` 清空目标。
+
+        新代码应使用语义更明确的 ``execute()`` / ``rollout()`` / ``safe_stop()``。本入口不改变
+        遥操作开关，保持旧调用行为。
+        """
+        if target_action is None:
+            self.target_action = None
+            return
+        self._set_interleaved_target(target_action)
 
     def rollout(self, action: np.ndarray) -> bool:
         """推理闭环：**遥操作（人工接管）进行中则拒绝**（返回 False）。
@@ -159,12 +361,10 @@ class BaseRobot:
         遥操作开启即视为人工接管（不区分 ``absolute`` / ``delta``）：从臂 target 由人工决定，
         推理下发必须让位——本方法**不改 target、也不退出遥操作**（与 ``execute()`` 的「程控抢回」
         相反），遥操作关闭（``disable_teleop()``）后自动恢复。
-        非遥操作状态下与 ``execute()`` 一致（只修改唯一 target_action）。
         """
         if self.teleop_enabled:
             debug_print(self.name, "rollout refused: teleop (human takeover) active.", "WARNING")
             return False
-        self.disable_teleop()
         self.execute(action)
         return True
 
@@ -177,22 +377,8 @@ class BaseRobot:
         流程后再评估是否接入，届时本契约需同步更新。
         """
         self.disable_teleop()  # 退出遥操作（含清空增量锚点）
-        self.target_action = None
+        self.target_action = None  # 清空整条目标：不再下发新目标（保持当前位姿）
         debug_print(self.name, "Safe stop executed.", "WARNING")
-
-    def set_target_action(self, target_action: np.ndarray | None):
-        """设置目标动作（绝对值）：step() 每帧把 action 朝 target_action 限速移动。
-
-        增量（人工接管）写入 target 请用 ``set_target_action_delta()``（锚点 + 增量）。
-        NaN / Inf 会整条拒绝并抛出 ``ValueError``，既有目标保持不变，避免污染控制状态。
-        """
-        if target_action is None:
-            self.target_action = None
-            return
-        values = np.asarray(target_action, dtype=np.float64)
-        if not np.all(np.isfinite(values)):
-            raise ValueError("target_action must contain only finite values")
-        self.target_action = values
 
     # ---- 遥操作（模式 / 锚点；adapter 通讯控制中暂时均为 False）-------------------------
     def enable_teleop(self, mode: str = TELEOP_MODE_ABSOLUTE) -> bool:
@@ -229,59 +415,62 @@ class BaseRobot:
 
         ``target_action = teleop_slave_ref + delta``——增量遥操作写 target 的唯一入口
         （``delta`` = 主臂读数 − 主臂锚点；关节与夹爪同一套语义，逐元素相加）。
-        ``step_rad`` 限速仍由 ``step()`` 完成，本接口**不做任何限幅**（增量只决定 target，
-        不限制幅度）。锚点未采样时返回 False 且不写 target（本拍保持原目标，不突变）。
+        ``step_rad`` 关节限速仍由 ``step()`` 完成；本接口不限制关节目标幅度，但夹爪目标仍按
+        公开动作契约钳到 ``[0, 1]``。锚点未采样时返回 False 且不写 target（本拍保持原目标）。
         """
         if self.teleop_slave_ref is None:
             return False
-        self.set_target_action(self.teleop_slave_ref + np.asarray(delta, dtype=np.float64))
+        delta = np.asarray(delta, dtype=np.float64)
+        if delta.shape != (self.action_dim(),) or not np.all(np.isfinite(delta)):
+            raise ValueError(f"{self.name}: teleop delta must contain exactly {self.action_dim()} finite values")
+        self._set_interleaved_target(self.teleop_slave_ref + delta)
         return True
 
-    def current_action(self) -> np.ndarray:
-        """从臂当前位姿参考（``action`` → ``target_action`` → ``init_qpos``）。
-
-        供增量接管采样从臂锚点：接管后 target 从该位姿出发，此前残留（可能已发散）的
-        推理 target 被丢弃，从臂动作因此连续。
-        """
-        if self.action is not None:
-            return self.action.copy()
-        if self.target_action is not None:
-            return self.target_action.copy()
-        return np.asarray(self.init_qpos, dtype=np.float64)
-
-    def _capture_teleop_anchor(self, master_now: np.ndarray):
+    def _capture_teleop_anchor(self, master_now: np.ndarray, slave_now: np.ndarray):
         """采样增量接管锚点：主臂读数 + 从臂当前位姿（**同一拍**，即接管瞬间）。
 
         此后 ``target = slave_ref + (master_now − master_ref)``：增量恒从 0 开始，主从位姿差
         被一次性零化（人工把主臂摆到与从臂相近位姿后接管，二者叠加后动作连续）。
         """
-        self.teleop_master_ref = np.asarray(master_now, dtype=np.float64)
-        self.teleop_slave_ref = self.current_action()
+        # 两端读数由调用方先备齐，再一起提交；不能留下只有一侧的半锚点。
+        master_ref = np.asarray(master_now, dtype=np.float64).copy()
+        slave_ref = np.asarray(slave_now, dtype=np.float64).copy()
+        self.teleop_master_ref = master_ref
+        self.teleop_slave_ref = slave_ref
         debug_print(self.name, "Teleop anchor captured (delta mode).", "INFO")
 
     def _clear_teleop_anchor(self):
         """清空增量锚点（开启 / 关闭遥操作时调用；锚点在接管期间固定不变）。"""
         self.teleop_master_ref = None
         self.teleop_slave_ref = None
+        self._teleop_target_error = None
 
-    def _refresh_teleop_target(self):
-        """本拍遥操作 target 刷新（``step()`` 调用；未开启 / 主臂读不到 → 保持原 target）。
+    def _refresh_teleop_target(self, control_state: np.ndarray):
+        """本拍遥操作 target 刷新（``step()`` 在遥操作开启时调用；主臂读不到 → 保持原 target）。
 
         ``absolute`` 直连主臂读数；``delta`` 走锚点增量——锚点尚未采样时**本拍先采样**
         （增量恒 0，target = 从臂当前位姿），保证接管瞬间不突变。
         """
-        if not self.teleop_enabled:
-            return
         master_now = self._get_teleop_target()
         if master_now is None:
             return  # 主臂读取失败 / 未连接：保持原 target，不突变（下一拍重试）
-        master_now = np.asarray(master_now, dtype=np.float64)
-        if self.teleop_mode != self.TELEOP_MODE_DELTA:
-            self.set_target_action(master_now)
-            return
-        if self.teleop_master_ref is None:
-            self._capture_teleop_anchor(master_now)
-        self.set_target_action_delta(master_now - self.teleop_master_ref)
+        try:
+            master_now = np.asarray(master_now, dtype=np.float64)
+            if master_now.shape != (self.action_dim(),) or not np.all(np.isfinite(master_now)):
+                raise ValueError(f"expected exactly {self.action_dim()} finite values, got shape {master_now.shape}")
+            self._teleop_target_error = None
+            if self.teleop_mode != self.TELEOP_MODE_DELTA:
+                self._set_interleaved_target(master_now)
+                return
+            if self.teleop_master_ref is None:
+                slave_now = self.interleave_state(control_state[: self.JOINT], control_state[self.JOINT :])
+                self._capture_teleop_anchor(master_now, slave_now)
+            self.set_target_action_delta(master_now - self.teleop_master_ref)
+        except (TypeError, ValueError) as exc:
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._teleop_target_error:
+                self._teleop_target_error = reason
+                debug_print(self.name, f"Ignoring invalid teleop target: {reason}", "WARNING")
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作目标源（主臂 → 从臂；返回主臂**绝对**扁平读数）；默认 None（无遥操作源）。
@@ -291,59 +480,117 @@ class BaseRobot:
         return None
 
     # ---- 每帧推进 --------------------------------------------------------------------
+    def _read_control_state(self) -> np.ndarray:
+        """同拍读取并校验底层 ``[joint | gripper]`` 状态，用于控制重建与 delta 锚点。"""
+        joints = np.asarray(self.get_observation_joint(), dtype=np.float64)
+        gripper = np.asarray(self.get_observation_gripper(), dtype=np.float64)
+        if joints.shape != (self.JOINT,) or gripper.shape != (self.GRIPPER,):
+            raise RuntimeError(
+                f"{self.name}: initial control state dims joint={joints.shape}, gripper={gripper.shape};"
+                f" expected ({self.JOINT},), ({self.GRIPPER},)"
+            )
+        observed = np.concatenate([joints, gripper])
+        if not np.all(np.isfinite(observed)):
+            raise RuntimeError(f"{self.name}: refusing non-finite initial control state (dim={observed.shape[0]})")
+        return observed
+
     def step(self):
-        """每帧：刷新遥操作 target（若开启）→ 把 action 朝 target_action 限速接近并执行。"""
-        self._refresh_teleop_target()
+        """每拍：刷新遥操作 target（若开启）→ 关节段限速前进、夹爪段直接跟随，然后下发。
+
+        **本 MR 的底层始终是关节控制**：本方法只碰
+        ``action / target_action`` 这一条 ``[关节段 | 夹爪段]`` 向量，下发走 ``set_joint``。
+        关节段按 ``step_rad`` 插值（防跳变）；夹爪段直接跟随目标（不插值，原行为）。
+        首拍硬件反馈维度不符或含 NaN / Inf 时拒绝缓存与下发，下一拍重新读取，避免坏反馈
+        经限速插值传播到硬件。
+        """
+        # 失败恢复或首次接管时可提前读取实测状态，但只有完整下发成功后才能提交到 self.action。
+        control_state = self.action
+        if control_state is None:
+            if not self.teleop_enabled and self.target_action is None:
+                return
+            control_state = self._read_control_state()
+        if self.teleop_enabled:
+            self._refresh_teleop_target(control_state)
         if self.target_action is None:
             return
-        if self.action is None:
-            self.action = self._init_action_from_qpos()
-
-        if self.QPOS % 7 != 0:
-            raise ValueError(f"{type(self).__name__}.QPOS must be a multiple of 7, got {self.QPOS}")
-        if self.action.shape != (self.QPOS,) or self.target_action.shape != (self.QPOS,):
-            raise ValueError(
-                f"action/target shape must both be ({self.QPOS},), got {self.action.shape}/{self.target_action.shape}"
-            )
-        for offset in range(0, self.QPOS, 7):
-            joints = slice(offset, offset + 6)
-            self.action[joints] = self._step_toward(self.action[joints], self.target_action[joints], self.step_rad)
-            self.action[offset + 6] = self.target_action[offset + 6]  # 夹爪直接跟随目标（不插值）
-
-        self._apply_action(self.action)
-
-    def _init_action_from_qpos(self) -> np.ndarray:
-        """以当前实际状态初始化 action（避免开始时跳变）。"""
-        qpos = self.get_observation_qpos()
-        return qpos
+        next_action = control_state.copy()
+        next_action[: self.JOINT] = self._step_toward(
+            control_state[: self.JOINT], self.target_action[: self.JOINT], self.step_rad
+        )
+        next_action[self.JOINT :] = self.target_action[self.JOINT :]  # 夹爪直接跟随（不插值）
+        try:
+            self._apply_action(next_action)
+        except Exception:
+            # 下发可能在任一控制器处中断，不能把候选值宣称为已执行，也不能继续拿旧值作插值锚点。
+            # 下一次控制从硬件反馈重新初始化；若随后 safe_stop，观测 action 回退为实测 qpos。
+            self.action = None
+            raise
+        self.action = next_action  # 只有完整下发成功后，才提交公开的实际执行值
 
     def _apply_action(self, action: np.ndarray):
-        """把 action 下发 / 应用到硬件（子类实现；虚拟机器人同步到合成状态）。"""
+        """把底层执行向量 ``[关节段 | 夹爪段]`` 下发到硬件（控制线程每拍；关节限速已在 ``step()`` 完成）
+        ——**子类实现**。
+
+        子类必须把控制器软限位、死区等规范化后的**真实下发值原地写回** ``action``；``step()``
+        仅在所有下发成功后提交该数组为公开 ``self.action``，保证 SHM / 采集记录与硬件命令一致。
+
+        典型实现：按自己的臂接线拆出每臂关节段（``action[i*每臂关节数 : ...]``）调
+        ``controller.set_joint(关节)``（限位在控制器里），夹爪段（``action[JOINT + i]``）调
+        ``controller.set_gripper(夹爪)``。
+        """
         raise NotImplementedError
 
     # ---- 每拍状态采样 / 观测组装（**原始数据，无契约键**；由 robot server 组装 standard_obs）----
-    def sample_qpos(self) -> dict:
-        """采样机械臂侧状态（qpos + action，提供位姿时含 ``pose``）并缓存进 ``motion_state``。
+    def invalidate_motion_state(self) -> None:
+        """使共享缓存失效；控制或采样失败时调用（不撤销观测线程已借出的引用）。"""
+        self.motion_state = None
+
+    def sample_state(self) -> dict:
+        """采样机械臂状态并更新缓存；完整快照与时序同步由后续 observation MR 负责。"""
+        self.seq += 1
+        try:
+            # _sample_motion_state() 在完整构造成功后才原子替换引用；采样期间保留上一份完整快照。
+            return self._sample_motion_state()
+        except Exception:
+            # 阻止后续观测借出旧状态；并发观测已持有的引用由后续 snapshot MR 负责撤销。
+            self.invalidate_motion_state()
+            raise
+
+    def _sample_motion_state(self) -> dict:
+        """采样机械臂侧状态并缓存进 ``motion_state``：状态向量 + 实际执行向量 + 实测位姿。
 
         **由 env 控制线程每拍调用**（本线程是控制器唯一写者 / 读者）；seq 自增，供 server 上报。
-        观测组装只读本缓存，故相机 / 磁盘卡顿不会拖慢机械臂读取与步进。
-        子类实现 ``get_observation_qpos()``（关节）与 ``get_observation_pose()``（末端位姿，
-        缺省不提供）——直接从控制器「手搓」取数据；位姿与 qpos **同一拍**（不给下游错拍机会）。
-
+        〚observations/qpos〛= **状态向量**（每臂「值 + 夹爪」交错：关节角 + 夹爪，与动作空间无关——
+        数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
+        执行时回退状态）；位姿由**同一拍关节角**正解（``observations/pose``，``POSE = 0`` 的机器人不提供）；
         帧时刻不由本方法写入：观测的 ``KEY_TIMESTAMP`` 由观测线程在 ``build_observation()``
         打点（观测拍时刻），故本缓存只有状态、没有时间戳。
         """
-        self.seq += 1
-        qpos = self.get_observation_qpos()
+        joints = self.get_observation_joint()  # 纯关节反馈；qpos 只在契约边界拼装
+        gripper = self.get_observation_gripper()  # 夹爪（每臂 1，分段排布）
+        joints = np.asarray(joints, dtype=np.float64).reshape(-1)
+        gripper = np.asarray(gripper, dtype=np.float64).reshape(-1)
+        if joints.shape != (self.JOINT,) or gripper.shape != (self.GRIPPER,):
+            raise RuntimeError(
+                f"{self.name}: observed state dims joint={joints.shape}, gripper={gripper.shape};"
+                f" expected ({self.JOINT},), ({self.GRIPPER},)"
+            )
+        if not np.all(np.isfinite(joints)) or not np.all(np.isfinite(gripper)):
+            raise RuntimeError(f"{self.name}: observed joint/gripper state contains non-finite values")
+        pose = self.get_observation_pose(joints)
+        if pose is not None:
+            pose = np.asarray(pose, dtype=np.float64).reshape(-1)
+            if pose.shape != (self.POSE,) or not np.all(np.isfinite(pose)):
+                raise RuntimeError(f"{self.name}: observed pose must contain exactly {self.POSE} finite values")
+        qpos = self.interleave_state(joints, gripper)  # 状态向量（每臂「关节 + 夹爪」）
         action = self.get_action()
         if action is None:
-            action = qpos  # 无指令时以当前 qpos 作为 action（保证观测含有效 action）
+            action = qpos.copy()  # 尚无可信执行值时回退实测状态（保证观测含有效 action）
         state = {self.KEY_QPOS: qpos, self.KEY_ACTION: action}
-        pose = self.get_observation_pose(qpos)
         if pose is not None:
             state[self.KEY_POSE] = pose
         self.motion_state = state
-        return self.motion_state
+        return state
 
     def capture_images(self) -> dict:
         """读取各相机帧并组装为契约键（``observations/images/<cam_name>``）——观测线程调用。
@@ -358,8 +605,10 @@ class BaseRobot:
     def build_observation(self) -> dict | None:
         """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
 
-        控制线程尚未采到第一拍（启动瞬间）或机械臂读取持续失败时 ``motion_state`` 为空，
-        此时返回 None（本拍不出观测，由 env 观测线程跳过，下一拍重试）。
+        首个机械臂快照尚未产生，或共享缓存已失效时 ``motion_state`` 为空，此时返回 None
+        （本拍不出观测，由 env 观测线程跳过，下一拍重试）。正常采样更新期间继续读取上一份完整
+        快照，新快照构造完成后再一次性替换。本方法暂不保证撤销并发观测已借出的旧引用，也不检查
+        快照年龄；这些时序保证由后续 observation snapshot MR 提供。
         """
         state = self.motion_state
         if state is None:
@@ -371,26 +620,49 @@ class BaseRobot:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。
 
         ⚠️ 相机取帧会阻塞，故**勿在控制线程调用**（会拖慢机械臂步进）；env 双线程序列下
-        控制线程用 ``sample_qpos()``、观测线程用 ``build_observation()``，
+        控制线程用 ``sample_state()``、观测线程用 ``build_observation()``，
         本方法供单线程脚本 / 调试整体取一帧。
         """
-        state = self.sample_qpos()
+        state = self.sample_state()
         timestamp = time.time()  # 帧时刻（取帧前打点，与 build_observation 同口径）
         return {**state, **self.capture_images(), self.KEY_TIMESTAMP: timestamp}
 
-    def get_observation_qpos(self) -> np.ndarray:
-        """读取当前帧原始观测的 qpos（扁平 QPOS 维；子类实现）。"""
+    def get_observation_joint(self) -> np.ndarray:
+        """当前帧**纯关节角**（扁平 ``JOINT`` 维，每臂 6）——**子类实现**。
+
+        本钩子不含夹爪；契约键 ``observations/qpos`` 由 ``sample_state()`` 将本结果与
+        ``get_observation_gripper()`` 按臂交错后生成。
+        读不到可信读数时应**响亮报错**（``RuntimeError``），而不是返回半个观测。
+        """
         raise NotImplementedError
 
-    def get_observation_pose(self, qpos: np.ndarray | None = None) -> np.ndarray | None:
-        """读取当前帧**末端位姿**（扁平 ``POSE`` 维：各臂 ``xyz + rpy``，顺序同 qpos 的臂布局）。
+    def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        """末端位姿（扁平 ``POSE`` 维：各臂 ``xyz + rpy``）——**子类按需实现**，缺省不提供。
 
-        缺省返回 ``None`` = **本机器人不提供位姿观测**：共享内存布局保持 v2（``pose_dim = 0``），
-        下游（adapter / 预览 / 笛卡尔策略）因此拿不到位姿。后续子类接入时应从 ``qpos`` 经各自运动学
-        后端派生；Piper 必须使用与 IK 同源的 MotrixSim FK，SDK 法兰位姿只供兼容读取和现场标定。
-        ``qpos`` 为**同一拍**已采样的关节状态（None → 自行采样），保证关节与位姿观测严格一致。
+        提供位姿的机器人（``POSE > 0``）用**同一拍关节角**让控制器的静态正解函数正算；
+        关节读数缺失 / 非法时可返回 NaN 向量，
+        ``sample_state()`` 会拒绝该帧，避免发布坏位姿或复用上一帧旧值。
+        不提供位姿的机器人（``POSE = 0``）**不用覆盖**：此处返回 ``None``（观测里没有
+        ``observations/pose`` 键）。
         """
         return None
+
+    def get_observation_gripper(self) -> np.ndarray:
+        """当前帧夹爪（扁平 ``GRIPPER`` 维 = 每臂 1，分段排布）。
+
+        夹爪不再是独立观测键，而是**状态向量的每臂末位**（``observations/qpos``）；本钩子供
+        ``sample_state()`` 拼装状态向量用，仍是控制器实测值。读不到时可返回 NaN 向量。
+        """
+        if not self.ARM_NAMES:
+            raise NotImplementedError(
+                f"{type(self).__name__} must declare ARM_NAMES and ARM_CONTROLLERS"
+                " or override get_observation_gripper()"
+            )
+        values = []
+        for arm in self.ARM_NAMES:
+            gripper = self._controller_for_arm(arm).get_gripper()
+            values.append(np.nan if gripper is None else float(self._exact_vector(gripper, 1, f"{arm} gripper")[0]))
+        return np.asarray(values, dtype=np.float64)
 
     def get_observation_images(self) -> list:
         """读取各相机 raw RGB 帧（list，顺序对齐 IMAGE_NAMES；子类实现）。
@@ -400,8 +672,10 @@ class BaseRobot:
         raise NotImplementedError
 
     def get_action(self) -> np.ndarray | None:
-        """当前执行中的 action（无则 None）。"""
-        return self.action.copy() if self.action is not None else None
+        """当前实际执行动作（公开逐臂 ``[joint..., gripper]`` 布局）；尚未执行 → None。"""
+        if self.action is None:
+            return None
+        return self.interleave_state(self.action[: self.JOINT], self.action[self.JOINT :])
 
     # ---- 生命周期（env / server 调用）----------------------------------------------------
     def connect(self):

@@ -120,10 +120,11 @@ class TestArmController(ArmController):
 
         self.state["pose"] = position
 
-    def set_joint(self, joint: np.ndarray):
+    def set_joint(self, joint: np.ndarray) -> np.ndarray:
         debug_print(self.name, f"set joint to {joint}", "DEBUG")
 
-        self.state["joint"] = joint
+        self.state["joint"] = np.clip(joint, self.JOINT_MIN, self.JOINT_MAX).copy()
+        return self.state["joint"].copy()
 
     # The input gripper value is in the range [0, 1], representing the degree of opening.
     def set_gripper(self, gripper: float):

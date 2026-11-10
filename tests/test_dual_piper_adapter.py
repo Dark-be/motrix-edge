@@ -172,7 +172,7 @@ def test_observe_builds_edge_observation(monkeypatch):
         def read(self):
             return {
                 "qpos": np.arange(14, dtype=np.float64),
-                "action": np.arange(14, dtype=np.float64) + 100,  # 与 qpos 可区分：目标动作
+                "action": np.arange(14, dtype=np.float64) + 100,  # 与 qpos 可区分：实际执行动作
                 "images": images,
             }
 
@@ -185,7 +185,7 @@ def test_observe_builds_edge_observation(monkeypatch):
     assert obs is not None
     assert obs[KEY_QPOS].dtype == np.float32
     assert obs[KEY_ACTION].dtype == np.float32
-    # action 取 SHM 里进程侧的目标动作，而不是 qpos 副本（preview 显示真实指令）；
+    # action 取 SHM 里进程侧的实际执行动作，而不是 qpos 副本（preview 显示真实指令）；
     # 未裁剪（全臂）→ 完整 14 维
     assert np.array_equal(obs[KEY_ACTION], np.arange(14, dtype=np.float32) + 100)
     for name in ("cam_head", "cam_left_wrist", "cam_right_wrist"):

@@ -221,7 +221,7 @@ def test_soft_limits_shrink_the_sdk_limits_by_the_margin(kinematics):
 
 
 def test_shipped_defaults_are_inside_the_soft_limits(kinematics):
-    """Piper 机型的出厂 ``init_qpos`` 必须在 Piper 软限位内（夹爪维不参与比较）。"""
+    """Piper 机型的出厂 ``init_joint`` 必须在 Piper 软限位内。"""
     import yaml
 
     config_dir = _ROBOT_PIPELINE_SRC / "config"
@@ -232,15 +232,14 @@ def test_shipped_defaults_are_inside_the_soft_limits(kinematics):
         if robot.get("type") not in _PIPER_ROBOT_TYPES:
             continue
         checked += 1
-        init_qpos = robot.get("init_qpos")
-        if init_qpos is None:
-            continue
-        values = np.asarray(init_qpos, dtype=np.float64).reshape(-1)
-        assert len(values) % 7 == 0, f"{path.name} 的 init_qpos 必须按每臂 6 关节 + 1 夹爪排列"
-        for index in range(0, len(values), 7):
+        init_joint = robot.get("init_joint")
+        assert init_joint is not None, f"{path.name} 的 Piper 配置必须声明 init_joint"
+        values = np.asarray(init_joint, dtype=np.float64).reshape(-1)
+        assert len(values) % 6 == 0, f"{path.name} 的 init_joint 必须按每臂 6 关节排列"
+        for index in range(0, len(values), 6):
             block = values[index : index + 6]
             assert np.all(block >= limits[:, 0]) and np.all(block <= limits[:, 1]), (
-                f"{path.name} 的 init_qpos[{index // 7}] = {block.tolist()} 超出软限位"
+                f"{path.name} 的 init_joint[{index // 6}] = {block.tolist()} 超出软限位"
             )
     assert checked > 0, "至少应检查一个 Piper 机型配置，避免筛选条件失效后测试空跑"
 

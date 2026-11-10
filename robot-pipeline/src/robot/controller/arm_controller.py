@@ -44,7 +44,8 @@ class ArmController(Controller):
     def get_gripper(self):
         raise NotImplementedError("Subclasses should implement this method.")
 
-    def set_joint(self, joint: np.ndarray):
+    def set_joint(self, joint: np.ndarray) -> np.ndarray:
+        """下发关节目标并返回控制器实际接受的关节命令。"""
         raise NotImplementedError("Subclasses should implement this method.")
 
     def set_position(self, position: np.ndarray):

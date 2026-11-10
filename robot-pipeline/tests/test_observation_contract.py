@@ -15,33 +15,44 @@
 """BaseRobot 观测组装契约。"""
 
 import numpy as np
+import pytest
+from env.base_env import BaseEnv
 from robot.base_robot import BaseRobot
-from server.contract_server import _robot_observation_keys
+from robot.test_robot import TestRobot as VirtualTestRobot
+from server.contract_server import _robot_action_dim, _robot_observation_keys
 
 
 class _Robot(BaseRobot):
-    QPOS = 2
+    JOINT = 2
     POSE = 6
+    GRIPPER = 1
 
-    def get_observation_qpos(self):
+    def get_observation_joint(self):
         return np.array([1.0, 2.0])
 
     def get_observation_images(self):
         return []
 
-    def get_observation_pose(self, qpos=None):
+    def get_observation_pose(self, joints=None):
         return np.arange(self.POSE, dtype=float)
+
+    def get_observation_gripper(self):
+        return np.asarray([0.5], dtype=float)
 
 
 class _SingleArmRobot(BaseRobot):
-    QPOS = 7
+    JOINT = 6
+    GRIPPER = 1
 
     def __init__(self):
-        super().__init__({"init_qpos": [0.0] * self.QPOS})
+        super().__init__({"init_joint": [0.0] * self.JOINT, "init_gripper": [1.0]})
         self.applied = None
 
-    def get_observation_qpos(self):
-        return np.zeros(self.QPOS)
+    def get_observation_joint(self):
+        return np.zeros(self.JOINT)
+
+    def get_observation_gripper(self):
+        return np.ones(self.GRIPPER)
 
     def get_observation_images(self):
         return []
@@ -50,19 +61,45 @@ class _SingleArmRobot(BaseRobot):
         self.applied = action.copy()
 
 
+class _ControllerBackedRobot(BaseRobot):
+    JOINT = 2
+    GRIPPER = 1
+    ARM_NAMES = ("left",)
+    ARM_CONTROLLERS = {"left": "left_arm"}
+    JOINTS_PER_ARM = 2
+
+    def get_observation_joint(self):
+        return self._read_joints()
+
+    def get_observation_images(self):
+        return []
+
+
+class _StateController:
+    def __init__(self, joint, gripper):
+        self.joint = joint
+        self.gripper = gripper
+
+    def get_joint(self):
+        return self.joint
+
+    def get_gripper(self):
+        return self.gripper
+
+
 def test_build_observation_includes_timestamp_key():
-    robot = _Robot({"init_qpos": [0.0, 0.0]})
-    robot.sample_qpos()
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state()
 
     observation = robot.build_observation()
 
     assert observation is not None
-    assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0]
+    assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
 
 
 def test_single_thread_observation_includes_timestamp_key():
-    robot = _Robot({"init_qpos": [0.0, 0.0]})
+    robot = _Robot({"init_joint": [0.0, 0.0]})
 
     observation = robot.get_observation()
 
@@ -70,18 +107,229 @@ def test_single_thread_observation_includes_timestamp_key():
 
 
 def test_discover_observation_keys_include_pose_when_published():
-    robot = _Robot({"init_qpos": [0.0, 0.0]})
+    robot = _Robot({"init_joint": [0.0, 0.0]})
 
-    assert _robot_observation_keys(robot) == [robot.KEY_QPOS, robot.KEY_ACTION, robot.KEY_POSE]
+    assert _robot_observation_keys(robot) == [
+        robot.KEY_QPOS,
+        robot.KEY_ACTION,
+        robot.KEY_POSE,
+    ]
+
+
+def test_server_uses_public_interleaved_action_dimension():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+
+    assert robot.JOINT == 2
+    assert robot.action_dim() == 3
+    assert _robot_action_dim(robot) == 3
+
+
+def test_server_action_dimension_falls_back_to_joint_and_gripper_constants():
+    class RobotWithoutActionDim:
+        JOINT = 12
+        GRIPPER = 2
+
+    assert _robot_action_dim(RobotWithoutActionDim()) == 14
+
+
+def test_legacy_init_qpos_is_split_without_losing_user_home(monkeypatch):
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    robot = _Robot({"init_qpos": [0.1, 0.2, 0.7]})
+
+    assert robot.init_joint.tolist() == [0.1, 0.2]
+    assert robot.init_gripper.tolist() == [0.7]
+    assert any("init_qpos is deprecated" in str(args) for args in warnings)
+
+
+def test_complete_new_init_ignores_invalid_legacy_value():
+    robot = _Robot(
+        {
+            "init_joint": [0.1, 0.2],
+            "init_gripper": [0.7],
+            "init_qpos": [np.nan],
+        }
+    )
+
+    assert robot.init_joint.tolist() == [0.1, 0.2]
+    assert robot.init_gripper.tolist() == [0.7]
+
+
+@pytest.mark.parametrize("legacy", [[0.1, 0.2], [0.1, np.nan, 0.7]])
+def test_legacy_init_qpos_rejects_invalid_values(legacy):
+    with pytest.raises(ValueError, match="exactly 3 finite values"):
+        _Robot({"init_qpos": legacy})
+
+
+def test_init_gripper_is_clipped_and_warned(monkeypatch):
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    robot = _Robot({"init_joint": [0.0, 0.0], "init_gripper": [1.5]})
+
+    assert robot.init_gripper.tolist() == [1.0]
+    assert any("init_gripper clipped to [0, 1]" in str(args) for args in warnings)
+
+
+def test_init_vectors_validate_joint_and_default_gripper():
+    with pytest.raises(ValueError, match="init_joint is not set"):
+        _Robot({})
+    with pytest.raises(ValueError, match="init_joint dim 1 != 2"):
+        _Robot({"init_joint": [0.0]})
+
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+
+    assert robot.init_gripper.tolist() == [1.0]
+
+
+def test_controller_backed_observation_rejects_missing_hardware_state():
+    robot = _ControllerBackedRobot({"init_joint": [0.0, 0.0]})
+
+    with pytest.raises(RuntimeError, match="is not assembled"):
+        robot.get_observation_joint()
+
+    robot.controllers = {"left_arm": _StateController(None, 0.5)}
+    with pytest.raises(RuntimeError, match="joint read failed"):
+        robot.get_observation_joint()
+
+    robot.controllers["left_arm"] = _StateController([0.0, 0.0], 0.5)
+    robot.sample_state()
+    assert robot.motion_state is not None
+
+    robot.controllers["left_arm"].gripper = None
+    with pytest.raises(RuntimeError, match="finite values"):
+        robot.sample_state()
+    assert robot.motion_state is None
+
+
+def test_dual_arm_state_interleave_round_trip():
+    class DualArmRobot(BaseRobot):
+        JOINT = 4
+        GRIPPER = 2
+
+    joints = np.array([1.0, 2.0, 3.0, 4.0])
+    gripper = np.array([0.25, 0.75])
+
+    state = DualArmRobot.interleave_state(joints, gripper)
+
+    np.testing.assert_array_equal(state, [1.0, 2.0, 0.25, 3.0, 4.0, 0.75])
+    restored_joints, restored_gripper = DualArmRobot.split_state(state)
+    np.testing.assert_array_equal(restored_joints, joints)
+    np.testing.assert_array_equal(restored_gripper, gripper)
+
+
+@pytest.mark.parametrize(
+    ("joint", "gripper", "arm_names", "joints_per_arm", "arm_controllers", "message"),
+    [
+        (2, 0, (), 0, {}, "GRIPPER must be positive"),
+        (5, 2, (), 0, {}, "divisible"),
+        (4, 2, ("left",), 4, {"left": "left_arm"}, "expected GRIPPER"),
+        (4, 2, ("left", "right"), 3, {"left": "left_arm", "right": "right_arm"}, "must equal JOINT"),
+        (4, 2, ("left", "right"), 2, {"left": "left_arm"}, "missing arms"),
+    ],
+)
+def test_robot_layout_is_validated_at_construction(joint, gripper, arm_names, joints_per_arm, arm_controllers, message):
+    class InvalidLayoutRobot(BaseRobot):
+        JOINT = joint
+        GRIPPER = gripper
+        ARM_NAMES = arm_names
+        JOINTS_PER_ARM = joints_per_arm
+        ARM_CONTROLLERS = arm_controllers
+
+    with pytest.raises(ValueError, match=message):
+        InvalidLayoutRobot({"init_joint": [0.0] * joint})
+
+
+def test_default_robot_does_not_publish_pose_observations():
+    robot = _SingleArmRobot()
+
+    state = robot.sample_state()
+
+    assert robot.POSE == 0
+    assert robot.KEY_POSE not in state
+    assert _robot_observation_keys(robot) == [robot.KEY_QPOS, robot.KEY_ACTION]
+
+
+@pytest.mark.parametrize(
+    ("method", "value"),
+    [
+        ("get_observation_joint", np.full(_SingleArmRobot.JOINT, np.nan)),
+        ("get_observation_gripper", np.full(_SingleArmRobot.GRIPPER, np.inf)),
+        ("get_observation_joint", np.zeros(_SingleArmRobot.JOINT - 1)),
+        ("get_observation_gripper", np.ones(_SingleArmRobot.GRIPPER + 1)),
+    ],
+)
+def test_sample_state_rejects_invalid_observed_state(monkeypatch, method, value):
+    robot = _SingleArmRobot()
+    robot.sample_state()
+    assert robot.motion_state is not None
+    monkeypatch.setattr(robot, method, lambda: value)
+
+    with pytest.raises(RuntimeError):
+        robot.sample_state()
+    assert robot.motion_state is None
+
+
+def test_failed_control_step_invalidates_cached_state(tmp_path, monkeypatch):
+    robot = _SingleArmRobot()
+    robot.sample_state()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+
+    def fail_step():
+        raise RuntimeError("hardware write failed")
+
+    monkeypatch.setattr(robot, "step", fail_step)
+
+    with pytest.raises(RuntimeError, match="hardware write failed"):
+        env.step_control()
+
+    assert robot.motion_state is None
+
+
+def test_observe_during_successful_control_update_uses_previous_complete_snapshot(tmp_path, monkeypatch):
+    robot = _SingleArmRobot()
+    previous = robot.sample_state()[robot.KEY_QPOS].copy()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    frames = []
+    env.on_frame = frames.append
+
+    monkeypatch.setattr(robot, "step", env.step_observe)
+    env.step_control()
+
+    assert len(frames) == 1
+    np.testing.assert_allclose(frames[0][robot.KEY_QPOS], previous)
+
+
+def test_capture_end_finishes_episode_without_valid_state(tmp_path):
+    class RecordingCollector:
+        def __init__(self):
+            self.finish_calls = 0
+
+        def finish(self):
+            self.finish_calls += 1
+
+    robot = _SingleArmRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    collector = RecordingCollector()
+    env._collector = collector
+    env.capturing = True
+    env._episode_open = True
+    env.robot_capture_end()
+
+    env.step_observe()
+
+    assert collector.finish_calls == 1
+    assert env._episode_open is False
 
 
 def test_robot_name_falls_back_for_null_or_blank_config():
-    assert _Robot({"name": None, "init_qpos": [0.0, 0.0]}).name == _Robot.NAME
-    assert _Robot({"name": "  ", "init_qpos": [0.0, 0.0]}).name == _Robot.NAME
+    assert _Robot({"name": None, "init_joint": [0.0, 0.0]}).name == _Robot.NAME
+    assert _Robot({"name": "  ", "init_joint": [0.0, 0.0]}).name == _Robot.NAME
 
 
 def test_required_devices_reject_missing_or_blank_values():
-    robot = _Robot({"init_qpos": [0.0, 0.0], "ports": {"left": "can0", "right": ""}})
+    robot = _Robot({"init_joint": [0.0, 0.0], "ports": {"left": "can0", "right": ""}})
 
     try:
         robot._required_devices("ports", ("left", "right"))
@@ -94,7 +342,7 @@ def test_required_devices_reject_missing_or_blank_values():
 def test_required_devices_returns_trimmed_declared_values():
     robot = _Robot(
         {
-            "init_qpos": [0.0, 0.0],
+            "init_joint": [0.0, 0.0],
             "ports": {"left": " can0 ", "right": "can1", "typo": "ignored"},
         }
     )
@@ -102,28 +350,319 @@ def test_required_devices_returns_trimmed_declared_values():
     assert robot._required_devices("ports", ("left", "right")) == {"left": "can0", "right": "can1"}
 
 
+def test_exact_vector_accepts_scalar_gripper_but_rejects_matrix_feedback():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+
+    np.testing.assert_array_equal(robot._exact_vector(0.5, 1, "gripper"), [0.5])
+    with pytest.raises(RuntimeError, match="shape"):
+        robot._exact_vector(np.zeros((1, 2)), 2, "joint")
+
+
+def test_default_gripper_reader_reports_missing_arm_layout():
+    class MissingArmLayout(BaseRobot):
+        pass
+
+    robot = MissingArmLayout({"init_joint": [0.0] * MissingArmLayout.JOINT})
+
+    with pytest.raises(NotImplementedError, match="ARM_NAMES.*ARM_CONTROLLERS"):
+        robot.get_observation_gripper()
+
+
+def test_default_joint_reader_reports_missing_arm_layout():
+    class MissingArmLayout(BaseRobot):
+        def get_observation_joint(self):
+            return self._read_joints()
+
+    robot = MissingArmLayout({"init_joint": [0.0] * MissingArmLayout.JOINT})
+
+    with pytest.raises(NotImplementedError, match="ARM_NAMES.*JOINTS_PER_ARM"):
+        robot.get_observation_joint()
+
+
+def test_test_robot_apply_action_validates_internal_vector():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    valid = np.concatenate([np.linspace(0.0, 1.0, robot.JOINT), [0.25, 0.75]])
+
+    robot._apply_action(valid)
+
+    np.testing.assert_array_equal(robot.controllers["left_arm"].state["joint"], valid[:6])
+    np.testing.assert_array_equal(robot.controllers["right_arm"].state["joint"], valid[6:12])
+    assert robot.controllers["left_arm"].state["gripper"] == pytest.approx(0.25)
+    assert robot.controllers["right_arm"].state["gripper"] == pytest.approx(0.75)
+    for invalid in (np.zeros(robot.JOINT), np.full(robot.JOINT + robot.GRIPPER, np.nan)):
+        with pytest.raises(ValueError, match="exactly 14 finite values"):
+            robot._apply_action(invalid)
+
+
+def test_test_robot_pose_requires_pure_joint_segment():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    joints = np.linspace(0.0, 1.0, robot.JOINT)
+    public_qpos = robot.interleave_state(joints, np.array([0.25, 0.75]))
+
+    assert np.all(np.isfinite(robot.get_observation_pose(joints)))
+    assert np.all(np.isnan(robot.get_observation_pose(public_qpos)))
+
+
+def test_dual_arm_public_action_reaches_matching_controllers():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    public_action = np.array([0.05] * 6 + [0.25] + [-0.05] * 6 + [0.75])
+
+    robot.execute(public_action)
+    robot.step()
+
+    np.testing.assert_allclose(robot.controllers["left_arm"].state["joint"], [0.05] * 6)
+    np.testing.assert_allclose(robot.controllers["right_arm"].state["joint"], [0.0] * 6)
+    assert robot.controllers["left_arm"].state["gripper"] == pytest.approx(0.25)
+    assert robot.controllers["right_arm"].state["gripper"] == pytest.approx(0.75)
+    np.testing.assert_allclose(robot.action[: robot.JOINT], [0.05] * 6 + [0.0] * 6)
+
+
 def test_step_supports_single_arm_layout():
     robot = _SingleArmRobot()
-    robot.set_target_action(np.array([0.2] * 6 + [0.5]))
+    robot.execute(np.array([0.2] * 6 + [0.5]))
 
     robot.step()
 
     np.testing.assert_allclose(robot.applied, [0.1] * 6 + [0.5])
 
 
+def test_public_action_reports_limited_command_actually_applied():
+    robot = _SingleArmRobot()
+    robot.execute(np.array([1.0] * robot.JOINT + [0.5]))
+
+    robot.step()
+    state = robot.sample_state()
+
+    np.testing.assert_allclose(robot.target_action, [1.0] * robot.JOINT + [0.5])
+    np.testing.assert_allclose(robot.applied, [0.1] * robot.JOINT + [0.5])
+    np.testing.assert_allclose(state[robot.KEY_ACTION], [0.1] * robot.JOINT + [0.5])
+
+
+def test_public_action_reports_hardware_normalized_command():
+    class NormalizingRobot(_SingleArmRobot):
+        def _apply_action(self, action):
+            action[: self.JOINT] = np.clip(action[: self.JOINT], -0.05, 0.05)
+            action[self.JOINT :] = 0.0
+            self.applied = action.copy()
+
+    robot = NormalizingRobot()
+    robot.execute(np.array([0.2] * robot.JOINT + [0.1]))
+
+    robot.step()
+    state = robot.sample_state()
+
+    expected = np.array([0.05] * robot.JOINT + [0.0])
+    np.testing.assert_allclose(robot.applied, expected)
+    np.testing.assert_allclose(state[robot.KEY_ACTION], expected)
+
+
+def test_legacy_teleop_maps_public_state_to_internal_segments(monkeypatch):
+    robot = _SingleArmRobot()
+    master = np.array([0.2] * robot.JOINT + [0.6])
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+
+    assert robot.enable_teleop(robot.TELEOP_MODE_ABSOLUTE)
+    robot._refresh_teleop_target(robot._read_control_state())
+    np.testing.assert_allclose(robot.target_action, [0.2] * robot.JOINT + [0.6])
+
+    robot.action = np.array([0.3] * robot.JOINT + [0.4])
+    assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
+    robot._refresh_teleop_target(robot.action)
+    np.testing.assert_allclose(robot.target_action, robot.action)
+
+    master[:] = [0.5] * robot.JOINT + [0.8]
+    robot._refresh_teleop_target(robot.action)
+    np.testing.assert_allclose(robot.target_action, [0.6] * robot.JOINT + [0.6])
+
+
+@pytest.mark.parametrize("invalid", [np.array([0.1]), np.full(7, np.nan), np.zeros((1, 7))])
+def test_legacy_teleop_ignores_invalid_master_state_without_repeating_warning(monkeypatch, invalid):
+    robot = _SingleArmRobot()
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    expected = robot.target_action.copy()
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: invalid)
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    assert robot.enable_teleop()
+    control_state = robot._read_control_state()
+    robot._refresh_teleop_target(control_state)
+    robot._refresh_teleop_target(control_state)
+
+    np.testing.assert_array_equal(robot.target_action, expected)
+    assert len([args for args in warnings if "Ignoring invalid teleop target" in str(args)]) == 1
+
+
+def test_legacy_set_target_action_keeps_public_interleaved_contract():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    left_joint = np.arange(1.0, 7.0)
+    right_joint = np.arange(11.0, 17.0)
+    public_action = np.concatenate([left_joint, [0.25], right_joint, [0.75]])
+
+    robot.set_target_action(public_action)
+
+    np.testing.assert_allclose(robot.target_action, np.concatenate([left_joint, right_joint, [0.25, 0.75]]))
+
+    robot.set_target_action(None)
+    assert robot.target_action is None
+
+
+def test_get_action_keeps_public_interleaved_contract():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    left_joint = np.arange(1.0, 7.0)
+    right_joint = np.arange(11.0, 17.0)
+    robot.action = np.concatenate([left_joint, right_joint, [0.25, 0.75]])
+
+    np.testing.assert_array_equal(
+        robot.get_action(),
+        np.concatenate([left_joint, [0.25], right_joint, [0.75]]),
+    )
+
+
+def test_teleop_delta_rejects_broadcastable_wrong_shape():
+    robot = _SingleArmRobot()
+    robot.teleop_slave_ref = np.zeros(robot.action_dim())
+
+    with pytest.raises(ValueError, match="exactly 7 finite values"):
+        robot.set_target_action_delta(np.array([0.1]))
+
+    assert robot.target_action is None
+
+
+def test_execute_clips_gripper_without_mutating_public_action():
+    robot = _SingleArmRobot()
+    action = np.array([0.2] * robot.JOINT + [1.5])
+
+    robot.execute(action)
+
+    np.testing.assert_array_equal(action, [0.2] * robot.JOINT + [1.5])
+    np.testing.assert_allclose(robot.target_action, [0.2] * robot.JOINT + [1.0])
+
+
+def test_step_rejects_invalid_initial_hardware_feedback(monkeypatch):
+    robot = _SingleArmRobot()
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: np.zeros(robot.JOINT - 1))
+    monkeypatch.setattr(robot, "get_observation_gripper", lambda: np.zeros(robot.GRIPPER + 1))
+    with pytest.raises(RuntimeError, match="initial control state dim"):
+        robot.step()
+
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: np.zeros(robot.JOINT))
+    monkeypatch.setattr(robot, "get_observation_gripper", lambda: np.array([np.nan]))
+    with pytest.raises(RuntimeError, match="non-finite initial control state"):
+        robot.step()
+
+    assert robot.action is None
+    assert robot.applied is None
+
+
+def test_failed_hardware_write_is_not_published_as_executed_action(monkeypatch):
+    robot = _SingleArmRobot()
+    robot.execute(np.array([0.3] * robot.JOINT + [0.5]))
+    robot.step()
+    np.testing.assert_allclose(robot.action, [0.1] * robot.JOINT + [0.5])
+
+    def fail_write(_action):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(robot, "_apply_action", fail_write)
+    with pytest.raises(RuntimeError, match="write failed"):
+        robot.step()
+
+    assert robot.action is None
+    robot.safe_stop()
+    state = robot.sample_state()
+    np.testing.assert_allclose(state[robot.KEY_ACTION], state[robot.KEY_QPOS])
+
+
+def test_delta_teleop_after_failed_write_anchors_to_hardware_state(monkeypatch):
+    robot = _SingleArmRobot()
+    robot.execute(np.array([0.3] * robot.JOINT + [0.5]))
+    robot.step()
+    original_apply = robot._apply_action
+
+    def fail_write(_action):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(robot, "_apply_action", fail_write)
+    with pytest.raises(RuntimeError, match="write failed"):
+        robot.step()
+    robot.safe_stop()
+
+    observed_joints = np.array([0.4] * robot.JOINT)
+    observed_gripper = np.array([0.7])
+    master = np.array([0.9] * robot.JOINT + [0.2])
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: observed_joints.copy())
+    monkeypatch.setattr(robot, "get_observation_gripper", lambda: observed_gripper.copy())
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+    monkeypatch.setattr(robot, "_apply_action", original_apply)
+
+    assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
+    robot.step()
+
+    expected_anchor = np.concatenate([observed_joints, observed_gripper])
+    np.testing.assert_allclose(robot.teleop_slave_ref, expected_anchor)
+    np.testing.assert_allclose(robot.target_action, expected_anchor)
+    np.testing.assert_allclose(robot.applied, expected_anchor)
+
+
+def test_teleop_without_master_target_keeps_action_fallback_live(monkeypatch):
+    robot = _SingleArmRobot()
+    observed_joints = np.array([0.4] * robot.JOINT)
+    observed_gripper = np.array([0.7])
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: observed_joints.copy())
+    monkeypatch.setattr(robot, "get_observation_gripper", lambda: observed_gripper.copy())
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: None)
+
+    assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
+    robot.step()
+
+    assert robot.action is None
+    assert robot.target_action is None
+    first = robot.sample_state()
+    np.testing.assert_allclose(first[robot.KEY_ACTION], first[robot.KEY_QPOS])
+
+    observed_joints[:] = 0.5
+    observed_gripper[:] = 0.8
+    second = robot.sample_state()
+    np.testing.assert_allclose(second[robot.KEY_ACTION], second[robot.KEY_QPOS])
+    assert not np.array_equal(first[robot.KEY_ACTION], second[robot.KEY_ACTION])
+
+
+def test_delta_anchor_is_not_partially_committed_when_hardware_read_fails(monkeypatch):
+    robot = _SingleArmRobot()
+    master = np.array([0.2] * robot.JOINT + [0.6])
+    monkeypatch.setattr(robot, "_get_teleop_target", lambda: master.copy())
+
+    def fail_read():
+        raise RuntimeError("read failed")
+
+    monkeypatch.setattr(robot, "_read_control_state", fail_read)
+    assert robot.enable_teleop(robot.TELEOP_MODE_DELTA)
+
+    with pytest.raises(RuntimeError, match="read failed"):
+        robot.step()
+
+    assert robot.teleop_master_ref is None
+    assert robot.teleop_slave_ref is None
+    assert robot.target_action is None
+
+
 def test_target_action_rejects_non_finite_values_without_poisoning_control_state():
     robot = _SingleArmRobot()
-    valid = np.array([0.2] * 6 + [0.5])
-    robot.set_target_action(valid)
+    valid = np.array([0.2] * robot.JOINT)
+    robot.execute(np.concatenate([valid, [0.5]]))
+    expected = robot.target_action.copy()
 
-    for invalid in (np.full(robot.QPOS, np.nan), np.full(robot.QPOS, np.inf)):
+    for invalid in (np.full(robot.action_dim(), np.nan), np.full(robot.action_dim(), np.inf)):
         try:
-            robot.set_target_action(invalid)
+            robot.execute(invalid)
         except ValueError as exc:
             assert "finite" in str(exc)
         else:
             raise AssertionError("non-finite target_action must be rejected")
 
-    np.testing.assert_array_equal(robot.target_action, valid)
+    np.testing.assert_array_equal(robot.target_action, expected)
     robot.step()
     assert np.all(np.isfinite(robot.applied))

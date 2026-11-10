@@ -156,7 +156,7 @@ class HttpShmAdapter(RobotAdapter):
 
     @property
     def capabilities(self) -> RobotCapabilities:
-        # 观测键 = ``observe()`` 实际返回的键（qpos + 进程侧目标 action + 位姿 + 启用相机），
+        # 观测键 = ``observe()`` 实际返回的键（qpos + 进程侧实际执行 action + 位姿 + 启用相机），
         # 随 configure 实时变化；顺序与 SHM 布局一致（qpos → action → pose → images），便于比对
         obs_keys = [KEY_QPOS, KEY_ACTION]
         if self.pose_dim > 0:
@@ -325,7 +325,7 @@ class HttpShmAdapter(RobotAdapter):
             return None  # SDK 尚未产出首帧：瞬态无帧，不是空观测
         obs = {
             KEY_QPOS: self._select_qpos(np.asarray(frame["qpos"], dtype=np.float32)),
-            # action = 进程侧当前目标动作（BaseRobot.get_action()；无指令时进程回退 qpos）——
+            # action = 进程侧本拍实际执行动作（BaseRobot.get_action()；尚无可信执行值时回退 qpos）——
             # 不是 qpos 的副本：SHM 布局单独带 action 区（见 shm_contract），preview 显示的是真实指令；
             # 与 qpos **同一裁剪口径**（启用臂），保证观测内各臂维度自洽
             KEY_ACTION: self._select_qpos(np.asarray(frame["action"], dtype=np.float32)),

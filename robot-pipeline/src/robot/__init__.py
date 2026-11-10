@@ -18,8 +18,9 @@
 选择性实例化。
 
 机器人（BaseRobot 子类）是「会动」的一层：持有 action/target_action，由 env 控制线程每拍
-step() 限速推进、观测线程每拍 build_observation() 取帧拼装；与 adapter 协定的 obs/action
-形态由类常量（QPOS / IMAGE_NAMES / IMAGES）固定声明，不依赖 motrix_edge.profile。
+step() 推进（关节限速、夹爪直接跟随）、观测线程每拍 build_observation() 取帧拼装；与 adapter 协定的 obs/action
+形态由类常量（JOINT / GRIPPER / POSE / IMAGE_NAMES / IMAGES）固定声明，不依赖
+motrix_edge.profile。
 
 真实硬件机器人（如 DualPiperRobot）依赖硬件 SDK（alicia_d_sdk / pyAgxArm /
 pyrealsense2 / v4l2），这些 SDK 只安装在对应机器人上；注册表持有「模块路径 + 类名」，
@@ -32,7 +33,7 @@ import importlib
 # 懒加载：仅当 get_robot() 选中该类型时才 import 对应模块。
 ROBOT_REGISTRY = {
     "test_robot": ("robot.test_robot", "TestRobot"),  # 虚拟（无硬件，离线联调）
-    "dual_piper_robot": ("robot.dual_piper_robot", "DualPiperRobot"),  # 真实双臂接入位
+    "dual_piper_robot": ("robot.dual_piper_robot", "DualPiperRobot"),  # Piper 主手 + 从手 + 3 相机
     "dual_alicia_piper_robot": (
         "robot.dual_alicia_piper_robot",
         "DualAliciaPiperRobot",

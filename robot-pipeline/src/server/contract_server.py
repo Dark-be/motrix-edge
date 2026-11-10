@@ -120,11 +120,11 @@ def _robot_name(robot) -> str:
 
 
 def _robot_action_dim(robot) -> int:
-    if hasattr(robot, "QPOS"):
-        return int(robot.QPOS)
     if hasattr(robot, "action_dim"):
         action_dim = robot.action_dim
         return int(action_dim() if callable(action_dim) else action_dim)
+    if hasattr(robot, "JOINT") and hasattr(robot, "GRIPPER"):
+        return int(robot.JOINT) + int(robot.GRIPPER)
     capabilities = getattr(robot, "capabilities", None)
     if capabilities is not None and hasattr(capabilities, "action_dim"):
         return int(capabilities.action_dim)
@@ -345,7 +345,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
                 FIELD_ROBOT_MODEL_ID: robot.ROBOT_MODEL_ID,
                 FIELD_ROBOT_MODEL_VERSION: robot.ROBOT_MODEL_VERSION,
                 FIELD_ACTION_DIM: _robot_action_dim(robot),
-                # 观测键 = standard_obs 实际产出的键（qpos + 进程侧目标 action + 可选 pose + 相机），
+                # 观测键 = standard_obs 实际产出的键（qpos + 本拍实际执行 action + 可选 pose + 相机），
                 # 与 Edge 侧 ``observe()`` / ``capabilities.observation_keys`` 同口径
                 FIELD_OBSERVATION_KEYS: _robot_observation_keys(robot),
                 FIELD_CAPABILITIES: _robot_capabilities(robot),
