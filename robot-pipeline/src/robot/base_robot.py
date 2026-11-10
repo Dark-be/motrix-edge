@@ -55,6 +55,7 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   ``wiki/design/robot_pipeline_teleop.md``。
 """
 
+import threading
 import time
 
 import numpy as np
@@ -138,8 +139,9 @@ class BaseRobot:
         self.controllers: dict = {}
         self.sensors: dict = {}
 
-        # 机械臂侧状态缓存（控制线程每拍 sample_state() 覆盖；观测线程只读）
+        # 机械臂侧状态缓存（控制线程每拍 sample_state() 原子替换；观测线程在锁内选取）
         self.motion_state: dict | None = None
+        self._motion_lock = threading.Lock()
 
     def _validate_state_layout(self) -> None:
         """在启动期校验状态布局常量，避免 discover 成功后才在控制拍暴露错维度。"""
@@ -542,17 +544,18 @@ class BaseRobot:
 
     # ---- 每拍状态采样 / 观测组装（**原始数据，无契约键**；由 robot server 组装 standard_obs）----
     def invalidate_motion_state(self) -> None:
-        """使共享缓存失效；控制或采样失败时调用（不撤销观测线程已借出的引用）。"""
-        self.motion_state = None
+        """使共享缓存失效；控制或采样失败时调用。"""
+        with self._motion_lock:
+            self.motion_state = None
 
     def sample_state(self) -> dict:
-        """采样机械臂状态并更新缓存；完整快照与时序同步由后续 observation MR 负责。"""
+        """采样机械臂状态并原子更新缓存；失败时使已发布快照失效。"""
         self.seq += 1
         try:
             # _sample_motion_state() 在完整构造成功后才原子替换引用；采样期间保留上一份完整快照。
             return self._sample_motion_state()
         except Exception:
-            # 阻止后续观测借出旧状态；并发观测已持有的引用由后续 snapshot MR 负责撤销。
+            # 阻止相机取帧完成后的观测继续发布旧状态。
             self.invalidate_motion_state()
             raise
 
@@ -589,7 +592,8 @@ class BaseRobot:
         state = {self.KEY_QPOS: qpos, self.KEY_ACTION: action}
         if pose is not None:
             state[self.KEY_POSE] = pose
-        self.motion_state = state
+        with self._motion_lock:
+            self.motion_state = state
         return state
 
     def capture_images(self) -> dict:
@@ -605,16 +609,23 @@ class BaseRobot:
     def build_observation(self) -> dict | None:
         """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
 
-        首个机械臂快照尚未产生，或共享缓存已失效时 ``motion_state`` 为空，此时返回 None
-        （本拍不出观测，由 env 观测线程跳过，下一拍重试）。正常采样更新期间继续读取上一份完整
-        快照，新快照构造完成后再一次性替换。本方法暂不保证撤销并发观测已借出的旧引用，也不检查
-        快照年龄；这些时序保证由后续 observation snapshot MR 提供。
+        首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
+        此时返回 None（本拍不出观测，由 env 观测线程跳过，下一拍重试）。正常采样更新期间
+        继续读取上一份完整快照；相机取帧完成后，在锁内选择当时最新的完整快照并打点。
         """
-        state = self.motion_state
-        if state is None:
-            return None
-        timestamp = time.time()  # 观测拍时刻（取帧前打点；取帧 / 落盘耗时不计入）
-        return {**state, **self.capture_images(), self.KEY_TIMESTAMP: timestamp}
+        with self._motion_lock:
+            if self.motion_state is None:
+                return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
+        images = self.capture_images()
+        with self._motion_lock:
+            state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
+            if state is None:
+                return None
+            # 先选定完整状态再打点：保证本帧所带状态已经在 timestamp 前发布，避免控制拍恰好
+            # 在「打点 → 读快照」之间完成而产生反向时间关系。二者置于同一临界区，控制线程
+            # 只能在本帧选定状态并打点之后再发布下一份快照。
+            timestamp = time.time()
+            return {**state, **images, self.KEY_TIMESTAMP: timestamp}
 
     def get_observation(self) -> dict:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。
@@ -624,8 +635,9 @@ class BaseRobot:
         本方法供单线程脚本 / 调试整体取一帧。
         """
         state = self.sample_state()
-        timestamp = time.time()  # 帧时刻（取帧前打点，与 build_observation 同口径）
-        return {**state, **self.capture_images(), self.KEY_TIMESTAMP: timestamp}
+        images = self.capture_images()
+        timestamp = time.time()  # 帧时刻（取帧完成后打点，与 build_observation 同口径）
+        return {**state, **images, self.KEY_TIMESTAMP: timestamp}
 
     def get_observation_joint(self) -> np.ndarray:
         """当前帧**纯关节角**（扁平 ``JOINT`` 维，每臂 6）——**子类实现**。

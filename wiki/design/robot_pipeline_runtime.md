@@ -12,7 +12,8 @@ robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot s
 -   **控制节拍必须稳定**：`step_rad` 限速步进按固定频率下发，掉拍会让机械臂运动不连续。
     相机取帧（RealSense `wait_for_frames` 最长 5s、V4L2 `select` 0.2s）与 MCAP 落盘都可能阻塞。
 -   **观测 = 最近一拍机械臂状态 + 本拍相机帧**：采集 / 推理需要「下发命令时的 qpos + action +
-    画面」，而两部分分处两线程（见「观测组装」），时刻最多差一个控制周期（`1/HZ` ≈ 33ms）。
+    画面」，而两部分分处两线程（见「观测组装」）；控制循环健康时通常相差约一个控制周期，
+    调度停顿时可能更久。
 -   **每个硬件组件单写者**：控制器 SDK、collector 都不是线程安全的，写者必须唯一。
 -   **不新增 edge 侧契约**：观测键、health 字段继续复用 `motrix_edge.adapter` 的单点定义。
 
@@ -95,34 +96,32 @@ flowchart LR
     再一次性替换引用，避免控制与观测的固定相位反复撞上更新空窗。`sample_state()` 调
     `get_observation_joint()` 与 `get_observation_gripper()`，把两段按每臂「关节 + 夹爪」交错组装，
     附上同布局的 `action`，`seq` 自增；成功结果**缓存**进 `motion_state`（机械臂侧状态快照，
-    **不含帧时刻**）。本拍控制、取数或校验任一失败时清空共享缓存，阻止后续观测借出旧状态；
-    已在取帧的在途观测可能持有旧引用，因此当前契约不保证失败后撤销在途观测，也不检测无异常的
-    控制停滞。机器人提供位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose`
+    **不含帧时刻**）。本拍控制、取数或校验任一失败时清空共享缓存；观测线程在取帧完成后才在锁内
+    选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。机器人提供
+    位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose`
     一并放进快照——位姿与 qpos **同拍**，下游不会读到错拍的组合。
 -   `capture_images()`（观测线程）：调 `get_observation_images()`，组装为
     `observations/images/<cam_name>`。
 -   `build_observation()`（观测线程）：`motion_state` + 本拍相机帧，并写入帧时刻 `timestamp`
-    （**本线程打点**，观测拍取帧之前）；`motion_state` 为空（首个快照尚未产生，或最近一次控制 /
+    （**本线程打点**，观测拍取帧完成、且在锁内选定最新完整 `motion_state` 之后）；`motion_state`
+    为空（首个快照尚未产生，或最近一次控制 /
     采样失败）时返回 `None`，该拍不出观测，下一拍重试。
 -   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
-    （同样在取帧前打点 `timestamp`）。
+    （同样在取帧完成后打点 `timestamp`）。
 
 ⚠️ 相机取帧会阻塞，**控制线程不得调用取相机的方法**（`capture_images` / `get_observation` /
 `build_observation`）；机械臂读取只在控制线程，观测线程只读 `motion_state` 快照。
 
-⚠️ 观测里的 `timestamp` 由**观测线程**在 `build_observation()` 打点（**观测拍取帧之前**的时刻），
-**不是**控制拍的采样时刻——`motion_state`（qpos / action）来自上一个控制拍，与该时刻的偏移
-**有界**（≤ `1/HZ` ≈ 33ms）但**逐帧小幅波动**（控制 / 观测是两条独立限速循环，线程唤醒抖动
-逐帧不同；控制拍超时会让「最近一个控制拍」跳档）。故对 `dt` 与 episode 时长（末帧 − 首帧）
-无影响；但下游（mcap → ACT / LeRobot 转换）**不要按固定滞后做时间平移校正**，需要严格对齐时
-须知该滞后并非定值。
+⚠️ 观测里的 `timestamp` 由**观测线程**在取帧完成并选定状态后打点，**不是**控制拍的采样时刻。
+`motion_state` 来自最近完整控制拍；控制循环健康时偏移通常约一个控制周期，但会随线程调度变化，
+控制线程停顿时也可能更久。因此下游不要按固定滞后做时间平移校正。
 
-## 末端位姿观测（`POSE` / `pose_dim`）
+## 状态、动作与末端位姿观测
 
-笛卡尔原语（LLM agent 会话）与前端预览都要末端位姿，它在 robot 侧由类常量 **`POSE`** 声明：
-0 = 不提供（共享内存保持 v2 布局，下游 `pose_dim = 0`，位姿显示为不可用）；> 0 = 提供，
-`_ShmPublisher` 创建写者时传 `pose_dim`（**布局 v3**，在 action 之后新增一块位姿区），每帧写
-`observations/pose`（与 qpos / action 同一帧，硬件上同拍采样）。
+-   `observations/qpos` 是状态向量，按物理臂排列，每臂块为 `joint + gripper`；
+-   `action` 是本拍实际执行向量，与状态向量同维同布局；尚未成功执行时回退为当前状态；
+-   内部控制目标使用分段布局 `[all joints | all grippers]`，机器人边界负责在两种布局间转换；
+-   `observations/pose` 是可选的实测末端位姿，不与夹爪交错；具体布局如下。
 
 -   **每臂 6 维** `xyz + rpy`，扁平顺序与 qpos 的臂布局一致（对齐 Edge 侧适配器的
     `POSE_DIM_PER_ARM = 6`）；

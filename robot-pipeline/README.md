@@ -251,10 +251,10 @@ collector:
     `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos` /
     `action` 用 `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
     `sensor_msgs/msg/CompressedImage`（JPEG）。帧时间取 obs 内 `timestamp` 作
-    `log_time`，可在 Foxglove 中按时间轴查看；该 `timestamp` 是**观测拍时刻**（观测线程
-    `build_observation()` 在取帧前打点），qpos / action 来自上一个控制拍——滞后**有界**（≤ 1/`HZ`
-    ≈ 33ms）但**逐帧小幅波动**（两条独立限速循环的调度抖动；控制拍超时会让「最近一个控制拍」
-    跳档），**不能按固定滞后做时间平移校正**。**流式写入**：`start` → `collect` 直接落盘 → `finish`。
+    `log_time`，可在 Foxglove 中按时间轴查看；该 `timestamp` 由观测线程在取帧完成并选定最新完整
+    状态后打点，qpos / action 来自最近完整控制拍。两者偏移会随线程调度变化，控制线程停顿时可能
+    超过一个控制周期，因此**不能按固定滞后做时间平移校正**。**流式写入**：`start` → `collect`
+    直接落盘 → `finish`。
 -   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 结束并落盘（在观测线程
     生效，≤ 1/`OBS_HZ`；与运动指令**跨队列顺序不保证**，见
     [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」）。

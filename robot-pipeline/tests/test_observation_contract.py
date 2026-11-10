@@ -14,6 +14,8 @@
 
 """BaseRobot 观测组装契约。"""
 
+import threading
+
 import numpy as np
 import pytest
 from env.base_env import BaseEnv
@@ -96,6 +98,50 @@ def test_build_observation_includes_timestamp_key():
     assert observation is not None
     assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+
+
+def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state()
+    events = []
+
+    class TracedLock:
+        def __enter__(self):
+            events.append("state snapshot")
+
+        def __exit__(self, *_):
+            events.append("snapshot released")
+
+    robot._motion_lock = TracedLock()
+    monkeypatch.setattr(robot, "capture_images", lambda: events.append("images") or {})
+    monkeypatch.setattr("robot.base_robot.time.time", lambda: events.append("timestamp") or 123.0)
+
+    observation = robot.build_observation()
+
+    assert observation[robot.KEY_TIMESTAMP] == 123.0
+    assert events == [
+        "state snapshot",
+        "snapshot released",
+        "images",
+        "state snapshot",
+        "timestamp",
+        "snapshot released",
+    ]
+
+
+def test_build_observation_skips_images_without_motion_state(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    capture_called = False
+
+    def capture_images():
+        nonlocal capture_called
+        capture_called = True
+        return {}
+
+    monkeypatch.setattr(robot, "capture_images", capture_images)
+
+    assert robot.build_observation() is None
+    assert not capture_called
 
 
 def test_single_thread_observation_includes_timestamp_key():
@@ -666,3 +712,52 @@ def test_target_action_rejects_non_finite_values_without_poisoning_control_state
     np.testing.assert_array_equal(robot.target_action, expected)
     robot.step()
     assert np.all(np.isfinite(robot.applied))
+
+
+def test_build_observation_discards_snapshot_invalidated_while_capturing_images():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state()
+    capture_started = threading.Event()
+    release_capture = threading.Event()
+    result = []
+
+    def capture_images():
+        capture_started.set()
+        assert release_capture.wait(timeout=1)
+        return {}
+
+    robot.capture_images = capture_images
+    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
+    observe_thread.start()
+    assert capture_started.wait(timeout=1)
+    robot.get_observation_pose = lambda qpos=None: np.full(robot.POSE, np.nan)
+    with pytest.raises(RuntimeError, match="pose.*finite"):
+        robot.sample_state()
+    release_capture.set()
+    observe_thread.join(timeout=1)
+
+    assert result == [None]
+
+
+def test_build_observation_uses_successful_resample_while_capturing_images():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state()
+    capture_started = threading.Event()
+    release_capture = threading.Event()
+    result = []
+
+    def capture_images():
+        capture_started.set()
+        assert release_capture.wait(timeout=1)
+        return {}
+
+    robot.capture_images = capture_images
+    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
+    observe_thread.start()
+    assert capture_started.wait(timeout=1)
+    robot.get_observation_joint = lambda: np.array([3.0, 4.0])
+    robot.sample_state()
+    release_capture.set()
+    observe_thread.join(timeout=1)
+
+    assert result[0][robot.KEY_QPOS].tolist() == [3.0, 4.0, 0.5]

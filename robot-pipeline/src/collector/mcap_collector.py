@@ -24,18 +24,19 @@
     topic                        schema                               内容
     ---------------------------  -----------------------------------  --------------------------
     observations/qpos            std_msgs/msg/Float64MultiArray       qpos（float64[]）
-    observations/images/<cam>    sensor_msgs/msg/CompressedImage      JPEG（format='jpeg'）
     action                       std_msgs/msg/Float64MultiArray       动作（float64[]）
+    observations/images/<cam>    sensor_msgs/msg/CompressedImage      JPEG（format='jpeg'）
 
 帧时间以 obs 内 ``timestamp``（秒）为准：作消息 ``log_time``/``publish_time``（ns），
 并填入 CompressedImage 的 ``header.stamp``。可在 Foxglove 中按时间轴查看。
 
-⚠️ 该 ``timestamp`` 是**观测拍时刻**（观测线程 ``build_observation()`` 在取帧前打点）：
-相机帧即本拍取，机械臂状态（qpos / action）来自**上一个控制拍**——与该时刻的偏移**有界**
-（≤ ``1/HZ`` ≈ 33ms）但**逐帧小幅波动**（控制 / 观测是两条独立限速循环，线程唤醒抖动逐帧
-不同；控制拍超时会让「最近一个控制拍」跳档）。故对 ``dt`` 推导与 episode 时长（末帧 −
-首帧）无影响；但下游（ACT / LeRobot 转换）**不要按固定滞后做时间平移校正**，需要严格对齐时
-须知该滞后并非定值。
+⚠️ 该 ``timestamp`` 是**观测拍时刻**（观测线程 ``build_observation()`` 在取帧完成并选定最新完整
+机械臂状态后打点，故帧内状态不晚于该时间戳）：
+相机帧即本拍取，机械臂状态（qpos / action）来自**最近完整控制拍**——控制循环健康时与该时刻
+通常相差不超过约 ``1/HZ``（≈ 33ms），但会随两条独立限速循环的线程唤醒抖动逐帧变化，控制线程
+调度停顿时还可能更久。故对观测帧自身的 ``dt`` 与 episode 时长（末帧 − 首帧）无影响；但下游
+（ACT / LeRobot 转换）**不要按固定滞后做时间平移校正**，需要严格对齐时须知该偏移并非定值或
+硬上界。
 
 **流式写入**：``start()`` 打开文件 → 每次 ``collect()`` 直接落盘（不缓冲整段 episode，
 内存开销只随单帧大小）→ ``finish()`` 写入 footer 并返回文件路径：:
@@ -221,7 +222,7 @@ class ActMcapCollector:
         seq = self._step_count
         self._step_count += 1
 
-        # qpos / action：std_msgs/msg/Float64MultiArray
+        # qpos（状态向量）/ action（同维同布局的本拍实际执行向量）：std_msgs/msg/Float64MultiArray
         for topic, data in ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action)):
             self._writer.write_message(
                 topic=topic,

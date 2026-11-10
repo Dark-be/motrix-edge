@@ -429,8 +429,8 @@ class BaseEnv:
             self._drain_commands()
             self.robot.step()
         except Exception:
-            # 正常更新期间保留上一份完整快照；控制失败后使共享缓存失效。并发观测可能已经
-            # 借出旧引用，其原子撤销与状态年龄检测由后续 observation snapshot MR 统一处理。
+            # 正常更新期间保留上一份完整快照；控制失败后使共享缓存失效。观测线程会在取帧完成后
+            # 重新选取状态，因而不会发布本次失败前的快照；当前不检测无异常的控制停滞。
             self.robot.invalidate_motion_state()
             raise
         # sample_state() 自己只在采样失败时清空快照，成功时完整构造后一次性替换。
@@ -441,8 +441,8 @@ class BaseEnv:
 
         ``robot.build_observation()`` 只在本方法调用；帧回调（如共享内存发布）读
         ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
-        本拍无观测；正常控制更新期间继续使用上一份完整快照。并发失败后的旧引用撤销与
-        无异常停滞检测由后续 observation snapshot MR 处理。
+        本拍无观测；正常控制更新期间继续使用上一份完整快照。若取帧完成时缓存仍因并发失败而
+        处于失效状态，本拍观测会被丢弃；当前不检测无异常的控制停滞。
 
         观测帧的 ``timestamp`` 由 ``build_observation()``（本线程）在打帧时写入，故帧时刻反映
         观测节奏（``OBS_HZ``），不是控制拍的机械臂采样时刻。
