@@ -103,14 +103,14 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 布局 `pose_dim > 0`）；笛卡尔策略靠它知道自己末端在哪（见
 [边缘原语接口（primitives）](./motrix_edge_primitives.md)）。
 
-### 动作空间（ActionSpace）
+### Edge ActionSpace 与机器人 layout
 
-`ActionSpace`（`base.py`）声明 flat 动作向量的**语义**：`joint`（缺省：每臂 6 关节 + 夹爪，
-绝对目标）与 `cartesian_pose`（每臂 xyz + rpy + 夹爪）。当前具体适配器只宣告 `joint`，
-`cartesian_pose` 请求返回 422；机器人侧 IK 与 pose producer 同时落地后才能开放。完整声明链路：调用方声明
-（`adapter.rollout(action, action_space=...)`，如原语接口的笛卡尔原语）
-→ 适配器校验（不在 `ACTION_SPACES` 内 → `ValueError`）→ HTTP `/v1/rollout` 的 `action_space`
-字段 → 机器人进程解释（笛卡尔走 IK）。缺省不发该字段时机器人按关节空间解释，**向后兼容**。
+`ActionSpace`（`base.py`）是 Edge 策略接口的兼容参数：调用方仍可使用
+`adapter.rollout(action, action_space=...)`，适配器先按自身 `ACTION_SPACES` 校验。当前具体适配器只
+接受 `joint`，其公开动作仍是历史的每臂「关节 + 夹爪」联合向量；HTTP 适配器将它显式转换为
+机器人进程的 `layout="joint+gripper"`，不再向进程传递 `action_space`。机器人进程的段语义与
+作用域只由下文的 `layout + arms` 契约定义。位姿动作须等 Edge producer、适配器转换和机器人侧 IK
+一起落地后再开放，不能只扩充能力声明。
 
 设计取舍：
 
@@ -146,7 +146,8 @@ adapter:
 
 ### Discover 契约（HTTP）
 
-`POST /v1/discover` 响应 `robot` 块含**身份 + 进程自报的连接参数**（能力仍由 adapter 类常量定义）：
+`POST /v1/discover` 响应 `robot` 块含**身份 + 进程自报的连接参数**（能力仍由 adapter 类常量定义）。
+以下 JSON 仅节选身份与连接字段；布局、观测与能力字段以本节后续契约说明为准：
 
 ```json
 {
@@ -181,21 +182,24 @@ adapter:
 
 -   **HTTP 指令下行**（`http_contract.py`）：端点路径 + body 字段**单点定义**。端点一览（前缀 `/v1`）：
 
-| 方法 | 路径                                    | 请求 body                 | 响应 body                                                                           |
-| ---- | --------------------------------------- | ------------------------- | ----------------------------------------------------------------------------------- |
-| POST | `/v1/discover`                          | —                         | `{status, robot}`（身份 + 连接参数 `endpoint` / `shm_name` + `supported_adapters`） |
-| GET  | `/v1/health`                            | —                         | `{ok, detail, control_hz, measured_hz, enabled, mode}`                              |
-| POST | `/v1/reset`                             | —                         | `{status}`                                                                          |
-| POST | `/v1/execute`                           | `{action, action_space?}` | `{status}`                                                                          |
-| POST | `/v1/rollout`                           | `{action, action_space?}` | `{status}`；**遥操作中 → 409**（推理让位）                                          |
-| POST | `/v1/teleop`                            | `{enabled, mode?}`        | `{status}`（`absolute` 缺省 / `delta` 人工接管）                                    |
-| POST | `/v1/safe_stop`                         | —                         | `{status}`                                                                          |
-| GET  | `/v1/capture/status`                    | —                         | `{running, meta, data_dir}`                                                         |
-| POST | `/v1/capture/sync`                      | `{meta}`                  | `{status}`                                                                          |
-| POST | `/v1/capture/start` / `/v1/capture/end` | —                         | `{status}`                                                                          |
+| 方法 | 路径                                    | 请求 body                  | 响应 body                                                                           |
+| ---- | --------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
+| POST | `/v1/discover`                          | —                          | `{status, robot}`（身份 + 连接参数 `endpoint` / `shm_name` + `supported_adapters`） |
+| GET  | `/v1/health`                            | —                          | `{ok, detail, control_hz, measured_hz, enabled, mode}`                              |
+| POST | `/v1/reset`                             | —                          | `{status}`                                                                          |
+| POST | `/v1/execute`                           | `{action, layout?, arms?}` | `{status}`                                                                          |
+| POST | `/v1/rollout`                           | `{action, layout?, arms?}` | `{status}`；**遥操作中 → 409**（推理让位）                                          |
+| POST | `/v1/teleop`                            | `{enabled, mode?}`         | `{status}`（`absolute` 缺省 / `delta` 人工接管）                                    |
+| POST | `/v1/safe_stop`                         | —                          | `{status}`                                                                          |
+| GET  | `/v1/capture/status`                    | —                          | `{running, meta, data_dir}`                                                         |
+| POST | `/v1/capture/sync`                      | `{meta}`                   | `{status}`                                                                          |
+| POST | `/v1/capture/start` / `/v1/capture/end` | —                          | `{status}`                                                                          |
 
-`action_space` 在本阶段只接受 `joint`；`cartesian_pose` 是预留契约，具体适配器必须等机器人侧
-IK 与 pose producer 同时落地后才可在 capabilities 中宣告支持，否则请求返回 422。
+`layout` 是每臂块内的段序列，当前只宣告已实现的 `joint`、`gripper`及两者排列；
+省略时按 `joint+gripper` 解释历史公开交错向量，纯关节下发须显式指定 `layout="joint"`。
+`arms` 给出有序物理臂作用域；省略时按 discover 的 `state_arms` 控制全部臂，显式作用域
+只更新所列臂。可用布局与段宽度由 discover 的 `action_layouts` 权威声明；未知 layout、
+重复 / 未知臂或维度不匹配均返回 422，且不修改任何目标。位姿 layout 不在本契约内。
 
 -   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把观测（qpos + 目标
     action + raw RGB 图像）写入共享内存（`ObsShmWriter`），adapter 经 `ObsShmReader` 读取并

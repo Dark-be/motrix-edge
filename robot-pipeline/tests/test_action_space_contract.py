@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""Robot HTTP action-space 契约：未落地的空间必须显式拒绝。"""
+"""Robot HTTP 动作布局与遥操作模式契约。"""
 
 from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
@@ -21,17 +21,31 @@ from server.contract_server import create_app
 from motrix_edge.adapter.http_contract import TELEOP_MODES
 
 
-class _Robot:
+class _Robot(BaseRobot):
     ready = True
     teleop_enabled = False
     teleop_mode = None
-    name = "test"
+    NAME = "test"
     SHM_NAME = "unused_action_space_contract"
     IMAGES = {}
+    ADAPTER_TYPE = "test_robot"
+    ROBOT_MODEL_ID = "test"
+    ROBOT_MODEL_VERSION = "1"
+    ARM_NAMES = ("arm",)
+    ARM_CONTROLLERS = {"arm": "arm"}
+    JOINTS_PER_ARM = 1
+    JOINT = 1
+    GRIPPER = 1
+    POSE = 0
 
-    @staticmethod
-    def action_dim():
-        return 2
+    def __init__(self):
+        super().__init__({"init_joint": [0.0], "init_gripper": [1.0]})
+        self.ready = True
+
+    @classmethod
+    def action_dim(cls):
+        """Keep the historical combined-width override signature used by deployed subclasses."""
+        return cls.state_vector_dim()
 
 
 class _Env:
@@ -54,11 +68,11 @@ class _Env:
             "teleop_mode": self.robot.teleop_mode,
         }
 
-    def robot_rollout(self, action):
-        self.rollouts.append(action)
+    def robot_rollout(self, action, *, layout=None, arms=None):
+        self.rollouts.append((action, layout, arms))
 
-    def robot_execute(self, action):
-        self.executes.append(action)
+    def robot_execute(self, action, *, layout=None, arms=None):
+        self.executes.append((action, layout, arms))
 
 
 def test_teleop_modes_match_edge_contract():
@@ -66,7 +80,8 @@ def test_teleop_modes_match_edge_contract():
     assert set(BaseRobot.TELEOP_MODES) == set(TELEOP_MODES)
 
 
-def test_cartesian_action_is_rejected_until_robot_ik_is_available():
+def test_legacy_action_space_field_is_rejected_instead_of_silently_ignored():
+    """现行契约改用 layout；旧 action_space 字段必须 422，不能静默按 joint 执行。"""
     env = _Env()
     with TestClient(create_app(env)) as client:
         rollout = client.post("/v1/rollout", json={"action": [1, 2], "action_space": "cartesian_pose"})
@@ -74,19 +89,56 @@ def test_cartesian_action_is_rejected_until_robot_ik_is_available():
 
     assert rollout.status_code == 422
     assert execute.status_code == 422
-    assert "available: ['joint']" in rollout.json()["detail"]
-    assert execute.json()["detail"] == rollout.json()["detail"]
+    assert rollout.json()["detail"][0]["type"] == "extra_forbidden"
+    assert execute.json()["detail"][0]["type"] == "extra_forbidden"
     assert env.rollouts == []
     assert env.executes == []
 
 
-def test_joint_action_remains_backward_compatible_without_field():
+def test_combined_layout_remains_backward_compatible_without_field():
     env = _Env()
     with TestClient(create_app(env)) as client:
         response = client.post("/v1/rollout", json={"action": [1, 2]})
 
     assert response.status_code == 200
-    assert env.rollouts == [[1.0, 2.0]]
+    assert env.rollouts == [([1.0, 2.0], None, None)]
+
+
+def test_layout_and_arm_scope_are_forwarded_unchanged():
+    env = _Env()
+    with TestClient(create_app(env)) as client:
+        response = client.post("/v1/execute", json={"action": [1], "layout": "gripper", "arms": ["right"]})
+
+    assert response.status_code == 200
+    assert env.executes == [([1.0], "gripper", ["right"])]
+
+
+def test_discover_keeps_public_combined_width_and_reports_segment_widths():
+    env = _Env()
+    with TestClient(create_app(env)) as client:
+        response = client.post("/v1/discover")
+
+    assert response.status_code == 200
+    robot = response.json()["robot"]
+    assert robot["id"] == "test"
+    assert robot["name"] == "test"
+    assert robot["action_dim"] == 2
+    assert robot["action_dims"] == {"joint": 1, "gripper": 1}
+    assert robot["action_layouts"] == [
+        {"name": "joint", "per_arm": 1, "segments": [{"kind": "joint", "dim": 1}]},
+        {"name": "gripper", "per_arm": 1, "segments": [{"kind": "gripper", "dim": 1}]},
+        {
+            "name": "joint+gripper",
+            "per_arm": 2,
+            "segments": [{"kind": "joint", "dim": 1}, {"kind": "gripper", "dim": 1}],
+        },
+        {
+            "name": "gripper+joint",
+            "per_arm": 2,
+            "segments": [{"kind": "gripper", "dim": 1}, {"kind": "joint", "dim": 1}],
+        },
+    ]
+    assert robot["state_arms"] == ["arm"]
 
 
 def test_health_reports_authoritative_teleop_state():

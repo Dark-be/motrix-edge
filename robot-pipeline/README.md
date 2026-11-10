@@ -220,19 +220,25 @@ ROBOT_SERVER_CFG=dual_piper.yml uv run uvicorn server.robot_server:app --host 0.
 robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 `motrix_edge.adapter.http_contract`）：
 
-| 方法 | 路径                 | 请求 body                             | 说明                                                                            |
-| ---- | -------------------- | ------------------------------------- | ------------------------------------------------------------------------------- |
-| POST | `/v1/discover`       | —                                     | 自描述探活：身份 + 连接参数（`endpoint` / `shm_name`），Edge adapter 据此实例化 |
-| GET  | `/v1/health`         | —                                     | 健康检查 `{ok, detail, control_hz, measured_hz, enabled, mode}`                 |
-| POST | `/v1/reset`          | —                                     | 复位到 home（非阻塞）                                                           |
-| POST | `/v1/execute`        | `{action: [...], action_space?: str}` | 直接下发 raw 动作（当前仅 `joint`）                                             |
-| POST | `/v1/rollout`        | `{action: [...], action_space?: str}` | 推理动作（当前仅 `joint`）                                                      |
-| POST | `/v1/teleop`         | `{enabled: bool, mode?: str}`         | 遥操作 / 人工接管（`absolute` / `delta`）                                       |
-| POST | `/v1/safe_stop`      | —                                     | 安全停止（软停：停发指令 + 保持位姿，不断电）                                   |
-| POST | `/v1/capture/start`  | —                                     | 开始一轮采集（episode 开始）                                                    |
-| POST | `/v1/capture/end`    | —                                     | 结束一轮采集（episode 结束）                                                    |
-| POST | `/v1/capture/sync`   | `{meta: {...}}`                       | 同步采集元信息（operator / task_name 等）                                       |
-| GET  | `/v1/capture/status` | —                                     | 采集状态（运行位 / 元信息 / 数据目录）                                          |
+| 方法 | 路径                 | 请求 body                                     | 说明                                                                            |
+| ---- | -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------- |
+| POST | `/v1/discover`       | —                                             | 自描述探活：身份 + 连接参数（`endpoint` / `shm_name`），Edge adapter 据此实例化 |
+| GET  | `/v1/health`         | —                                             | 健康检查 `{ok, detail, control_hz, measured_hz, enabled, mode}`                 |
+| POST | `/v1/reset`          | —                                             | 复位到 home（非阻塞）                                                           |
+| POST | `/v1/execute`        | `{action: [...], layout?: str, arms?: [str]}` | 直接下发 raw 动作                                                               |
+| POST | `/v1/rollout`        | `{action: [...], layout?: str, arms?: [str]}` | 推理动作                                                                        |
+| POST | `/v1/teleop`         | `{enabled: bool, mode?: str}`                 | 遥操作 / 人工接管（`absolute` / `delta`）                                       |
+| POST | `/v1/safe_stop`      | —                                             | 安全停止（软停：停发指令 + 保持位姿，不断电）                                   |
+| POST | `/v1/capture/start`  | —                                             | 开始一轮采集（episode 开始）                                                    |
+| POST | `/v1/capture/end`    | —                                             | 结束一轮采集（episode 结束）                                                    |
+| POST | `/v1/capture/sync`   | `{meta: {...}}`                               | 同步采集元信息（operator / task_name 等）                                       |
+| GET  | `/v1/capture/status` | —                                             | 采集状态（运行位 / 元信息 / 数据目录）                                          |
+
+`execute` / `rollout` 的 `layout` 是每臂块内的段序列，当前支持 `joint`、`gripper`、
+`joint+gripper` 和 `gripper+joint`；省略时使用 `joint+gripper`，保持历史公开交错向量兼容。
+纯关节下发必须显式指定 `layout="joint"`。`arms` 是有序的物理臂作用域，省略时按
+`/v1/discover` 返回的 `state_arms` 控制全部臂；显式指定时只更新所列臂，其余臂目标保持不变。
+可用布局及其每臂宽度由 `/v1/discover` 的 `action_layouts` 权威声明。
 
 `execute` / `rollout` 等待控制线程发布最终同步回执；控制线程会完成动作校验、目标提交和动作方法收尾后返回 `accepted`，这表示
 命令已提交目标，不代表下一次 `robot.step()` 已完成硬件运动。请求可能返回 `422`（动作校验失败）、
@@ -241,7 +247,9 @@ robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 包括排队和提交前的动作准备；调用方 HTTP 超时应覆盖该常量。目标提交开始后，为保证动作方法的最终错误仍能回传，调用方会继续等待同步动作方法返回，
 因此极慢或卡死的自定义动作可能使请求超过该常量。异步提交、取消和回收语义见后续 issue #75。
 
-另有调试端点 `GET /observe`（最新观测 qpos + 末端位姿（提供时）+ 相机 JPEG base64）。
+另有调试端点 `GET /observe`（最新观测 qpos + 实际执行 `action` + 逐维 `state_layout` +
+末端位姿（提供时）+ 相机 JPEG base64）。其中 `state_layout.state_dims` / `action_dims` 是逐维条目列表；
+`/v1/discover` 的 `robot.action_dims` 则是动作段到总维度的映射，两者层级与用途不同。
 
 ## 数据采集
 

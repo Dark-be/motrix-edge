@@ -19,7 +19,7 @@
 
 - **HTTP 指令下行**：``execute`` / ``rollout`` / ``safe_stop`` / ``reset`` /
   ``set_teleop`` / 采集回合控制；
-- **共享内存观测上行**：读取 qpos 与 raw RGB 相机帧，编码为 Edge 契约的 JPEG；
+- **共享内存观测上行**：读取 qpos / action / 可选 pose 与 raw RGB 相机帧，编码图像为 Edge 契约的 JPEG；
 - **状态查询**：``health`` 实时查询进程，``capture_status`` 查询采集状态（运行位 / 元信息 / 数据目录）。
 
 **子类只需声明类常量**（身份 / 能力 / 连接参数 / 臂布局 / 相机布局），本基类提供全部
@@ -47,10 +47,11 @@ from motrix_edge.adapter.base import (
 )
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
-    FIELD_ACTION_SPACE,
+    FIELD_ARMS,
     FIELD_CONTROL_HZ,
     FIELD_DATA_DIR,
     FIELD_DETAIL,
+    FIELD_LAYOUT,
     FIELD_MEASURED_HZ,
     FIELD_META,
     FIELD_OK,
@@ -67,6 +68,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_ROLLOUT,
     PATH_SAFE_STOP,
     PATH_TELEOP,
+    VALUE_LAYOUT_JOINT_GRIPPER,
 )
 from motrix_edge.adapter.shm_contract import ObsShmReader
 from motrix_edge.utils.data_handler import debug_print
@@ -91,7 +93,7 @@ class HttpShmAdapter(RobotAdapter):
           内存名）——discover 成功即可直接指令下发，不必与类常量保持一致；缺省（无
           discover，如进程内测试）回退类常量 ``SDK_URL`` / ``SHM_NAME``。
         - ``type`` 由类常量 ``ADAPTER_TYPE`` 确定（entry point 类型，用于实例化）。
-        - 能力（动作维度 / 相机布局）由类级常量定义；运行时经 ``configure()`` 应用 Edge
+        - 能力（动作维度 / 位姿维度 / 相机布局）由类级常量定义；运行时经 ``configure()`` 应用 Edge
           配置（只含启用臂 / 相机）；home 固定由类常量 ``HOME_QPOS`` 定义，**不参与运行时
           配置**。
         """
@@ -213,7 +215,13 @@ class HttpShmAdapter(RobotAdapter):
         填充）再发送。
         """
         target = self._expand_action(action, "execute")
-        response = self._client().post(PATH_EXECUTE, json={FIELD_ACTION: target.tolist()})
+        body: dict = {FIELD_ACTION: target.tolist(), FIELD_LAYOUT: VALUE_LAYOUT_JOINT_GRIPPER}
+        if self.ARM_NAMES:
+            body[FIELD_ARMS] = list(self.ARM_NAMES)
+        response = self._client().post(
+            PATH_EXECUTE,
+            json=body,
+        )
         response.raise_for_status()
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
         debug_print(self.name, f"execute sent: {target.tolist()}", "INFO")
@@ -238,18 +246,18 @@ class HttpShmAdapter(RobotAdapter):
     def rollout(self, action: Action, action_space: ActionSpace | str | None = None) -> bool:
         """推理闭环：经 ``_expand_action`` 校验 / 展开后 HTTP 转发（SDK 侧设为限速目标并逐帧靠近）。
 
-        ``action_space`` 声明 ``action`` 的语义（缺省 ``joint``，与仅下发关节动作的调用方
-        等价）；非关节空间时随 body 下发 ``action_space`` 字段，由机器人进程做 IK。
+        本兼容入口仍接收每臂「6 关节 + 1 夹爪」，转发时显式声明 ``joint+gripper`` layout；
+        分空间 / scoped layout 接口由后续 Edge 契约 MR 提供。
 
         遥操作（人工接管）中 SDK 返回 **409**：本拍不下发（返回 False）。持续推理（30Hz）会反复
         命中，故日志**只在状态变化时**各记一条（进入拒绝 / 恢复下发）。
         """
-        space = self.normalize_action_space(action_space)
+        self.normalize_action_space(action_space)
         target = self._expand_action(action, "rollout")
         self.rollout_calls += 1
-        body: dict = {FIELD_ACTION: target.tolist()}
-        if space is not ActionSpace.JOINT:
-            body[FIELD_ACTION_SPACE] = space.value
+        body: dict = {FIELD_ACTION: target.tolist(), FIELD_LAYOUT: VALUE_LAYOUT_JOINT_GRIPPER}
+        if self.ARM_NAMES:
+            body[FIELD_ARMS] = list(self.ARM_NAMES)
         resp = self._client().post(PATH_ROLLOUT, json=body)
         if resp.status_code == httpx.codes.CONFLICT:  # 遥操作中：推理让位（见 /v1/rollout 契约）
             self.rollout_refused_calls += 1
@@ -314,7 +322,7 @@ class HttpShmAdapter(RobotAdapter):
     def observe(self) -> dict | None:
         """读取共享内存最新观测帧（SDK 进程产出），图像编码为 JPEG（Edge 契约）。
 
-        只返回启用臂 qpos / action 与启用相机（configure 裁剪，三者同一口径）；
+        只返回启用臂 qpos / action / 可选 pose 与启用相机（configure 裁剪，同一口径）；
         SDK 进程把观测填充到共享内存，observe 只读取、不推进 SDK 运行。尚无首帧时
         返回 ``None``。
         """

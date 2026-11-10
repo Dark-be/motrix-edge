@@ -15,7 +15,7 @@
 """DualPiperAdapter —— 双臂 Piper 机器人适配器（HTTP + 共享内存薄客户端）。
 
 继承 ``HttpShmAdapter`` 的共享实现（HTTP 指令下行 + 共享内存观测上行 + 状态查询），
-本类只声明类常量：身份（discover 解析传入，缺省回退类常量）、能力（动作维度 / 相机
+本类只声明类常量：身份（discover 解析传入，缺省回退类常量）、能力（动作维度 / 位姿维度 / 相机
 布局 / 支持的 ``AdapterCapability``）、连接参数（SDK URL / 共享内存名 / 超时），以及
 双臂 14 维臂布局（``left = qpos[0:7]``，``right = qpos[7:14]``）。
 

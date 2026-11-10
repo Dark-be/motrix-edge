@@ -36,6 +36,7 @@ from motrix_edge.adapter import test_adapter as test_adapter_mod
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
+    KEY_POSE,
     KEY_QPOS,
     AdapterCapability,
     DiscoveredRobot,
@@ -44,7 +45,9 @@ from motrix_edge.adapter.base import (
 )
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
+    FIELD_ARMS,
     FIELD_DETAIL,
+    FIELD_LAYOUT,
     FIELD_OK,
     FIELD_TELEOP_ENABLED,
     FIELD_TELEOP_MODE,
@@ -226,17 +229,55 @@ def test_capabilities_declares_action_dim_and_observation_keys():
     adapter = get_adapter(make_discovered())
     caps = adapter.capabilities
     assert caps.action_dim == 14
-    # 本 MR 只建立动作空间 / pose 契约；机器人侧 IK 和 pose producer 未落地前不得宣告支持。
     assert caps.action_spaces == ["joint"]
-    assert caps.pose_dim == 0
+    assert caps.pose_dim == 12
     assert caps.observation_keys == [
         KEY_QPOS,
         KEY_ACTION,
+        KEY_POSE,
         f"{CAMERA_PREFIX}cam_head",
         f"{CAMERA_PREFIX}cam_left_wrist",
         f"{CAMERA_PREFIX}cam_right_wrist",
     ]
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+
+
+@pytest.mark.parametrize(
+    ("enabled_arms", "expected_pose"),
+    [
+        (None, np.arange(12, dtype=np.float32) + 200),
+        (["right"], np.arange(6, 12, dtype=np.float32) + 200),
+    ],
+)
+def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_arms, expected_pose):
+    """TestRobot 的 pose 能力声明与 observe 输出一致，并与 qpos/action 同步按臂裁剪。"""
+
+    class _Reader:
+        def __init__(self, name):
+            pass
+
+        def read(self):
+            return {
+                "qpos": np.arange(14, dtype=np.float64),
+                "action": np.arange(14, dtype=np.float64) + 100,
+                "pose": np.arange(12, dtype=np.float64) + 200,
+                "images": [np.zeros((4, 4, 3), dtype=np.uint8)] * 3,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    adapter = test_adapter_mod.TestRobotAdapter()
+    if enabled_arms is not None:
+        adapter.configure(enabled_arms=enabled_arms)
+
+    obs = adapter.observe()
+
+    assert obs is not None
+    np.testing.assert_array_equal(obs[KEY_POSE], expected_pose)
+    assert adapter.capabilities.pose_dim == expected_pose.size
+    assert KEY_POSE in adapter.capabilities.observation_keys
 
 
 def test_capabilities_dict_and_supports():
@@ -325,7 +366,35 @@ def test_execute_sends_after_dimension_check():
     assert len(adapter._http.posts) == 1
     url, body = adapter._http.posts[0]
     assert url == PATH_EXECUTE
-    assert body == {FIELD_ACTION: qpos}
+    assert body == {
+        FIELD_ACTION: qpos,
+        FIELD_LAYOUT: "joint+gripper",
+        FIELD_ARMS: ["left", "right"],
+    }
+
+
+def test_execute_declares_adapter_arm_order():
+    class ReversedArmsAdapter(test_adapter_mod.TestRobotAdapter):
+        ARM_NAMES = ("right", "left")
+        ARM_QPOS_SLICES = {"right": slice(0, 7), "left": slice(7, 14)}
+        DEFAULT_ENABLED_ARMS = ARM_NAMES
+
+    adapter = ReversedArmsAdapter()
+    adapter._http = _FakeHttp()
+    action = list(range(adapter.action_dim))
+
+    adapter.execute(action)
+
+    assert adapter._http.posts == [
+        (
+            PATH_EXECUTE,
+            {
+                FIELD_ACTION: action,
+                FIELD_LAYOUT: "joint+gripper",
+                FIELD_ARMS: ["right", "left"],
+            },
+        )
+    ]
 
 
 def test_reset_and_execute_raise_when_sdk_rejects():
@@ -508,7 +577,16 @@ def test_configure_right_arm_changes_dim_and_expands():
     adapter.execute(np.arange(7, dtype=np.float64))
     expected = [0.0] * 7 + list(range(7))  # 左臂 home（0），右臂动作 [7:14]
     assert adapter.executed == [expected]
-    assert adapter._http.posts == [(PATH_EXECUTE, {FIELD_ACTION: expected})]
+    assert adapter._http.posts == [
+        (
+            PATH_EXECUTE,
+            {
+                FIELD_ACTION: expected,
+                FIELD_LAYOUT: "joint+gripper",
+                FIELD_ARMS: ["left", "right"],
+            },
+        )
+    ]
     # 维度校验：7 维之外拒绝（不发送）
     with pytest.raises(ValueError, match="execute action dim"):
         adapter.execute([0.0] * 14)

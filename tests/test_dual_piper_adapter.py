@@ -18,11 +18,14 @@ import cv2
 import numpy as np
 import pytest
 
-from motrix_edge.adapter.base import CAMERA_PREFIX, KEY_ACTION, KEY_QPOS, AdapterCapability
+from motrix_edge.adapter.base import CAMERA_PREFIX, KEY_ACTION, KEY_POSE, KEY_QPOS, AdapterCapability
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
+    FIELD_ARMS,
+    FIELD_LAYOUT,
     FIELD_TELEOP_ENABLED,
+    MOTION_REPLY_TIMEOUT,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
     PATH_EXECUTE,
@@ -75,8 +78,14 @@ def test_identity_and_capabilities():
 
     assert (adapter.name, adapter.type) == ("Piper", "dual_piper")
     assert caps.action_dim == 14
+    assert caps.pose_dim == 0
+    assert KEY_POSE not in caps.observation_keys
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert all(caps.supports(cap) for cap in AdapterCapability)
+
+
+def test_robot_motion_reply_timeout_leaves_http_response_margin():
+    assert MOTION_REPLY_TIMEOUT < DualPiperAdapter.HTTP_TIMEOUT
 
 
 def test_execute_and_rollout_validate_then_forward():
@@ -95,8 +104,22 @@ def test_execute_and_rollout_validate_then_forward():
     assert adapter.executed == [expected]
     assert adapter.rollout_calls == 1
     assert http.posts == [
-        (PATH_EXECUTE, {FIELD_ACTION: expected}),
-        (PATH_ROLLOUT, {FIELD_ACTION: expected}),
+        (
+            PATH_EXECUTE,
+            {
+                FIELD_ACTION: expected,
+                FIELD_LAYOUT: "joint+gripper",
+                FIELD_ARMS: ["left", "right"],
+            },
+        ),
+        (
+            PATH_ROLLOUT,
+            {
+                FIELD_ACTION: expected,
+                FIELD_LAYOUT: "joint+gripper",
+                FIELD_ARMS: ["left", "right"],
+            },
+        ),
     ]
 
 
@@ -173,6 +196,7 @@ def test_observe_builds_edge_observation(monkeypatch):
             return {
                 "qpos": np.arange(14, dtype=np.float64),
                 "action": np.arange(14, dtype=np.float64) + 100,  # 与 qpos 可区分：实际执行动作
+                "pose": np.arange(12, dtype=np.float64) + 200,
                 "images": images,
             }
 
@@ -188,6 +212,7 @@ def test_observe_builds_edge_observation(monkeypatch):
     # action 取 SHM 里进程侧的实际执行动作，而不是 qpos 副本（preview 显示真实指令）；
     # 未裁剪（全臂）→ 完整 14 维
     assert np.array_equal(obs[KEY_ACTION], np.arange(14, dtype=np.float32) + 100)
+    assert KEY_POSE not in obs  # DualPiper 进程尚未发布受支持的 pose 契约
     for name in ("cam_head", "cam_left_wrist", "cam_right_wrist"):
         encoded = obs[f"{CAMERA_PREFIX}{name}"]
         assert isinstance(encoded, bytes)
@@ -205,6 +230,7 @@ def test_observe_action_follows_enabled_arm(monkeypatch):
             return {
                 "qpos": np.arange(14, dtype=np.float64),
                 "action": np.arange(14, dtype=np.float64) + 100,
+                "pose": np.arange(12, dtype=np.float64) + 200,
                 "images": [np.zeros((4, 4, 3), dtype=np.uint8)] * 3,
             }
 
@@ -218,6 +244,7 @@ def test_observe_action_follows_enabled_arm(monkeypatch):
 
     assert np.array_equal(obs[KEY_QPOS], np.arange(7, 14, dtype=np.float32))  # 右臂 qpos
     assert np.array_equal(obs[KEY_ACTION], np.arange(7, 14, dtype=np.float32) + 100)
+    assert KEY_POSE not in obs
 
 
 def test_observe_rejects_camera_count_mismatch(monkeypatch):

@@ -99,9 +99,11 @@ flowchart LR
 -   参数非法 / 越界 → **400 拒绝**（不静默截断：截断会让外部 agent 的"心理模型"与实际执行脱节）；
 -   原语集**按能力协商**：机器人没有夹爪 → 清单里没有 `gripper`；无力控 → 不出现 `press`
     （力控原语留待 Phase C）；
--   下发通道**复用 `/v1/rollout`**：**绝对**目标（`goto`）用 `action_space=pose`、**增量**原语
-    （`move_rel` / `rotate_rel`）用 `action_space=pose_delta`（edge → adapter → robot-pipeline），
-    **robot 侧零新增端点**（两个动作空间随位姿动作 MR 引入）。
+-   下发通道**复用 `/v1/rollout`**：Edge 的**绝对**目标（`goto`）仍以
+    `adapter.rollout(..., action_space=pose)` 调用，**增量**原语（`move_rel` / `rotate_rel`）使用
+    `action_space=pose_delta`；HTTP 适配器分别转换为机器人进程的 `layout=pose` / `layout=pose_delta`
+    （并按需携带 `arms`），不在 wire body 继续传递 `action_space`。**robot 侧零新增端点**，两个 layout
+    随位姿动作 MR 完整实现并宣告后才可用。
 -   增量原语的**基准与到位参考都在机器人侧**：edge 不下发绝对目标，也不缓存基准位姿。
 -   **容差分位置 / 姿态两项，且与 facade 同一份取值**：`tol_pos`（米）与 `tol_rot`（弧度）分别比、
     **都**满足才算 `arrived`——与 facade 对 `ActionSpace.POSE` 的 `settle.within()` 同一口径；

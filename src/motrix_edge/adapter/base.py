@@ -21,7 +21,7 @@
 职责面（角色）：
   discover/health  发现并检查硬件（discover / health / ready / release）
   capabilities    声明能力（动作维度 / 观测布局 / 相机）
-  observe         读取最新观测缓存（JPEG 图像 + qpos；**不推进 / 不影响适配器运行**）
+  observe         读取最新观测缓存（JPEG 图像 + qpos / action / pose；**不推进 / 不影响适配器运行**）
   execute         执行动作指令（直接下发）
   capture_status  采集状态（运行位 + 元信息 + 数据目录/列表；进程自维护）
   rollout         推理闭环（被推理任务消费）
@@ -29,7 +29,8 @@
 
 设计取舍：
   - **适配器独立运行**：适配器自身持续运行（常驻运行线程 / 硬件控制循环）推进运动并更新
-    最新观测缓存；``observe()`` **只读取缓存**（JPEG 图像 + qpos），不推进、不驱动适配器。
+    最新观测缓存；``observe()`` **只读取缓存**（JPEG 图像 + qpos / action / 可选 pose），不推进、
+    不驱动适配器。
     ``rollout()`` 设置目标，由适配器运行循环限速靠近。
   - **观测图像为 JPEG**：观测缓存中的摄像头帧为 **JPEG 编码**（adapter 提供，如 640x480）；
     Edge 侧可解码 / 降采样后用于预览与 WebRTC 推流。
@@ -106,7 +107,7 @@ class CaptureStatus:
     附加——**只有 ``meta`` 一个载体**（采集员 / 任务名等是其中的键，分类可拓展），不另设
     同义顶层字段。Edge 周期查询（``capture_status()``）并缓存，供 server 状态上报与前端
     展示；**数据文件列表不在本状态里**——本地数据的扫描 / 选择 / 打包由
-    [UploadSession](./upload_session.py) 直接读目录完成。
+    [UploadSession](../session/upload_session.py) 直接读目录完成。
     """
 
     running: bool = False  # 进程当前是否正在采集（episode 开→关）
@@ -127,9 +128,9 @@ def image_names_of(keys) -> list[str]:
 class RobotCapabilities:
     """适配器声明的能力（数据布局声明）。
 
-    ``action_spaces`` = **支持的动作空间**列表（缺省仅关节空间）：会话按策略声明的空间选择，
-    适配器校验、机器人进程最终解释；``pose_dim`` = 位姿观测维数（0 = 机器人不提供末端位姿，
-    观测无 ``observations/pose`` 键）。
+    ``action_spaces`` = Edge 策略接口支持的动作语义列表（缺省仅兼容 ``joint``）：会话按策略声明
+    选择、适配器校验，再由具体适配器转换为机器人进程的 ``layout``；``pose_dim`` = 位姿观测维数
+    （0 = 机器人不提供末端位姿，观测无 ``observations/pose`` 键）。
     """
 
     robot_model_id: str = "unknown"
@@ -173,7 +174,7 @@ class RobotAdapter(ABC):
     """机器人硬件抽象层接口。
 
     由 **discover 参数**（进程解析出的 ``name`` / ``endpoint`` / ``shm_name``；``type``
-    由类常量确定）参数化；能力（动作维度 / 相机 / capabilities）由 adapter 内部类常量定义，
+    由类常量确定）参数化；能力（动作维度 / 位姿维度 / 相机 / capabilities）由 adapter 内部类常量定义，
     连接参数缺省回退类常量（``SDK_URL`` / ``SHM_NAME``）。adapter 只负责
     **连接进程**并转发指令 / 读取观测——不自带 discover / probe（发现由 ``discover_adapter``
     完成）。运行时可经 ``configure()`` 应用 Edge 配置（``adapter`` 段）裁剪能力：启用臂 /
@@ -411,7 +412,7 @@ class RobotAdapter(ABC):
     def observe(self) -> dict | None:
         """返回适配器维护的最新观测缓存；尚无首帧时返回 ``None``。
 
-        - 图像为 **JPEG 编码**（adapter 提供，如 640x480）；qpos / action 为状态缓存。
+        - 图像为 **JPEG 编码**（adapter 提供，如 640x480）；qpos / action / 可选 pose 为状态缓存。
         - **observe 不推进 / 不影响适配器运行**——适配器自身持续运行（控制循环 /
           采集程序）更新缓存，observe 只是取出缓存。
         - ``None`` 表示瞬态无帧，session 应跳过本轮，不得升级为任务错误。
@@ -482,9 +483,10 @@ class RobotAdapter(ABC):
     def rollout(self, action: Action, action_space: ActionSpace | str | None = None) -> bool:
         """接收一维 array-like 模型动作，按 capabilities.action_dim 解析并等待最终同步回执。
 
-        ``action_space`` = 动作语义（缺省 / ``None`` → ``ActionSpace.JOINT``，与仅下发关节
-        动作的调用方等价）；不在本适配器 ``ACTION_SPACES`` 内的空间 → ``ValueError``
-        （调用方应回执拒绝，不要猜语义下发）。笛卡尔动作的 IK 由机器人进程负责。
+        ``action_space`` 是 Edge 策略接口的兼容参数（缺省 / ``None`` → ``ActionSpace.JOINT``）；
+        不在本适配器 ``ACTION_SPACES`` 内的空间 → ``ValueError``（调用方应回执拒绝，不要猜语义
+        下发）。具体适配器负责把该接口转换为机器人进程的 ``layout``；当前 HTTP 适配器仍接收
+        历史的每臂「关节 + 夹爪」联合向量，并显式转换成 ``joint+gripper``。
 
         返回是否**已下发**：``False`` = 进程侧拒绝本拍（遥操作 / 人工接管中，见
         `wiki/design/robot_pipeline_teleop.md`），调用方应跳过本拍、下拍重试（遥操作关闭后

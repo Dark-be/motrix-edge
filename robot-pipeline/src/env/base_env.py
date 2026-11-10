@@ -14,7 +14,8 @@
 
 """BaseEnv —— 机器人运行环境（server 进程内，**控制 / 观测双线程**；只控制 robot）。
 
-职责（不碰 HTTP / 共享内存 / 契约——那些归 robot server / contract_server）：
+职责（不处理 HTTP / 共享内存；可引用 Edge 共享契约常量，请求解析与响应映射归
+robot server / contract_server）：
 - **控制线程**（``HZ``，默认 30Hz）：取本拍运动指令 → ``robot.step()`` 限速接近 target
   → ``robot.sample_state()`` 采样机械臂状态（joint / gripper，并在契约边界拼成 qpos / action）缓存。
   相机取帧与采集落盘都**不在**本线程，故相机 / 磁盘卡顿不会拖慢或中断机械臂控制。
@@ -51,11 +52,10 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
-import numpy as np
 from collector import get_collector
 from utils.data_handler import debug_print
 
-MOTION_REPLY_TIMEOUT = 2.0
+from motrix_edge.adapter.http_contract import MOTION_REPLY_TIMEOUT
 
 
 class TakeoverActiveError(RuntimeError):
@@ -148,13 +148,17 @@ class BaseEnv:
         debug_print(self.robot.name, "HTTP 收到命令: reset（复位到 home）", "INFO")
         self.commands.put(("reset", None))
 
-    def _check_action(self, action) -> None:
-        """同步校验公开动作向量，不触碰 robot 状态。"""
-        values = np.asarray(action, dtype=np.float64)
-        if values.ndim != 1 or values.shape[0] != self.robot.action_dim():
-            raise ValueError(f"action shape {values.shape} != ({self.robot.action_dim()},)")
-        if not np.all(np.isfinite(values)):
-            raise ValueError("action contains non-finite values (NaN / inf)")
+    def _check_payload(self, action, *, layout=None, arms=None) -> None:
+        """同步校验一条下发（HTTP 线程即时反馈，**不触碰 robot 状态**）。
+
+        省略 layout / arms 时沿用公开交错向量的兼容校验；显式 layout / arms 时交给
+        ``BaseRobot.plan_layout`` 校验维度 / 有限性 / 段名 / 作用域。两条路径都复用控制线程的
+        机器人校验内核，非法 → ``ValueError``（server 映射 422）。
+        """
+        if layout is None and arms is None:
+            self.robot._prepare_interleaved_target(action)
+        else:
+            self.robot.plan_layout(action, layout, arms)
 
     def _queue_motion(self, command: str, payload, *, timeout: float = MOTION_REPLY_TIMEOUT) -> None:
         """运动命令入队；HTTP 契约可等待控制线程完成规划并取得真实错误。
@@ -191,24 +195,29 @@ class BaseEnv:
         if receipt is not None and (receipt.cancelled or time.monotonic() >= receipt.deadline):
             raise CommandDeadlineExceeded(f"command {command!r} expired before execution")
 
-    def robot_execute(self, flat_action):
-        """直接下发公开动作向量并等待控制线程真实执行结果。"""
-        self._check_action(flat_action)
-        debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)}", "INFO")
-        self._queue_motion("execute", flat_action)
+    def robot_execute(self, flat_action, *, layout=None, arms=None):
+        """直接下发动作指令并等待控制线程回执（同步校验维度 / 段名 / 作用域）。
 
-    def robot_rollout(self, flat_action):
+        ``layout`` / ``arms`` 见 ``BaseRobot.execute``（layout 缺省 = ``joint+gripper``，
+        arms 缺省 = 全部臂）。
+        """
+        self._check_payload(flat_action, layout=layout, arms=arms)
+        debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)} layout={layout}", "INFO")
+        self._queue_motion("execute", {"action": flat_action, "layout": layout, "arms": arms})
+
+    def robot_rollout(self, flat_action, *, layout=None, arms=None):
         """推理闭环：入队并等待控制线程执行（同步校验 + **遥操作中同步拒绝**）。
 
         **遥操作（人工接管，不分模式）进行中** → 抛 ``TakeoverActiveError``（server 映射 HTTP 409）：
         从臂 target 由人工决定，推理下发必须让位；控制线程执行时 ``BaseRobot.rollout()``
         **再判一次**（权威）——两次判定之间遥操作状态可能变化，以控制线程为准。
+        ``layout`` / ``arms`` 语义同 ``robot_execute``。
         """
-        self._check_action(flat_action)
+        self._check_payload(flat_action, layout=layout, arms=arms)
         if self.robot.teleop_enabled:
             raise TakeoverActiveError("teleop (human takeover) active: rollout refused")
-        debug_print(self.robot.name, f"HTTP 收到命令: rollout dim={len(flat_action)}", "INFO")
-        self._queue_motion("rollout", flat_action)
+        debug_print(self.robot.name, f"HTTP 收到命令: rollout dim={len(flat_action)} layout={layout}", "INFO")
+        self._queue_motion("rollout", {"action": flat_action, "layout": layout, "arms": arms})
 
     def robot_safe_stop(self):
         """安全停止（软停：停发指令并保持位姿、不断电；幂等、失败安全）：入队，由控制线程执行。"""
@@ -524,7 +533,17 @@ class BaseEnv:
                 if cmd == "reset":
                     self.robot.reset()
                 elif cmd == "execute":
-                    self.robot.execute(payload, commit_guard=commit_guard)
+                    # 兼容布局契约前直接写入控制队列的裸动作向量；新生产方统一发送 dict。
+                    if isinstance(payload, dict):
+                        action = payload["action"]
+                        layout = payload.get("layout")
+                        arms = payload.get("arms")
+                    else:
+                        action, layout, arms = payload, None, None
+                    if layout is None and arms is None:
+                        self.robot.execute(action, commit_guard=commit_guard)
+                    else:
+                        self.robot.execute(action, layout=layout, arms=arms, commit_guard=commit_guard)
                     with state["lock"]:
                         state["open"] = False
                         committed = state["committed"]
@@ -537,7 +556,17 @@ class BaseEnv:
                             raise precommit_error
                         raise TypeError("execute did not invoke commit_guard")
                 elif cmd == "rollout":
-                    ok = self.robot.rollout(payload, commit_guard=commit_guard)
+                    # 同 execute：保留旧的直接队列调用入口，layout/arms 均按缺省解释。
+                    if isinstance(payload, dict):
+                        action = payload["action"]
+                        layout = payload.get("layout")
+                        arms = payload.get("arms")
+                    else:
+                        action, layout, arms = payload, None, None
+                    if layout is None and arms is None:
+                        ok = self.robot.rollout(action, commit_guard=commit_guard)
+                    else:
+                        ok = self.robot.rollout(action, layout=layout, arms=arms, commit_guard=commit_guard)
                     with state["lock"]:
                         state["open"] = False
                         committed = state["committed"]

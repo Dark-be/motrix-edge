@@ -21,7 +21,7 @@ import pytest
 from env.base_env import BaseEnv
 from robot.base_robot import BaseRobot
 from robot.test_robot import TestRobot as VirtualTestRobot
-from server.contract_server import _robot_action_dim, _robot_observation_keys
+from server.contract_server import _robot_action_dims, _robot_observation_keys
 
 
 def _commit_now(commit):
@@ -44,6 +44,13 @@ class _Robot(BaseRobot):
 
     def get_observation_gripper(self):
         return np.asarray([0.5], dtype=float)
+
+
+class _SevenJointRobot(_Robot):
+    JOINT = 7
+
+    def get_observation_joint(self):
+        return np.arange(self.JOINT, dtype=float)
 
 
 class _SingleArmRobot(BaseRobot):
@@ -166,20 +173,44 @@ def test_discover_observation_keys_include_pose_when_published():
     ]
 
 
-def test_server_uses_public_interleaved_action_dimension():
+def test_server_uses_declared_action_space_dimensions():
     robot = _Robot({"init_joint": [0.0, 0.0]})
 
     assert robot.JOINT == 2
     assert robot.action_dim() == 3
-    assert _robot_action_dim(robot) == 3
+    assert _robot_action_dims(robot) == {"joint": 2, "gripper": 1}
 
 
-def test_server_action_dimension_falls_back_to_joint_and_gripper_constants():
-    class RobotWithoutActionDim:
-        JOINT = 12
-        GRIPPER = 2
+def test_state_layout_uses_actual_value_width_for_non_six_joint_robot():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
 
-    assert _robot_action_dim(RobotWithoutActionDim()) == 14
+    layout = robot.state_layout()
+
+    assert layout["state_dims"] == [
+        {"index": 0, "arm": "arm_1", "kind": "joint", "name": "j1"},
+        {"index": 1, "arm": "arm_1", "kind": "joint", "name": "j2"},
+        {"index": 2, "arm": "arm_1", "kind": "gripper", "name": "gripper"},
+    ]
+    assert layout["action_dims"] == layout["state_dims"]
+
+
+def test_state_layout_fills_missing_value_labels_for_seven_joint_robot():
+    robot = _SevenJointRobot({"init_joint": [0.0] * 7})
+
+    layout = robot.state_layout()
+
+    assert [entry["name"] for entry in layout["state_dims"]] == [
+        "j1",
+        "j2",
+        "j3",
+        "j4",
+        "j5",
+        "j6",
+        "joint_7",
+        "gripper",
+    ]
+    assert [entry["index"] for entry in layout["state_dims"]] == list(range(8))
+    assert layout["action_dims"] == layout["state_dims"]
 
 
 def test_legacy_init_qpos_is_split_without_losing_user_home(monkeypatch):

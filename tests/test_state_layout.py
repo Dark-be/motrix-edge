@@ -1,0 +1,510 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Product and Trade Secret source code contains trade secrets of Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
+"""状态 / 实际执行向量的布局（robot-pipeline 侧）。
+
+钉住现行观测契约：
+
+- ``observations/qpos``（状态）与 ``action``（实际执行指令）**同维同布局**——每臂「**值 + 夹爪**」交错
+  （双臂 7 + 7 = 14、单臂 7）；夹爪**不再单独成观测键**，就是每臂块的末位；
+- 逐维含义由 ``state_layout()`` 自描述（``{index, arm, kind, name}``）；
+- 本 MR 只声明并执行 ``joint`` / ``gripper`` 段；笛卡尔布局由后续 MR 接入。
+
+硬件 SDK 只装在机器人端；本文件由 ``_stub_hardware_sdks()`` 注入离线占位模块。
+"""
+
+import importlib
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_ROBOT_PIPELINE_SRC = _REPO_ROOT / "robot-pipeline" / "src"
+_QPOS = [0.0] * 12  # joint 空间：每臂 6 关节角 × 2 臂
+_GRIPPER = [1.0, 1.0]  # gripper 空间：每臂 1 夹爪 × 2 臂（1 = 张开）
+# 硬件接线必填（robot.ports / robot.cameras）：离线测试给占位值（不连真机）
+_DEVICES = {
+    "ports": {"left_master": "can0", "right_master": "can1", "left": "can2", "right": "can3"},
+    "cameras": {"cam_head": "cam-head", "cam_left_wrist": "cam-lw", "cam_right_wrist": "cam-rw"},
+}
+_ROBOT_PIPELINE_MODULE_PREFIXES = ("config", "robot", "utils")
+_STUB_MODULE_NAMES = {
+    "alicia_d_sdk",
+    "alicia_d_sdk.utils",
+    "alicia_d_sdk.utils.logger",
+    "pyAgxArm",
+    "pyrealsense2",
+    "v4l2",
+}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_robot_pipeline_import_state():
+    """模块结束后移除本文件注入的导入路径与占位模块，避免污染根测试会话。"""
+    original_path = list(sys.path)
+    original_modules = set(sys.modules)
+    yield
+    sys.path[:] = original_path
+    for name in set(sys.modules) - original_modules:
+        if name in _STUB_MODULE_NAMES or any(
+            name == prefix or name.startswith(f"{prefix}.") for prefix in _ROBOT_PIPELINE_MODULE_PREFIXES
+        ):
+            sys.modules.pop(name, None)
+
+
+def _stub_hardware_sdks() -> None:
+    """硬件 SDK 只装在机器人端：本机离线测试用占位模块（导入期只需这些名字存在）。"""
+    if "alicia_d_sdk" not in sys.modules:
+        sdk = types.ModuleType("alicia_d_sdk")
+        sdk.__path__ = []
+        sdk.create_robot = lambda *args, **kwargs: None
+        utils = types.ModuleType("alicia_d_sdk.utils")
+        utils.__path__ = []
+        logger = types.ModuleType("alicia_d_sdk.utils.logger")
+        logger.BeautyLogger = type("BeautyLogger", (), {"__init__": lambda self, **kwargs: None})
+        logger.LogLevel = type("LogLevel", (), {"ERROR": "ERROR"})
+        sys.modules["alicia_d_sdk"] = sdk
+        sys.modules["alicia_d_sdk.utils"] = utils
+        sys.modules["alicia_d_sdk.utils.logger"] = logger
+    if "pyAgxArm" not in sys.modules:
+        sdk = types.ModuleType("pyAgxArm")
+        sdk.AgxArmFactory = type("AgxArmFactory", (), {})
+        sdk.ArmModel = type("ArmModel", (), {})
+        sdk.PiperFW = type("PiperFW", (), {"V188": "V188"})
+        sdk.create_agx_arm_config = lambda *args, **kwargs: {}
+        sys.modules["pyAgxArm"] = sdk
+    for name in ("pyrealsense2", "v4l2"):
+        if name not in sys.modules:
+            sys.modules[name] = types.ModuleType(name)
+
+
+def _load(module_name: str):
+    """从 robot-pipeline/src 导入模块（离线，占位硬件 SDK）。"""
+    _stub_hardware_sdks()
+    if str(_ROBOT_PIPELINE_SRC) not in sys.path:
+        sys.path.insert(0, str(_ROBOT_PIPELINE_SRC))
+    return importlib.import_module(module_name)
+
+
+class _FakeArm:
+    """假 PiperController：只做关节 / 夹爪读写（布局测试不碰运动学）。"""
+
+    def __init__(self, joint=None, gripper=1.0):
+        self.joint = None if joint is None else np.asarray(joint, dtype=np.float64)
+        self.gripper = None if gripper is None else float(gripper)
+
+    def get_joint(self):
+        return None if self.joint is None else self.joint.copy()
+
+    def get_gripper(self):
+        return None if self.gripper is None else self.gripper
+
+    def set_joint(self, joint, torque_ff=None):
+        self.joint = np.asarray(joint, dtype=np.float64).copy()
+        return self.joint.copy()
+
+    def set_gripper(self, value):
+        self.gripper = float(value)
+
+
+@pytest.fixture(scope="module")
+def dual_piper():
+    """导入 robot-pipeline 的 DualPiperRobot。"""
+    return _load("robot.dual_piper_robot")
+
+
+@pytest.fixture(scope="module")
+def single_piper():
+    """导入 robot-pipeline 的 SinglePiperRobot。"""
+    return _load("robot.single_piper_robot")
+
+
+@pytest.fixture(scope="module")
+def dual_alicia_piper():
+    """导入 robot-pipeline 的 DualAliciaPiperRobot。"""
+    return _load("robot.dual_alicia_piper_robot")
+
+
+def _robot(module, *, left_joint=(0.0,) * 6, right_joint=(0.0,) * 6, grippers=(0.4, 0.6)):
+    robot = module.DualPiperRobot(robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES})
+    robot.controllers = {
+        "left_arm": _FakeArm(left_joint, grippers[0]),
+        "right_arm": _FakeArm(right_joint, grippers[1]),
+        "left_master": _FakeArm(None),
+        "right_master": _FakeArm(None),
+    }
+    return robot
+
+
+def _commit_now(commit):
+    commit()
+
+
+# ---- 状态 / 实际执行向量：每臂「值 + 夹爪」--------------------------------------
+
+
+def test_state_vector_is_per_arm_value_then_gripper(dual_piper):
+    """状态向量 = 每臂「关节 6 + 夹爪 1」交错（左先右后），夹爪不再单独成键。"""
+    robot = _robot(dual_piper, left_joint=np.arange(6), right_joint=np.arange(6) + 10, grippers=(0.4, 0.6))
+    state = robot.sample_state()
+
+    assert state[robot.KEY_QPOS].tolist() == pytest.approx([0, 1, 2, 3, 4, 5, 0.4, 10, 11, 12, 13, 14, 15, 0.6])
+    assert "observations/gripper" not in state  # 夹爪就在状态向量里，不再有独立键
+    assert robot.state_vector_dim() == 14 and robot.state_value_dim_per_arm() == 6
+
+
+def test_single_piper_hardware_boundary_rejects_non_finite_gripper(single_piper):
+    robot = single_piper.SinglePiperRobot(robot_config={"ports": {"leader": "can0", "follower": "can1"}})
+    follower = _FakeArm(np.zeros(6), 1.0)
+    robot.controllers = {"leader": _FakeArm(None), "follower": follower}
+
+    with pytest.raises(ValueError, match="finite"):
+        robot._apply_action(np.concatenate([np.zeros(6), [np.nan]]))
+
+    assert follower.gripper == 1.0
+
+
+def test_single_piper_does_not_inherit_pose_regions(single_piper):
+    assert single_piper.SinglePiperRobot.POSE == 0
+
+
+def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_piper):
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
+    )
+    left = _FakeArm(np.zeros(6), 1.0)
+    right = _FakeArm(np.zeros(6), 1.0)
+    robot.controllers = {
+        "left_arm": left,
+        "right_arm": right,
+        "left_master": _FakeArm(None),
+        "right_master": _FakeArm(None),
+    }
+
+    with pytest.raises(ValueError, match="finite"):
+        robot._apply_action(np.concatenate([np.zeros(12), [np.nan, 0.5]]))
+
+    assert [left.gripper, right.gripper] == [1.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("joint", "torque", "message"),
+    [
+        (np.array([0.0, np.nan, 0.0, 0.0, 0.0, 0.0]), None, "joint target"),
+        (np.zeros(6), np.array([0.0, 0.0, np.inf, 0.0, 0.0, 0.0]), "torque feed-forward"),
+    ],
+)
+def test_piper_hardware_boundary_refuses_non_finite_commands(dual_piper, joint, torque, message):
+    class _Sdk:
+        def __init__(self):
+            self.commands = []
+
+        def move_mit(self, **kwargs):
+            self.commands.append(kwargs)
+
+    controller = dual_piper.PiperController("finite-guard")
+    controller.robot = _Sdk()
+
+    with pytest.raises(ValueError, match=message):
+        controller.set_joint(joint, torque_ff=torque)
+
+    assert controller.robot.commands == []
+
+
+def test_piper_hardware_boundary_refuses_non_finite_gripper(dual_piper):
+    controller = dual_piper.PiperController("finite-guard")
+    controller.robot = object()
+
+    with pytest.raises(ValueError, match="gripper target"):
+        controller.set_gripper(np.nan)
+
+
+def test_step_retries_after_non_finite_initial_feedback(dual_piper):
+    robot = _robot(dual_piper, left_joint=[np.nan] * 6)
+    robot.reset()
+
+    with pytest.raises(RuntimeError, match="non-finite initial control state"):
+        robot.step()
+    assert robot.action is None
+
+    robot.controllers["left_arm"].joint = np.zeros(6)
+    robot.step()
+    assert robot.action is not None and np.all(np.isfinite(robot.action))
+
+
+def test_action_vector_matches_state_layout(dual_piper):
+    """``action`` = 同维同布局的本拍实际执行向量；无可信指令时回退状态。"""
+    robot = _robot(dual_piper, left_joint=np.arange(6), right_joint=np.arange(6) + 10)
+    targets = np.arange(12, dtype=np.float64) + 100
+
+    robot.action = np.concatenate([targets, [0.1, 0.2]])
+    state = robot.sample_state()
+
+    assert state[robot.KEY_ACTION].shape == state[robot.KEY_QPOS].shape == (14,)
+    assert state[robot.KEY_ACTION].tolist() == pytest.approx(
+        [100, 101, 102, 103, 104, 105, 0.1, 106, 107, 108, 109, 110, 111, 0.2]
+    )
+    # 交错 ↔ 分段可逆（展示 / 桥接用）
+    values, gripper = robot.split_state(state[robot.KEY_ACTION])
+    assert values.tolist() == pytest.approx(list(targets))
+    assert gripper.tolist() == pytest.approx([0.1, 0.2])
+
+
+def test_omitted_layout_keeps_interleaved_joint_gripper_contract(dual_piper):
+    robot = _robot(dual_piper)
+    action = [1, 2, 3, 4, 5, 6, 0.25, 7, 8, 9, 10, 11, 12, 0.75]
+
+    robot.execute(action, commit_guard=_commit_now)
+
+    assert robot.target_action.tolist() == pytest.approx([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0.25, 0.75])
+
+
+def test_omitted_layout_with_arm_scope_uses_joint_gripper_blocks(dual_piper):
+    robot = _robot(dual_piper)
+    robot.target_action = np.concatenate([np.arange(12, dtype=np.float64), [0.2, 0.8]])
+
+    robot.execute([10, 11, 12, 13, 14, 15, 0.5], arms=["right"], commit_guard=_commit_now)
+
+    assert robot.target_action.tolist() == pytest.approx([0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 0.2, 0.5])
+
+
+# ---- 逐维自描述 -----------------------------------------------------------------
+
+
+# ---- 按臂子集的组合下发（layout="joint+gripper" + arms）-------------------------
+
+
+def test_rollout_layout_writes_selected_arm_only(dual_piper):
+    """layout="joint+gripper" + arms：只写所选臂的「关节 + 夹爪」，其余臂目标**原样保留**（不补 home）。"""
+    robot = _robot(dual_piper)
+    robot.target_action = np.concatenate([np.arange(12, dtype=np.float64) + 1.0, [0.2, 0.8]])
+
+    assert (
+        robot.rollout(
+            [10, 11, 12, 13, 14, 15, 0.5],
+            layout="joint+gripper",
+            arms=["right"],
+            commit_guard=_commit_now,
+        )
+        is True
+    )
+
+    target = robot.target_action
+    assert target[:6].tolist() == pytest.approx(list(np.arange(6) + 1.0))  # 左臂关节未被覆盖
+    assert target[6:12].tolist() == pytest.approx([10, 11, 12, 13, 14, 15])  # 右臂 = 模型关节
+    assert target[12] == pytest.approx(0.2)  # 左夹爪未被覆盖
+    assert target[13] == pytest.approx(0.5)  # 右夹爪 = 块末位
+
+
+def test_rollout_layout_block_order_follows_arms_and_warns_when_clipping_gripper(dual_piper, monkeypatch):
+    """layout="joint+gripper" + arms：块序 = ``arms`` 顺序；夹爪越界钳到 [0, 1]（同 gripper 空间）。"""
+    robot = _robot(dual_piper)
+    action = [1, 2, 3, 4, 5, 6, 1.5, 7, 8, 9, 10, 11, 12, -0.5]
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    assert (
+        robot.rollout(
+            action,
+            layout="joint+gripper",
+            arms=["left", "right"],
+            commit_guard=_commit_now,
+        )
+        is True
+    )
+    assert robot.target_action.tolist() == pytest.approx([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1.0, 0.0])
+    assert any("gripper target clipped" in str(args) for args in warnings)
+
+
+def test_robot_arm_scope_preserves_declared_case(dual_piper):
+    """robot 与 Edge 一样按广播臂名精确匹配，只 trim 请求值，不 lower。"""
+    robot = _robot(dual_piper)
+    robot.ARM_NAMES = ("Left", "Right")
+
+    plan = robot.plan_layout([0.0] * 7, layout="joint+gripper", arms=[" Right "])
+
+    assert plan.scope == ["Right"]
+    with pytest.raises(ValueError, match="nonempty unique subset"):
+        robot.plan_layout([0.0] * 7, layout="joint+gripper", arms=["right"])
+
+
+def test_reverse_segment_order_is_advertised_and_applied(dual_piper):
+    robot = _robot(dual_piper)
+
+    assert "gripper+joint" in robot.action_layouts()
+    assert robot.rollout(
+        [0.25, 10, 11, 12, 13, 14, 15],
+        layout="gripper+joint",
+        arms=["right"],
+        commit_guard=_commit_now,
+    )
+
+    assert robot.target_action[6:12].tolist() == pytest.approx([10, 11, 12, 13, 14, 15])
+    assert robot.target_action[13] == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize(
+    "action_spaces",
+    [("joint",), ("joint", "joint")],
+    ids=["missing-gripper", "duplicate-joint"],
+)
+def test_action_spaces_must_preserve_joint_gripper_compatibility(action_spaces):
+    base_robot = _load("robot.base_robot")
+
+    class InvalidActionSpacesRobot(base_robot.BaseRobot):
+        JOINT = 1
+        GRIPPER = 1
+        ACTION_SPACES = action_spaces
+
+    with pytest.raises(ValueError, match="ACTION_SPACES must declare joint and gripper exactly once"):
+        InvalidActionSpacesRobot()
+
+
+def test_arm_names_must_be_unique():
+    base_robot = _load("robot.base_robot")
+
+    class DuplicateArmNamesRobot(base_robot.BaseRobot):
+        JOINT = 2
+        GRIPPER = 2
+        ARM_NAMES = ("left", "left")
+        ARM_CONTROLLERS = {"left": "left"}
+        JOINTS_PER_ARM = 1
+
+    with pytest.raises(ValueError, match="ARM_NAMES must contain unique names"):
+        DuplicateArmNamesRobot({"init_joint": [0.0, 0.0]})
+
+
+def test_omitted_layout_stays_joint_gripper_when_action_space_order_is_reversed(dual_piper, monkeypatch):
+    monkeypatch.setattr(
+        dual_piper.DualPiperRobot,
+        "ACTION_SPACES",
+        (
+            dual_piper.DualPiperRobot.ACTION_SPACE_GRIPPER,
+            dual_piper.DualPiperRobot.ACTION_SPACE_JOINT,
+        ),
+    )
+    robot = _robot(dual_piper)  # 反序声明须通过启动期校验，但不能改变缺省 wire layout。
+
+    assert robot.rollout(
+        [10, 11, 12, 13, 14, 15, 0.25],
+        arms=["right"],
+        commit_guard=_commit_now,
+    )
+    assert robot.target_action[6:12].tolist() == pytest.approx([10, 11, 12, 13, 14, 15])
+    assert robot.target_action[13] == pytest.approx(0.25)
+
+
+def test_scoped_gripper_clipping_is_deduplicated_per_arm(dual_piper, monkeypatch):
+    robot = _robot(dual_piper)
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    robot.rollout([1.5], layout="gripper", arms=["left"], commit_guard=_commit_now)
+    robot.rollout([0.5], layout="gripper", arms=["right"], commit_guard=_commit_now)
+    robot.rollout([1.5], layout="gripper", arms=["left"], commit_guard=_commit_now)
+    assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 1
+
+    robot.rollout([0.5], layout="gripper", arms=["left"], commit_guard=_commit_now)
+    robot.rollout([1.5], layout="gripper", arms=["left"], commit_guard=_commit_now)
+    assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 2
+
+
+def test_rollout_layout_validates_before_touching_target(dual_piper):
+    """layout + arms：臂名 / 维度 / 有限性非法 → ValueError，且**不改动目标**（校验只读）。"""
+    robot = _robot(dual_piper)
+
+    for layout in ("", "unknown"):
+        with pytest.raises(ValueError, match="invalid layout"):
+            robot.rollout([0.0] * 14, layout=layout, commit_guard=_commit_now)
+    with pytest.raises(ValueError, match="unique subset"):
+        robot.rollout([0.0] * 7, layout="joint+gripper", arms=[], commit_guard=_commit_now)  # 空 arms
+    with pytest.raises(ValueError, match="unique subset"):
+        robot.rollout(
+            [0.0] * 7,
+            layout="joint+gripper",
+            arms=["right", "right"],
+            commit_guard=_commit_now,
+        )  # 重复臂
+    with pytest.raises(ValueError, match="unique subset"):
+        robot.rollout(
+            [0.0] * 7,
+            layout="joint+gripper",
+            arms=["arm_9"],
+            commit_guard=_commit_now,
+        )  # 未知臂
+    with pytest.raises(ValueError, match="action dim"):
+        robot.rollout(
+            [0.0] * 6,
+            layout="joint+gripper",
+            arms=["right"],
+            commit_guard=_commit_now,
+        )  # 单臂 = 6 关节 + 1 夹爪
+    with pytest.raises(ValueError, match="non-finite"):
+        robot.rollout(
+            [0.0] * 6 + [float("nan")],
+            layout="joint+gripper",
+            arms=["right"],
+            commit_guard=_commit_now,
+        )  # 非有限
+
+    assert robot.target_action is None  # 一条坏动作不会写目标
+
+
+def test_rollout_rejects_nested_action_vector(dual_piper):
+    robot = _robot(dual_piper)
+    with pytest.raises(ValueError, match="flat 1-D"):
+        robot.rollout([[0.0] * 7], layout="joint+gripper", arms=["right"], commit_guard=_commit_now)
+    assert robot.target_action is None
+
+
+def test_first_partial_command_preserves_measured_unselected_arm(dual_piper):
+    robot = _robot(dual_piper, left_joint=np.arange(6) + 20, right_joint=np.arange(6) + 40)
+    robot.rollout([0.5], layout="gripper", arms=["right"], commit_guard=_commit_now)
+    assert robot.target_action[:6].tolist() == pytest.approx(list(np.arange(6) + 20))
+    assert robot.target_action[6:12].tolist() == pytest.approx(list(np.arange(6) + 40))
+
+
+def test_rollout_layout_refuses_during_teleop(dual_piper):
+    """layout + arms 的 rollout：遥操作（人工接管）中 → False（让位，不改目标）。"""
+    robot = _robot(dual_piper)
+    robot.teleop_enabled = True
+
+    assert (
+        robot.rollout(
+            [0.0] * 7,
+            layout="joint+gripper",
+            arms=["right"],
+            commit_guard=_commit_now,
+        )
+        is False
+    )
+    assert robot.target_action is None
+
+
+def test_state_layout_describes_every_dim(dual_piper):
+    """``state_layout()`` 逐维给 {index, arm, kind, name}——下游按它解释每个下标。"""
+    robot = _robot(dual_piper)
+    layout = robot.state_layout()
+
+    assert layout["state_layout"] == layout["action_layout"] == "joint+gripper"
+    assert "state_space" not in layout and "action_space" not in layout
+    assert len(layout["state_dims"]) == len(layout["action_dims"]) == 14
+    assert layout["state_dims"][0] == {"index": 0, "arm": "left", "kind": "joint", "name": "j1"}
+    assert layout["state_dims"][6] == {"index": 6, "arm": "left", "kind": "gripper", "name": "gripper"}
+    assert layout["state_dims"][7] == {"index": 7, "arm": "right", "kind": "joint", "name": "j1"}
+    assert layout["state_dims"][13] == {"index": 13, "arm": "right", "kind": "gripper", "name": "gripper"}
+    assert [d["index"] for d in layout["state_dims"]] == list(range(14))

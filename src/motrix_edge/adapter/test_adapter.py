@@ -25,7 +25,7 @@
 - **health() 实时查询**：直接 ``GET /v1/health`` 反映进程状态（节点经 alive-check 驱动）。
 
 实现继承 ``HttpShmAdapter`` 共享基类（HTTP 指令下行 + 共享内存观测上行 + 状态查询），
-本类只声明类常量：身份（discover 解析传入，缺省回退类常量）、能力（动作维度 / 相机
+本类只声明类常量：身份（discover 解析传入，缺省回退类常量）、能力（动作维度 / 位姿维度 / 相机
 布局 / 支持的 ``AdapterCapability``）、连接参数（SDK URL / 共享内存名 / 超时）。身份由
 机器人进程 discover 解析（``name`` / ``id`` / ``type``）传入构造函数；能力与连接参数
 **全部由类级常量定义**（自包含，不随 discover 传输、不接收 Edge 配置）。
@@ -53,6 +53,7 @@ class TestRobotAdapter(HttpShmAdapter):
     ACTION_DIM = DUAL_ARM_ACTION_DIM  # 完整动作维度
     # 臂布局（与 DualPiperAdapter 同一组常量：双臂结构一致，避免两处重复声明）
     ACTION_DIM_PER_ARM = DUAL_ARM_ACTION_DIM_PER_ARM
+    POSE_DIM_PER_ARM = 6  # TestRobot 进程实际发布每臂 xyz+rpy
     ARM_NAMES = DUAL_ARM_NAMES
     ARM_QPOS_SLICES = DUAL_ARM_QPOS_SLICES
     HOME_QPOS = DUAL_ARM_HOME_QPOS

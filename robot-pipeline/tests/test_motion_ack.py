@@ -67,6 +67,29 @@ def test_execute_receipt_is_published_after_guarded_commit(tmp_path):
     np.testing.assert_allclose(env.robot.target_action, [0.5, 0.25])
 
 
+@pytest.mark.parametrize("method_name", ["robot_execute", "robot_rollout"])
+def test_scoped_layout_reaches_robot_through_control_queue(tmp_path, method_name):
+    env = _env(tmp_path)
+    errors = []
+
+    def call():
+        try:
+            getattr(env, method_name)([0.75], layout="gripper", arms=["arm_1"])
+        except Exception as exc:  # noqa: BLE001 - capture the cross-thread receipt result
+            errors.append(exc)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    while env.commands.empty():
+        time.sleep(0.001)
+    env._drain_commands()
+    caller.join(timeout=1.0)
+
+    assert not caller.is_alive()
+    assert errors == []
+    np.testing.assert_allclose(env.robot.target_action, [0.0, 0.75])
+
+
 @pytest.mark.parametrize(
     "commit_error",
     [ValueError("unreachable target"), RuntimeError("unreachable target")],
@@ -845,11 +868,11 @@ def _http_env(*, execute_error=None, rollout_error=None):
         def health(self):
             return {"ready": True, "teleop_enabled": False, "teleop_mode": None}
 
-        def robot_execute(self, action):
+        def robot_execute(self, action, *, layout=None, arms=None):
             if execute_error is not None:
                 raise execute_error
 
-        def robot_rollout(self, action):
+        def robot_rollout(self, action, *, layout=None, arms=None):
             if rollout_error is not None:
                 raise rollout_error
 

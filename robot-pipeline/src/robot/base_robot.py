@@ -57,9 +57,22 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
 
 import threading
 import time
+from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 from utils.data_handler import debug_print
+
+CommitGuard = Callable[[Callable[[], None]], None]
+
+
+@dataclass(frozen=True)
+class LayoutPlan:
+    """一次下发的只读校验结果。"""
+
+    segments: tuple[tuple[str, int], ...]
+    scope: list[str]
+    blocks: np.ndarray
 
 
 class BaseRobot:
@@ -82,6 +95,14 @@ class BaseRobot:
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
+
+    ACTION_SPACE_JOINT = "joint"
+    ACTION_SPACE_GRIPPER = "gripper"
+    # #68 的 BaseRobot 公开动作恒含这两个段；顺序只影响枚举展示，不定义省略 layout 的 wire 语义。
+    ACTION_SPACES: tuple[str, ...] = (ACTION_SPACE_JOINT, ACTION_SPACE_GRIPPER)
+    STATE_SPACE = ACTION_SPACE_JOINT
+    VALUE_LABELS = {ACTION_SPACE_JOINT: ("j1", "j2", "j3", "j4", "j5", "j6")}
+    LAYOUT_SEPARATOR = "+"
 
     # ---- 臂与取数 / 下发（子类按自己的接线实现）----
     # 机器人只做两件事：**从控制器 / 传感器取数**（``get_observation_joint`` / ``get_observation_gripper`` /
@@ -131,7 +152,9 @@ class BaseRobot:
         self.teleop_master_ref: np.ndarray | None = None  # 主臂锚点读数（delta 模式）
         self.teleop_slave_ref: np.ndarray | None = None  # 从臂锚点位姿（delta 模式，接管瞬间）
         self._teleop_target_error: str | None = None  # 非法主手读数原因（同原因只告警一次）
-        self._gripper_target_clipped = False  # 连续裁剪期间只告警一次，恢复合法范围后复位
+        # 逐臂记录最近一次夹爪目标是否越界：scoped 命令只能更新自己的作用域，不能清掉
+        # 其他臂仍在持续的裁剪状态。
+        self._gripper_target_clipped_arms: set[str] = set()
 
         # 帧计数（get_observation() 每帧自增；server 组装 standard_obs 时附带）
         self.seq = 0
@@ -145,12 +168,18 @@ class BaseRobot:
         self._motion_lock = threading.Lock()
 
     def _validate_state_layout(self) -> None:
-        """在启动期校验状态布局常量，避免 discover 成功后才在控制拍暴露错维度。"""
+        """在启动期校验状态/动作布局常量，避免 discover 成功后才暴露不一致。"""
         if self.GRIPPER <= 0:
             raise ValueError(f"{type(self).__name__}.GRIPPER must be positive, got {self.GRIPPER}")
         if self.JOINT <= 0 or self.JOINT % self.GRIPPER != 0:
             raise ValueError(
                 f"{type(self).__name__}.JOINT {self.JOINT} must be positive and divisible by GRIPPER {self.GRIPPER}"
+            )
+        required_spaces = {self.ACTION_SPACE_JOINT, self.ACTION_SPACE_GRIPPER}
+        if len(self.ACTION_SPACES) != len(required_spaces) or set(self.ACTION_SPACES) != required_spaces:
+            raise ValueError(
+                f"{type(self).__name__}.ACTION_SPACES must declare joint and gripper exactly once;"
+                f" got {self.ACTION_SPACES}"
             )
         if not self.ARM_NAMES:
             return  # 自定义读取/下发的机器人只需满足状态段维度约束
@@ -158,6 +187,8 @@ class BaseRobot:
             raise ValueError(
                 f"{type(self).__name__}.ARM_NAMES has {len(self.ARM_NAMES)} arms, expected GRIPPER {self.GRIPPER}"
             )
+        if len(set(self.ARM_NAMES)) != len(self.ARM_NAMES):
+            raise ValueError(f"{type(self).__name__}.ARM_NAMES must contain unique names; got {self.ARM_NAMES}")
         if self.JOINTS_PER_ARM <= 0 or self.JOINTS_PER_ARM * len(self.ARM_NAMES) != self.JOINT:
             raise ValueError(
                 f"{type(self).__name__}.JOINTS_PER_ARM {self.JOINTS_PER_ARM} × {len(self.ARM_NAMES)} arms"
@@ -271,8 +302,46 @@ class BaseRobot:
 
     @classmethod
     def action_dim(cls) -> int:
-        """当前 HTTP 兼容动作维度：与公开状态向量同形。"""
+        """公开交错动作向量的兼容维度。"""
         return cls.state_vector_dim()
+
+    @classmethod
+    def action_dims(cls) -> dict[str, int]:
+        """已声明动作空间的总维度。"""
+        dims = cls.segment_dims()
+        arms = cls.state_arm_count()
+        return {space: dims[space] * arms for space in cls.ACTION_SPACES}
+
+    @classmethod
+    def segment_dims(cls) -> dict[str, int]:
+        """每个动作段的单臂维度。"""
+        arms = cls.state_arm_count()
+        return {
+            cls.ACTION_SPACE_JOINT: cls.JOINT // arms,
+            cls.ACTION_SPACE_GRIPPER: cls.GRIPPER // arms,
+        }
+
+    @classmethod
+    def action_layouts(cls) -> dict[str, tuple[tuple[str, int], ...]]:
+        """支持的段布局，布局名中的顺序即单臂块内顺序。"""
+        dims = cls.segment_dims()
+        joint = cls.ACTION_SPACE_JOINT
+        gripper = cls.ACTION_SPACE_GRIPPER
+        return {
+            joint: ((joint, dims[joint]),),
+            gripper: ((gripper, dims[gripper]),),
+            f"{joint}+{gripper}": ((joint, dims[joint]), (gripper, dims[gripper])),
+            f"{gripper}+{joint}": ((gripper, dims[gripper]), (joint, dims[joint])),
+        }
+
+    @classmethod
+    def parse_layout(cls, layout: str | None) -> tuple[tuple[str, int], ...]:
+        """解析并校验 layout；缺省固定为公开交错向量的 joint+gripper。"""
+        name = f"{cls.ACTION_SPACE_JOINT}+{cls.ACTION_SPACE_GRIPPER}" if layout is None else str(layout).strip()
+        layouts = cls.action_layouts()
+        if name not in layouts:
+            raise ValueError(f"{cls.__name__}: invalid layout {name!r} (available: {sorted(layouts)})")
+        return layouts[name]
 
     # ---- 状态向量（``observations/qpos`` / ``action``）：每臂「值 + 夹爪」-----------------
     # 值段 / 夹爪段在**内部**是分段排布（关节段在前、夹爪段在后，见 ``target_action``），对外观测
@@ -320,6 +389,122 @@ class BaseRobot:
         blocks = values.reshape(arms, per_arm + 1)
         return blocks[:, :per_arm].reshape(-1), blocks[:, per_arm].copy()
 
+    def state_arms(self) -> list[str]:
+        """状态向量的物理臂顺序。"""
+        names = [str(arm) for arm in self.ARM_NAMES]
+        if len(names) == self.state_arm_count():
+            return names
+        return [f"arm_{index + 1}" for index in range(self.state_arm_count())]
+
+    @classmethod
+    def state_value_labels(cls) -> tuple[str, ...]:
+        """按实际每臂值宽度返回逐维名称；缺少的名称使用稳定通用名补齐。"""
+        width = cls.state_value_dim_per_arm()
+        configured = tuple(cls.VALUE_LABELS.get(cls.STATE_SPACE, ()))
+        labels = list(configured[:width])
+        labels.extend(f"{cls.STATE_SPACE}_{index + 1}" for index in range(len(labels), width))
+        return tuple(labels)
+
+    def state_layout(self) -> dict:
+        """返回状态与动作公开交错向量的逐维含义。"""
+        labels = self.state_value_labels()
+        per_arm = self.state_value_dim_per_arm()
+
+        def dims() -> list[dict]:
+            entries = []
+            for arm_index, arm in enumerate(self.state_arms()):
+                base = arm_index * (per_arm + 1)
+                entries.extend(
+                    {"index": base + offset, "arm": arm, "kind": self.STATE_SPACE, "name": name}
+                    for offset, name in enumerate(labels)
+                )
+                entries.append(
+                    {"index": base + len(labels), "arm": arm, "kind": self.ACTION_SPACE_GRIPPER, "name": "gripper"}
+                )
+            return entries
+
+        dimensions = dims()
+        public_layout = self.LAYOUT_SEPARATOR.join((self.STATE_SPACE, self.ACTION_SPACE_GRIPPER))
+        return {
+            "state_layout": public_layout,
+            "state_dims": dimensions,
+            "action_layout": public_layout,
+            "action_dims": [entry.copy() for entry in dimensions],
+        }
+
+    @classmethod
+    def layout_name(cls, segments) -> str:
+        """段序列对应的规范 layout 名。"""
+        return cls.LAYOUT_SEPARATOR.join(kind for kind, _ in segments)
+
+    def plan_layout(self, action, layout: str | None = None, arms: list[str] | None = None) -> LayoutPlan:
+        """只读校验 layout、臂作用域和动作块。"""
+        segments = self.parse_layout(layout)
+        names = self.state_arms()
+        scope = list(names) if arms is None else [str(arm).strip() for arm in arms]
+        if not scope or len(set(scope)) != len(scope) or any(arm not in names for arm in scope):
+            raise ValueError(f"{self.name}: arms must be a nonempty unique subset of {names} (got {arms})")
+        width = sum(dim for _, dim in segments)
+        values = np.asarray(action, dtype=np.float64)
+        if values.ndim != 1:
+            raise ValueError(f"{self.name}: action must be a flat 1-D vector (got shape {values.shape})")
+        expected = width * len(scope)
+        if values.shape[0] != expected:
+            raise ValueError(
+                f"{self.name}: action dim {values.shape[0]} != layout {self.layout_name(segments)!r}"
+                f" ({width}/arm) × arms {len(scope)} = {expected}"
+            )
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.name}: action contains non-finite values (NaN / inf)")
+        return LayoutPlan(segments, scope, values.reshape(len(scope), width))
+
+    def _target_snapshot(self) -> np.ndarray:
+        """取得可局部覆盖的内部 ``[joint | gripper]`` 目标副本。"""
+        if self.target_action is not None:
+            return self.target_action.copy()
+        if self.action is not None:
+            return self.action.copy()
+        return self._read_control_state()
+
+    def apply_layout(
+        self,
+        action,
+        layout: str | None = None,
+        arms: list[str] | None = None,
+        *,
+        commit_guard: CommitGuard,
+    ) -> None:
+        """按 layout 和 arms 原子覆盖内部关节/夹爪目标段。"""
+        plan = self.plan_layout(action, layout, arms)
+        target = self._target_snapshot()
+        offsets = {}
+        cursor = 0
+        for kind, dim in plan.segments:
+            offsets[kind] = (cursor, dim)
+            cursor += dim
+        names = self.state_arms()
+        per_arm = self.state_value_dim_per_arm()
+        gripper_values = None
+        clipped_values = None
+        if self.ACTION_SPACE_JOINT in offsets:
+            offset, dim = offsets[self.ACTION_SPACE_JOINT]
+            for row, arm in enumerate(plan.scope):
+                index = names.index(arm)
+                target[index * per_arm : (index + 1) * per_arm] = plan.blocks[row, offset : offset + dim]
+        if self.ACTION_SPACE_GRIPPER in offsets:
+            offset, _ = offsets[self.ACTION_SPACE_GRIPPER]
+            gripper_values = plan.blocks[:, offset]
+            clipped_values = np.clip(gripper_values, 0.0, 1.0)
+            for row, arm in enumerate(plan.scope):
+                target[self.JOINT + names.index(arm)] = clipped_values[row]
+
+        def commit_target():
+            if gripper_values is not None:
+                self._update_gripper_clip_state(plan.scope, gripper_values)
+            self.target_action = target
+
+        commit_guard(commit_target)
+
     # ---- 控制：HTTP（reset/execute/rollout/safe_stop）只修改两段目标 ----------------
     def reset(self):
         """程序复位到 home（非阻塞）：关节段 = ``init_joint``，夹爪段 = ``init_gripper``。
@@ -330,20 +515,29 @@ class BaseRobot:
         self.target_action = np.concatenate(
             [np.asarray(self.init_joint, dtype=np.float64), np.asarray(self.init_gripper, dtype=np.float64)]
         )
-        self._gripper_target_clipped = False
+        self._gripper_target_clipped_arms.clear()
 
-    def execute(self, action: np.ndarray, *, commit_guard):
-        """准备动作并通过同步 guard 一次性提交目标。"""
-        target, clipped = self._prepare_interleaved_target(action)
+    def execute(
+        self,
+        action: np.ndarray,
+        *,
+        layout: str | None = None,
+        arms: list[str] | None = None,
+        commit_guard: CommitGuard,
+    ):
+        """直接下发动作；未指定 layout/arms 时保留公开交错向量兼容入口。"""
+        if layout is None and arms is None:
+            target, gripper = self._prepare_interleaved_target(action)
 
-        def commit_target():
-            self._warn_gripper_clipped(action, clipped)
-            self._commit_interleaved_target(target, clipped)
+            def commit_target():
+                self._commit_interleaved_target(target, gripper)
 
-        commit_guard(commit_target)
-        self.disable_teleop()
+            commit_guard(commit_target)
+        else:
+            self.apply_layout(action, layout, arms, commit_guard=commit_guard)
+        self.disable_teleop()  # 完整校验并写入目标后才交回程控
 
-    def _prepare_interleaved_target(self, action: np.ndarray) -> tuple[np.ndarray, bool]:
+    def _prepare_interleaved_target(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """校验并构造交错动作对应的内部目标，不产生机器人状态副作用。"""
         action = np.asarray(action, dtype=np.float64)
         if action.shape != (self.action_dim(),):
@@ -352,25 +546,28 @@ class BaseRobot:
         if not np.all(np.isfinite(joints)) or not np.all(np.isfinite(gripper)):
             raise ValueError(f"{self.name}: action must contain only finite values")
         clipped = np.clip(gripper, 0.0, 1.0)
-        is_clipped = not np.array_equal(clipped, gripper)
-        return np.concatenate([joints, clipped]), is_clipped
+        return np.concatenate([joints, clipped]), gripper
 
     def _set_interleaved_target(self, action: np.ndarray) -> None:
         """把公开逐臂交错动作转换为内部分段目标，不改变遥操作开关。"""
-        target, is_clipped = self._prepare_interleaved_target(action)
-        self._warn_gripper_clipped(action, is_clipped)
-        self._commit_interleaved_target(target, is_clipped)
+        target, gripper = self._prepare_interleaved_target(action)
+        self._commit_interleaved_target(target, gripper)
 
-    def _warn_gripper_clipped(self, action: np.ndarray, clipped: bool) -> None:
-        """Warn once while an interleaved gripper target remains outside [0, 1]."""
-        if clipped and not self._gripper_target_clipped:
-            _, gripper = self.split_state(np.asarray(action, dtype=np.float64))
-            debug_print(self.name, f"gripper target clipped to [0, 1]: {gripper.tolist()}", "WARNING")
+    def _update_gripper_clip_state(self, arms: list[str], values: np.ndarray) -> None:
+        """按本次作用域更新逐臂裁剪状态，并在每臂连续裁剪开始时告警一次。"""
+        raw = np.asarray(values, dtype=np.float64).reshape(-1)
+        clipped = np.clip(raw, 0.0, 1.0)
+        clipped_arms = {arm for arm, value, bounded in zip(arms, raw, clipped, strict=True) if value != bounded}
+        newly_clipped = clipped_arms - self._gripper_target_clipped_arms
+        if newly_clipped:
+            debug_print(self.name, f"gripper target clipped to [0, 1]: {raw.tolist()}", "WARNING")
+        self._gripper_target_clipped_arms.difference_update(arms)
+        self._gripper_target_clipped_arms.update(clipped_arms)
 
-    def _commit_interleaved_target(self, target: np.ndarray, is_clipped: bool) -> None:
+    def _commit_interleaved_target(self, target: np.ndarray, gripper: np.ndarray) -> None:
         """Write a prepared target and its clipping state at the side-effect boundary."""
+        self._update_gripper_clip_state(self.state_arms(), gripper)
         self.target_action = target
-        self._gripper_target_clipped = is_clipped
 
     def set_target_action(self, target_action: np.ndarray | None) -> None:
         """兼容旧 Python 调用：写公开逐臂交错目标；``None`` 清空目标。
@@ -380,16 +577,28 @@ class BaseRobot:
         """
         if target_action is None:
             self.target_action = None
-            self._gripper_target_clipped = False
+            self._gripper_target_clipped_arms.clear()
             return
         self._set_interleaved_target(target_action)
 
-    def rollout(self, action: np.ndarray, *, commit_guard) -> bool:
-        """推理闭环：遥操作期间拒绝，否则同步提交动作。"""
+    def rollout(
+        self,
+        action: np.ndarray,
+        *,
+        layout: str | None = None,
+        arms: list[str] | None = None,
+        commit_guard: CommitGuard,
+    ) -> bool:
+        """推理闭环：**遥操作（人工接管）进行中则拒绝**（返回 False）。
+
+        遥操作开启即视为人工接管（不区分 ``absolute`` / ``delta``）：从臂 target 由人工决定，
+        推理下发必须让位——本方法**不改 target、也不退出遥操作**（与 ``execute()`` 的「程控抢回」
+        相反），遥操作关闭（``disable_teleop()``）后自动恢复。
+        """
         if self.teleop_enabled:
             debug_print(self.name, "rollout refused: teleop (human takeover) active.", "WARNING")
             return False
-        self.execute(action, commit_guard=commit_guard)
+        self.execute(action, layout=layout, arms=arms, commit_guard=commit_guard)
         return True
 
     def safe_stop(self):
@@ -402,7 +611,7 @@ class BaseRobot:
         """
         self.disable_teleop()  # 退出遥操作（含清空增量锚点）
         self.target_action = None  # 清空整条目标：不再下发新目标（保持当前位姿）
-        self._gripper_target_clipped = False
+        self._gripper_target_clipped_arms.clear()
         debug_print(self.name, "Safe stop executed.", "WARNING")
 
     # ---- 遥操作（模式 / 锚点；adapter 通讯控制中暂时均为 False）-------------------------
