@@ -45,6 +45,9 @@ class SinglePiperRobot(BaseRobot):
 
     JOINT = 6  # Follower 单臂：6 关节角（joint 空间）
     GRIPPER = 1  # Follower 单臂：1 夹爪（gripper 空间）
+    ARM_NAMES = ("follower",)
+    ARM_CONTROLLERS = {"follower": "follower"}
+    JOINTS_PER_ARM = 6
     IMAGE_NAMES: list[str] = []  # 无相机
     IMAGES: dict[str, tuple[int, int]] = {}
     SHM_NAME = "single_piper_obs"
@@ -89,22 +92,8 @@ class SinglePiperRobot(BaseRobot):
             debug_print(self.name, f"Disconnect controller {name} done", "INFO")
 
     def get_observation_joint(self) -> np.ndarray:
-        """当前帧**关节角**（扁平 ``JOINT`` 维 = 6 关节）——从 Follower 从臂控制器取。
-
-        ``sample_state()`` 再把它与 ``get_observation_gripper()`` 交错成状态向量
-        （``observations/qpos``：每臂「值 + 夹爪」）。
-        """
-        joint = self.controllers["follower"].get_joint()
-        if joint is None:
-            raise RuntimeError("SinglePiperRobot.get_observation_joint: 从臂控制器读取失败（返回 None）")
-        return self._exact_vector(joint, self.JOINT, "follower joint")
-
-    def get_observation_gripper(self) -> np.ndarray:
-        """当前帧夹爪（扁平 ``GRIPPER`` 维 = 1）——读不到时给 NaN（基类拒绝该观测帧）。"""
-        gripper = self.controllers["follower"].get_gripper()
-        if gripper is None:
-            return np.full(self.GRIPPER, np.nan)
-        return self._exact_vector(gripper, self.GRIPPER, "follower gripper")
+        """从 Follower 读取精确 6 维关节反馈。"""
+        return self._read_joints()
 
     def get_observation_images(self) -> list:
         """无相机（IMAGE_NAMES 为空），返回空列表。"""

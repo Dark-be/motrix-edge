@@ -213,6 +213,24 @@ def test_dual_piper_deadzone_is_reflected_in_public_action(piper_modules):
     np.testing.assert_allclose(action[-2:], [0.0, robot.GRIPPER_DEADZONE])
 
 
+def test_dual_piper_routes_joint_reads_and_identifies_failed_arm(piper_modules):
+    _, robot_module = piper_modules
+    robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    robot.name = "dual_piper"
+    left = _FollowerController(joint=np.arange(6), gripper=0.25)
+    right = _FollowerController(joint=np.arange(6, 12), gripper=0.75)
+    robot.controllers = {
+        "left_arm": left,
+        "right_arm": right,
+    }
+
+    np.testing.assert_allclose(robot.get_observation_joint(), np.arange(robot.JOINT))
+
+    right.joint = None
+    with pytest.raises(RuntimeError, match="arm 'right' joint read failed"):
+        robot.get_observation_joint()
+
+
 @pytest.mark.parametrize(
     ("side", "joint", "gripper"),
     [
@@ -264,7 +282,12 @@ def test_single_piper_preserves_legacy_home_and_writes_back_normalized_action(si
 
     np.testing.assert_allclose(robot.init_joint, legacy_home[:6])
     np.testing.assert_allclose(robot.init_gripper, legacy_home[6:])
-    with pytest.raises(RuntimeError, match="读取失败"):
+    follower.joint = np.zeros(robot.JOINT)
+    np.testing.assert_allclose(robot.get_observation_joint(), 0.0)
+    np.testing.assert_allclose(robot.get_observation_gripper(), [0.5])
+
+    follower.joint = None
+    with pytest.raises(RuntimeError, match="joint read failed"):
         robot.get_observation_joint()
 
     action = np.array([0.0] * robot.JOINT + [0.5])
