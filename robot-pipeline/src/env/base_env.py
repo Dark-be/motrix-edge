@@ -20,9 +20,10 @@
   相机取帧与采集落盘都**不在**本线程，故相机 / 磁盘卡顿不会拖慢或中断机械臂控制。
 - **观测线程**（``OBS_HZ``，默认 10Hz = **真实取观测的频率**）：取相机帧 + 缓存状态拼装观测 → 帧钩子 ``on_frame``
   （server 据此读取观测并发布共享内存）→ 采集落盘。
-- **命令队列**：HTTP 线程（server handler）调用 ``robot_reset`` / ``robot_execute`` /
-  ``robot_rollout`` / ``robot_safe_stop`` / ``robot_set_teleop`` **只把运动指令入队**，由
-  控制线程每拍取出执行；``robot_capture_*`` **只把采集指令入队**，由观测线程取出执行。
+- **命令队列**：HTTP 线程（server handler）调用 ``robot_execute`` / ``robot_rollout`` 时把运动
+  指令入队并等待控制线程回执（超时由 ``MOTION_REPLY_TIMEOUT`` 定义）；``robot_reset`` / ``robot_safe_stop`` /
+  ``robot_set_teleop`` 只把运动指令入队，由控制线程每拍取出执行；``robot_capture_*`` **只把
+  采集指令入队**，由观测线程取出执行。
   机器人只有控制线程一个写者、collector 只有观测线程一个写者，HTTP 线程不直接碰它们，
   避免跨线程竞态。
 
@@ -48,13 +49,48 @@ import queue
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 
+import numpy as np
 from collector import get_collector
 from utils.data_handler import debug_print
+
+MOTION_REPLY_TIMEOUT = 2.0
 
 
 class TakeoverActiveError(RuntimeError):
     """遥操作（人工接管）进行中：推理下发（``rollout``）被拒（server 映射为 409）。"""
+
+
+class CommandDeadlineExceeded(TimeoutError):
+    """同步调用方已超时放弃：控制线程必须在真机副作用前丢弃命令。"""
+
+
+class CommandReplyTimeout(TimeoutError):
+    """同步调用方在等待控制线程回执时超时。"""
+
+
+class CommandExecutionError(RuntimeError):
+    """控制线程在目标提交后失败；HTTP server 映射为 500。"""
+
+
+class CommandGuardReuseError(RuntimeError):
+    """机器人动作在提交进行中或成功后重复调用同步 commit guard。"""
+
+
+class CommandGuardInactiveError(RuntimeError):
+    """机器人动作在窗口外或非所属控制线程调用 commit guard。"""
+
+
+@dataclass
+class _MotionReceipt:
+    """同步运动命令的线程安全回执。"""
+
+    event: threading.Event = field(default_factory=threading.Event)
+    error: BaseException | None = None
+    deadline: float = 0.0
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    cancelled: bool = False
 
 
 class BaseEnv:
@@ -106,36 +142,73 @@ class BaseEnv:
         self._observe_prev_t = 0.0
         self._slow_observe_warn_t = 0.0  # 观测慢帧告警上次输出时刻（限流，秒）
 
-    # ---- 控制方法（HTTP 线程调用：只入队，不直接碰 robot / collector；由消费者线程执行）---------
-    def _check_action_dim(self, flat_action):
-        """同步校验动作维度（HTTP 线程即时反馈，不触碰 robot 状态）。"""
-        dim = self.robot.action_dim()
-        if len(flat_action) != dim:
-            raise ValueError(f"action dim {len(flat_action)} != ACTION_DIM {dim}")
-
+    # ---- 控制方法（HTTP 线程调用：运动命令可等待回执；不直接碰 robot / collector）---------
     def robot_reset(self):
         """程序复位到 home（非阻塞）：入队，由控制线程执行。"""
         debug_print(self.robot.name, "HTTP 收到命令: reset（复位到 home）", "INFO")
         self.commands.put(("reset", None))
 
+    def _check_action(self, action) -> None:
+        """同步校验公开动作向量，不触碰 robot 状态。"""
+        values = np.asarray(action, dtype=np.float64)
+        if values.ndim != 1 or values.shape[0] != self.robot.action_dim():
+            raise ValueError(f"action shape {values.shape} != ({self.robot.action_dim()},)")
+        if not np.all(np.isfinite(values)):
+            raise ValueError("action contains non-finite values (NaN / inf)")
+
+    def _queue_motion(self, command: str, payload, *, timeout: float = MOTION_REPLY_TIMEOUT) -> None:
+        """运动命令入队；HTTP 契约可等待控制线程完成规划并取得真实错误。
+
+        同步命令携带单调时钟 deadline；调用方等待超时后，控制线程必须丢弃仍在队列里的命令，
+        不能在已经返回 504 后再驱动真机。
+        """
+        receipt = _MotionReceipt(deadline=time.monotonic() + timeout)
+        self.commands.put((command, payload, receipt))
+        receipt.event.wait(timeout)
+        with receipt.lock:
+            if not receipt.event.is_set():
+                receipt.cancelled = True
+                raise CommandReplyTimeout(f"command {command!r} was not consumed within {timeout:.1f}s")
+            error = receipt.error
+        if error is not None:
+            if isinstance(error, Exception):
+                raise error
+            raise RuntimeError(f"command {command!r} failed in the control worker") from error
+
+    @staticmethod
+    def _complete_receipt(receipt: _MotionReceipt | None, error: BaseException | None = None) -> None:
+        """发布运动命令结果。提交 guard 是同步的，因此没有 deferred 状态。"""
+        if receipt is None:
+            return
+        with receipt.lock:
+            if error is not None:
+                receipt.error = error
+            receipt.event.set()
+
+    @staticmethod
+    def _require_active_receipt(receipt, command: str) -> None:
+        """在真机目标提交前确认同步调用方仍在等待。"""
+        if receipt is not None and (receipt.cancelled or time.monotonic() >= receipt.deadline):
+            raise CommandDeadlineExceeded(f"command {command!r} expired before execution")
+
     def robot_execute(self, flat_action):
-        """直接下发动作指令（raw）：入队，由控制线程执行（同步校验维度）。"""
-        self._check_action_dim(flat_action)
+        """直接下发公开动作向量并等待控制线程真实执行结果。"""
+        self._check_action(flat_action)
         debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)}", "INFO")
-        self.commands.put(("execute", flat_action))
+        self._queue_motion("execute", flat_action)
 
     def robot_rollout(self, flat_action):
-        """推理闭环：入队，由控制线程执行（同步校验维度 + **遥操作中同步拒绝**）。
+        """推理闭环：入队并等待控制线程执行（同步校验 + **遥操作中同步拒绝**）。
 
         **遥操作（人工接管，不分模式）进行中** → 抛 ``TakeoverActiveError``（server 映射 HTTP 409）：
         从臂 target 由人工决定，推理下发必须让位；控制线程执行时 ``BaseRobot.rollout()``
         **再判一次**（权威）——两次判定之间遥操作状态可能变化，以控制线程为准。
         """
-        self._check_action_dim(flat_action)
+        self._check_action(flat_action)
         if self.robot.teleop_enabled:
             raise TakeoverActiveError("teleop (human takeover) active: rollout refused")
         debug_print(self.robot.name, f"HTTP 收到命令: rollout dim={len(flat_action)}", "INFO")
-        self.commands.put(("rollout", flat_action))
+        self._queue_motion("rollout", flat_action)
 
     def robot_safe_stop(self):
         """安全停止（软停：停发指令并保持位姿、不断电；幂等、失败安全）：入队，由控制线程执行。"""
@@ -367,21 +440,120 @@ class BaseEnv:
         )
 
     def _drain_commands(self):
-        """取出本拍所有待执行运动指令并应用到 robot（控制线程内，robot 单写者）。"""
+        """取出本拍运动指令；execute/rollout 的回执在控制线程同步完成。"""
         while True:
             try:
-                cmd, payload = self.commands.get_nowait()
+                item = self.commands.get_nowait()
             except queue.Empty:
                 break
+            cmd, payload, *rest = item
+            receipt = rest[0] if rest else None
+            state = {
+                "committed": False,
+                "committing": False,
+                "commit_error": None,
+                "precommit_error": None,
+                "open": True,
+                "owner_thread": threading.get_ident(),
+                "lock": threading.RLock(),
+                "receipt_lock_held": False,
+            }
+            completion_error = None
+
+            def commit_guard(commit, *, _state=state, _cmd=cmd, _receipt=receipt):
+                if threading.get_ident() != _state["owner_thread"]:
+                    raise CommandGuardInactiveError(f"command {_cmd!r} commit guard must run on the control thread")
+                with _state["lock"]:
+                    if not _state["open"]:
+                        raise CommandGuardInactiveError(f"command {_cmd!r} commit guard is no longer active")
+                    if _state["committed"] or _state["committing"]:
+                        raise CommandGuardReuseError(f"command {_cmd!r} commit guard may only successfully commit once")
+                    if _receipt is None:
+                        _state["committing"] = True
+                        try:
+                            commit()
+                        except BaseException as exc:
+                            _state["commit_error"] = exc
+                            _state["committing"] = False
+                            raise
+                        _state["committing"] = False
+                        _state["committed"] = True
+                    else:
+                        if not _state["receipt_lock_held"]:
+                            _receipt.lock.acquire()
+                        try:
+                            self._require_active_receipt(_receipt, _cmd)
+                            _state["precommit_error"] = None
+                            _state["committing"] = True
+                            # Once commit starts, keep the caller behind this lock until the final receipt.
+                            _state["receipt_lock_held"] = True
+                            commit()
+                            _state["committing"] = False
+                            _state["committed"] = True
+                        except BaseException as exc:
+                            if _state["committing"]:
+                                _state["commit_error"] = exc
+                            elif _state["commit_error"] is None:
+                                _state["precommit_error"] = exc
+                            _state["committing"] = False
+                            if not _state["receipt_lock_held"]:
+                                _receipt.lock.release()
+                            raise
+
+            def complete(error=None, *, _state=state, _receipt=receipt):
+                with _state["lock"]:
+                    _state["open"] = False
+                if _receipt is None:
+                    return
+                try:
+                    self._complete_receipt(_receipt, error)
+                finally:
+                    if _state["receipt_lock_held"]:
+                        _state["receipt_lock_held"] = False
+                        _receipt.lock.release()
+
+            def execution_error(error):
+                worker_error = CommandExecutionError(str(error))
+                worker_error.__cause__ = error
+                return worker_error
+
             try:
+                if receipt is not None:
+                    with receipt.lock:
+                        self._require_active_receipt(receipt, cmd)
                 if cmd == "reset":
                     self.robot.reset()
                 elif cmd == "execute":
-                    self.robot.execute(payload)
+                    self.robot.execute(payload, commit_guard=commit_guard)
+                    with state["lock"]:
+                        state["open"] = False
+                        committed = state["committed"]
+                        commit_error = state["commit_error"]
+                        precommit_error = state["precommit_error"]
+                    if receipt is not None and not committed:
+                        if commit_error is not None:
+                            raise execution_error(commit_error)
+                        if precommit_error is not None:
+                            raise precommit_error
+                        raise TypeError("execute did not invoke commit_guard")
                 elif cmd == "rollout":
-                    if not self.robot.rollout(payload):
-                        # 遥操作中：推理让位（预期状态，只记日志，不置 last_error / 不影响 health）
+                    ok = self.robot.rollout(payload, commit_guard=commit_guard)
+                    with state["lock"]:
+                        state["open"] = False
+                        committed = state["committed"]
+                        commit_error = state["commit_error"]
+                        precommit_error = state["precommit_error"]
+                    if receipt is not None and not committed and commit_error is not None:
+                        raise execution_error(commit_error)
+                    if receipt is not None and precommit_error is not None:
+                        raise precommit_error
+                    if not ok:
+                        if committed:
+                            raise TypeError("rollout returned False after commit_guard was invoked")
+                        completion_error = TakeoverActiveError("teleop (human takeover) active: rollout refused")
                         debug_print(self.robot.name, "rollout ignored: teleop (human takeover) active.", "WARNING")
+                    elif receipt is not None and not committed:
+                        raise TypeError("rollout did not invoke commit_guard")
                 elif cmd == "safe_stop":
                     self.robot.safe_stop()
                 elif cmd == "teleop":
@@ -389,15 +561,51 @@ class BaseEnv:
                     if not enabled:
                         self.robot.disable_teleop()
                     elif mode:
-                        self.robot.enable_teleop(mode)  # 显式模式（delta = 人工接管）
+                        self.robot.enable_teleop(mode)
                     else:
-                        self.robot.enable_teleop()  # 缺省 absolute（兼容只发 enabled 的调用方）
+                        self.robot.enable_teleop()
                 else:
                     debug_print(self.robot.name, f"unknown command '{cmd}' ignored", "WARNING")
-            except Exception as exc:  # noqa: BLE001 单条命令失败不阻断其余
-                # 存字符串：health 的 detail 是 str 字段，存异常对象会在序列化时丢成 {}
+            except CommandDeadlineExceeded as exc:
+                with state["lock"]:
+                    committed = state["committed"]
+                    commit_error = state["commit_error"]
+                if committed or commit_error is not None:
+                    failure = exc if committed else commit_error
+                    self.last_error = f"command '{cmd}' failed: {failure}"
+                    debug_print(self.robot.name, f"command '{cmd}' failed: {failure}", "ERROR")
+                    complete(execution_error(failure))
+                else:
+                    debug_print(self.robot.name, f"command '{cmd}' dropped: caller deadline exceeded", "WARNING")
+                    complete(exc)
+            except ValueError as exc:
+                with state["lock"]:
+                    committed = state["committed"]
+                    commit_error = state["commit_error"]
+                if receipt is not None and not committed and commit_error is None:
+                    debug_print(self.robot.name, f"command '{cmd}' rejected: {exc} (target unchanged)", "WARNING")
+                    complete(exc)
+                else:
+                    failure = commit_error if not committed and commit_error is not None else exc
+                    self.last_error = f"command '{cmd}' failed: {failure}"
+                    debug_print(self.robot.name, f"command '{cmd}' failed: {failure}", "ERROR")
+                    complete(execution_error(failure))
+            except Exception as exc:  # noqa: BLE001
+                with state["lock"]:
+                    commit_error = state["commit_error"]
+                failure = execution_error(exc) if commit_error is exc else exc
                 self.last_error = f"command '{cmd}' failed: {exc}"
                 debug_print(self.robot.name, f"command '{cmd}' failed: {exc}", "ERROR")
+                complete(failure)
+            except BaseException as exc:  # noqa: BLE001
+                self.last_error = f"command '{cmd}' failed: {exc}"
+                complete(exc)
+                raise
+            else:
+                complete(completion_error)
+            finally:
+                with state["lock"]:
+                    state["open"] = False
 
     def _drain_capture_commands(self):
         """取出本拍所有待执行采集指令（观测线程内，collector 单写者）。"""

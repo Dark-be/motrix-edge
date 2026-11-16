@@ -56,7 +56,7 @@ import cv2
 import numpy as np
 import uvicorn
 from config import get_log_dir
-from env.base_env import TakeoverActiveError
+from env.base_env import CommandDeadlineExceeded, CommandReplyTimeout, TakeoverActiveError
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from utils.data_handler import debug_print, file_log_enabled
@@ -170,7 +170,7 @@ _DEFAULT_PORT = 8090  # 对齐 Edge 侧 adapter.SDK_URL
 
 
 class ActionRequest(BaseModel):
-    action: list[float] = Field(..., description="动作 [左6关节, 左夹爪, 右6关节, 右夹爪]")
+    action: list[float] = Field(..., description="动作向量，布局和维度由机器人声明")
     action_space: str = Field(
         default=DEFAULT_ACTION_SPACE,
         description="动作语义；当前仅 joint，cartesian_pose 在机器人侧 IK 落地后开放",
@@ -388,6 +388,12 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             env.robot_execute(req.action)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+        except CommandDeadlineExceeded as e:
+            raise HTTPException(status_code=504, detail="robot command expired before commit") from e
+        except CommandReplyTimeout as e:
+            raise HTTPException(status_code=504, detail="robot command timed out") from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail="robot command failed") from e
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     def _require_supported_action_space(action_space: str) -> None:
@@ -417,6 +423,12 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             raise HTTPException(status_code=422, detail=str(e))
         except TakeoverActiveError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
+        except CommandDeadlineExceeded as e:
+            raise HTTPException(status_code=504, detail="robot command expired before commit") from e
+        except CommandReplyTimeout as e:
+            raise HTTPException(status_code=504, detail="robot command timed out") from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail="robot command failed") from e
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     @app.post(PATH_TELEOP)

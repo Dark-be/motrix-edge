@@ -21,7 +21,7 @@ robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot s
 
 ```mermaid
 flowchart LR
-    H["HTTP 线程（server handler）<br/>只入队 / 只读缓存"] -->|运动指令| Q1["commands 队列"]
+    H["HTTP 线程（server handler）<br/>运动指令入队并等待回执 / 只读缓存"] -->|运动指令| Q1["commands 队列"]
     H -->|采集指令| Q2["capture_commands 队列"]
     H -->|只读| OBS[("env.observation")]
     subgraph ENV["BaseEnv 双线程"]
@@ -34,8 +34,8 @@ flowchart LR
     OB -->|"collect()"| COL["collector：MCAP 流式落盘"]
 ```
 
--   **HTTP 线程**（server handler）只做两件事：把指令入队、读 env 缓存（`observe()` / `health()` /
-    `capture_status()`），不直接碰 robot 与 collector。
+-   **HTTP 线程**（server handler）把 `execute` / `rollout` 入队并等待控制线程同步回执（不直接碰
+    robot），读取 env 缓存（`observe()` / `health()` / `capture_status()`）；其它控制指令仍只入队。
 -   **控制线程**：消费运动指令 → `robot.step()` 限速接近 target → `robot.sample_state()` 采样机械臂状态。
     `step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
     不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
@@ -160,7 +160,9 @@ flowchart LR
 
 ## 与 Edge 的交互
 
--   控制面：Edge adapter 经 `/v1/*` 调用 env 的 `robot_*` / `capture_*` 方法，方法本身只入队并立即返回。
+-   控制面：Edge adapter 经 `/v1/*` 调用 env 的 `robot_*` / `capture_*` 方法。`execute` / `rollout`
+    等待 `MOTION_REPLY_TIMEOUT` 常量定义的同步回执，采集、reset、teleop、safe_stop 仍只入队并立即返回。该常量约束从命令入队到目标提交开始的总预算（包括排队和提交前的动作准备）；目标提交开始后，为保证动作方法的最终错误仍能回传，调用方会继续等待同步动作方法返回，极慢或卡死的自定义动作可能使请求
+    超过该常量。异步提交、取消和回收语义见后续 issue #75。
 -   观测面：共享内存由 server 在 `on_frame` 回调中发布，发布频率等于观测线程频率；env 不碰共享内存。
 -   健康面：`/v1/health` 的 `control_hz` / `measured_hz` 由 env 提供，字段契约单点定义在
     `motrix_edge.adapter.http_contract`。

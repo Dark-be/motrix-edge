@@ -67,18 +67,20 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 
 职责面与「角色」一一对应：
 
+经适配器共享 HTTP 客户端转发的指令共用客户端超时，由各适配器的 `HTTP_TIMEOUT` 类常量定义（当前实现为 3 秒）。
+
 | 职责面          | 方法                                 | 说明                                                                                                                                                               |
 | --------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | discover/health | `health()`                           | 健康检查；实时 `GET /v1/health`，缓存 `running`，包含 `control_hz` / `measured_hz`；新版 SDK 的 `enabled` / `mode` 用于纠正遥操作本地镜像，旧 SDK 缺字段时保留镜像 |
 |                 | `release()`                          | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                                    |
 | capabilities    | `capabilities`（属性）               | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                                       |
 | observe         | `observe()`                          | 读取**最新观测缓存**（JPEG 图像 + qpos + action；机器人声明支持时含 pose）；**不推进 / 不影响运行**                                                                |
-| execute         | `execute(action)`                    | 直接下发 raw 动作（立即执行）                                                                                                                                      |
+| execute         | `execute(action)`                    | 直接下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                                                              |
 | teleop          | `set_teleop(enabled, mode=None)`     | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False`                |
 | capture status  | `capture_status()`                   | 采集状态：运行位（是否正在采集）+ 元信息（`meta`）+ 数据目录（默认 None）                                                                                          |
 | capture sync    | `sync_capture_meta(meta)`            | 把采集元信息同步到进程（保存一轮数据时附加）；默认 no-op                                                                                                           |
 | capture episode | `start_capture()` / `end_capture()`  | 通知进程开始 / 结束一轮采集（episode）；默认 no-op                                                                                                                 |
-| rollout         | `rollout(action, action_space=None)` | 推理闭环：接收模型 action 经 HTTP 转发进程（`action_space` 声明动作语义）；遥操作中进程拒收 → 返回 `False`                                                         |
+| rollout         | `rollout(action, action_space=None)` | 推理闭环：接收模型 action 经 HTTP 转发进程并等待最终同步回执（`action_space` 声明动作语义）；遥操作中进程拒收 → 返回 `False`                                       |
 | safe_stop       | `safe_stop()`                        | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                                  |
 | 生命周期辅助    | `reset()`                            | 程序复位到 home（非阻塞）                                                                                                                                          |
 

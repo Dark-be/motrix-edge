@@ -423,7 +423,7 @@ class RobotAdapter(ABC):
     # ---- execute（执行动作指令）-----------------------------------------------
     @abstractmethod
     def execute(self, action: Action) -> None:
-        """直接下发一维 array-like 动作指令（raw 指令，立即执行）。"""
+        """下发一维 array-like raw 动作指令并等待机器人进程发布最终同步回执。"""
         raise NotImplementedError
 
     # ---- teleop（遥操作 / 人工接管）-------------------------------------------
@@ -480,7 +480,7 @@ class RobotAdapter(ABC):
     # ---- rollout（推理闭环，被推理任务消费）-----------------------------------
     @abstractmethod
     def rollout(self, action: Action, action_space: ActionSpace | str | None = None) -> bool:
-        """接收一维 array-like 模型动作，按 capabilities.action_dim 解析并推进一帧。
+        """接收一维 array-like 模型动作，按 capabilities.action_dim 解析并等待最终同步回执。
 
         ``action_space`` = 动作语义（缺省 / ``None`` → ``ActionSpace.JOINT``，与仅下发关节
         动作的调用方等价）；不在本适配器 ``ACTION_SPACES`` 内的空间 → ``ValueError``
@@ -488,7 +488,7 @@ class RobotAdapter(ABC):
 
         返回是否**已下发**：``False`` = 进程侧拒绝本拍（遥操作 / 人工接管中，见
         `wiki/design/robot_pipeline_teleop.md`），调用方应跳过本拍、下拍重试（遥操作关闭后
-        自动恢复）；``True`` / 无返回（旧实现）均视为已下发。
+        自动恢复）；``True`` 表示目标已提交，``True`` / 无返回（旧实现）均视为已下发。
         """
         raise NotImplementedError
 

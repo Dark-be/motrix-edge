@@ -332,13 +332,19 @@ class BaseRobot:
         )
         self._gripper_target_clipped = False
 
-    def execute(self, action: np.ndarray):
-        """直接下发兼容动作：逐臂 ``[joint..., gripper]`` → 内部分段目标。"""
-        self._set_interleaved_target(action)
-        self.disable_teleop()  # 完整校验并写入目标后才交回程控
+    def execute(self, action: np.ndarray, *, commit_guard):
+        """准备动作并通过同步 guard 一次性提交目标。"""
+        target, clipped = self._prepare_interleaved_target(action)
 
-    def _set_interleaved_target(self, action: np.ndarray) -> None:
-        """把公开逐臂交错动作转换为内部分段目标，不改变遥操作开关。"""
+        def commit_target():
+            self._warn_gripper_clipped(action, clipped)
+            self._commit_interleaved_target(target, clipped)
+
+        commit_guard(commit_target)
+        self.disable_teleop()
+
+    def _prepare_interleaved_target(self, action: np.ndarray) -> tuple[np.ndarray, bool]:
+        """校验并构造交错动作对应的内部目标，不产生机器人状态副作用。"""
         action = np.asarray(action, dtype=np.float64)
         if action.shape != (self.action_dim(),):
             raise ValueError(f"{self.name}: action shape {action.shape} != ({self.action_dim()},)")
@@ -347,10 +353,24 @@ class BaseRobot:
             raise ValueError(f"{self.name}: action must contain only finite values")
         clipped = np.clip(gripper, 0.0, 1.0)
         is_clipped = not np.array_equal(clipped, gripper)
-        if is_clipped and not self._gripper_target_clipped:
+        return np.concatenate([joints, clipped]), is_clipped
+
+    def _set_interleaved_target(self, action: np.ndarray) -> None:
+        """把公开逐臂交错动作转换为内部分段目标，不改变遥操作开关。"""
+        target, is_clipped = self._prepare_interleaved_target(action)
+        self._warn_gripper_clipped(action, is_clipped)
+        self._commit_interleaved_target(target, is_clipped)
+
+    def _warn_gripper_clipped(self, action: np.ndarray, clipped: bool) -> None:
+        """Warn once while an interleaved gripper target remains outside [0, 1]."""
+        if clipped and not self._gripper_target_clipped:
+            _, gripper = self.split_state(np.asarray(action, dtype=np.float64))
             debug_print(self.name, f"gripper target clipped to [0, 1]: {gripper.tolist()}", "WARNING")
+
+    def _commit_interleaved_target(self, target: np.ndarray, is_clipped: bool) -> None:
+        """Write a prepared target and its clipping state at the side-effect boundary."""
+        self.target_action = target
         self._gripper_target_clipped = is_clipped
-        self.target_action = np.concatenate([joints, clipped])
 
     def set_target_action(self, target_action: np.ndarray | None) -> None:
         """兼容旧 Python 调用：写公开逐臂交错目标；``None`` 清空目标。
@@ -364,17 +384,12 @@ class BaseRobot:
             return
         self._set_interleaved_target(target_action)
 
-    def rollout(self, action: np.ndarray) -> bool:
-        """推理闭环：**遥操作（人工接管）进行中则拒绝**（返回 False）。
-
-        遥操作开启即视为人工接管（不区分 ``absolute`` / ``delta``）：从臂 target 由人工决定，
-        推理下发必须让位——本方法**不改 target、也不退出遥操作**（与 ``execute()`` 的「程控抢回」
-        相反），遥操作关闭（``disable_teleop()``）后自动恢复。
-        """
+    def rollout(self, action: np.ndarray, *, commit_guard) -> bool:
+        """推理闭环：遥操作期间拒绝，否则同步提交动作。"""
         if self.teleop_enabled:
             debug_print(self.name, "rollout refused: teleop (human takeover) active.", "WARNING")
             return False
-        self.execute(action)
+        self.execute(action, commit_guard=commit_guard)
         return True
 
     def safe_stop(self):

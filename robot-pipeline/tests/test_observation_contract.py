@@ -24,6 +24,10 @@ from robot.test_robot import TestRobot as VirtualTestRobot
 from server.contract_server import _robot_action_dim, _robot_observation_keys
 
 
+def _commit_now(commit):
+    commit()
+
+
 class _Robot(BaseRobot):
     JOINT = 2
     POSE = 6
@@ -453,7 +457,7 @@ def test_dual_arm_public_action_reaches_matching_controllers():
     robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
     public_action = np.array([0.05] * 6 + [0.25] + [-0.05] * 6 + [0.75])
 
-    robot.execute(public_action)
+    robot.execute(public_action, commit_guard=_commit_now)
     robot.step()
 
     np.testing.assert_allclose(robot.controllers["left_arm"].state["joint"], [0.05] * 6)
@@ -465,7 +469,7 @@ def test_dual_arm_public_action_reaches_matching_controllers():
 
 def test_step_supports_single_arm_layout():
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.2] * 6 + [0.5]))
+    robot.execute(np.array([0.2] * 6 + [0.5]), commit_guard=_commit_now)
 
     robot.step()
 
@@ -474,7 +478,7 @@ def test_step_supports_single_arm_layout():
 
 def test_public_action_reports_limited_command_actually_applied():
     robot = _SingleArmRobot()
-    robot.execute(np.array([1.0] * robot.JOINT + [0.5]))
+    robot.execute(np.array([1.0] * robot.JOINT + [0.5]), commit_guard=_commit_now)
 
     robot.step()
     state = robot.sample_state()
@@ -492,7 +496,7 @@ def test_public_action_reports_hardware_normalized_command():
             self.applied = action.copy()
 
     robot = NormalizingRobot()
-    robot.execute(np.array([0.2] * robot.JOINT + [0.1]))
+    robot.execute(np.array([0.2] * robot.JOINT + [0.1]), commit_guard=_commit_now)
 
     robot.step()
     state = robot.sample_state()
@@ -536,7 +540,7 @@ def test_teleop_maps_joint_and_gripper_segments_atomically(monkeypatch):
 )
 def test_teleop_ignores_invalid_segment_without_repeating_warning(monkeypatch, segment, invalid):
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]), commit_guard=_commit_now)
     expected = robot.target_action.copy()
     master = {"joint": np.zeros(robot.JOINT), "gripper": np.array([0.5])}
     master[segment] = invalid
@@ -557,7 +561,7 @@ def test_teleop_ignores_invalid_segment_without_repeating_warning(monkeypatch, s
 @pytest.mark.parametrize("missing", ["joint", "gripper"])
 def test_teleop_keeps_complete_target_when_one_segment_is_missing(monkeypatch, missing):
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]), commit_guard=_commit_now)
     expected = robot.target_action.copy()
     master = {"joint": np.zeros(robot.JOINT), "gripper": np.array([0.5])}
     master[missing] = None
@@ -612,15 +616,15 @@ def test_execute_clips_gripper_with_warning_without_mutating_public_action(monke
     warnings = []
     monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
 
-    robot.execute(action)
-    robot.execute(action)
+    robot.execute(action, commit_guard=_commit_now)
+    robot.execute(action, commit_guard=_commit_now)
 
     np.testing.assert_array_equal(action, [0.2] * robot.JOINT + [1.5])
     np.testing.assert_allclose(robot.target_action, [0.2] * robot.JOINT + [1.0])
     assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 1
 
-    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
-    robot.execute(action)
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]), commit_guard=_commit_now)
+    robot.execute(action, commit_guard=_commit_now)
     assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 2
 
 
@@ -631,19 +635,19 @@ def test_target_reset_starts_a_new_gripper_clipping_period(monkeypatch, operatio
     warnings = []
     monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
 
-    robot.execute(action)
+    robot.execute(action, commit_guard=_commit_now)
     if operation == "clear_target":
         robot.set_target_action(None)
     else:
         getattr(robot, operation)()
-    robot.execute(action)
+    robot.execute(action, commit_guard=_commit_now)
 
     assert len([args for args in warnings if "gripper target clipped" in str(args)]) == 2
 
 
 def test_step_rejects_invalid_initial_hardware_feedback(monkeypatch):
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.2] * robot.JOINT + [0.5]))
+    robot.execute(np.array([0.2] * robot.JOINT + [0.5]), commit_guard=_commit_now)
 
     monkeypatch.setattr(robot, "get_observation_joint", lambda: np.zeros(robot.JOINT - 1))
     monkeypatch.setattr(robot, "get_observation_gripper", lambda: np.zeros(robot.GRIPPER + 1))
@@ -661,7 +665,7 @@ def test_step_rejects_invalid_initial_hardware_feedback(monkeypatch):
 
 def test_failed_hardware_write_is_not_published_as_executed_action(monkeypatch):
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.3] * robot.JOINT + [0.5]))
+    robot.execute(np.array([0.3] * robot.JOINT + [0.5]), commit_guard=_commit_now)
     robot.step()
     np.testing.assert_allclose(robot.action, [0.1] * robot.JOINT + [0.5])
 
@@ -680,7 +684,7 @@ def test_failed_hardware_write_is_not_published_as_executed_action(monkeypatch):
 
 def test_delta_teleop_after_failed_write_anchors_to_hardware_state(monkeypatch):
     robot = _SingleArmRobot()
-    robot.execute(np.array([0.3] * robot.JOINT + [0.5]))
+    robot.execute(np.array([0.3] * robot.JOINT + [0.5]), commit_guard=_commit_now)
     robot.step()
     original_apply = robot._apply_action
 
@@ -759,12 +763,12 @@ def test_delta_anchor_is_not_partially_committed_when_hardware_read_fails(monkey
 def test_target_action_rejects_non_finite_values_without_poisoning_control_state():
     robot = _SingleArmRobot()
     valid = np.array([0.2] * robot.JOINT)
-    robot.execute(np.concatenate([valid, [0.5]]))
+    robot.execute(np.concatenate([valid, [0.5]]), commit_guard=_commit_now)
     expected = robot.target_action.copy()
 
     for invalid in (np.full(robot.action_dim(), np.nan), np.full(robot.action_dim(), np.inf)):
         try:
-            robot.execute(invalid)
+            robot.execute(invalid, commit_guard=_commit_now)
         except ValueError as exc:
             assert "finite" in str(exc)
         else:
