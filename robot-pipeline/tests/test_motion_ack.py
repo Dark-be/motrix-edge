@@ -901,6 +901,12 @@ def test_http_rollout_maps_takeover_to_conflict():
     assert response.status_code == 409
 
 
+def test_http_execute_does_not_expose_rollout_takeover_conflict():
+    with TestClient(create_app(_http_env(execute_error=TakeoverActiveError("teleop active")))) as client:
+        response = client.post("/v1/execute", json={"action": [1, 2]})
+    assert response.status_code == 500
+
+
 @pytest.mark.parametrize(
     ("error", "status"),
     [

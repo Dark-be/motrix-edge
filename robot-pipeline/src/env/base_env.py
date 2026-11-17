@@ -151,14 +151,10 @@ class BaseEnv:
     def _check_payload(self, action, *, layout=None, arms=None) -> None:
         """同步校验一条下发（HTTP 线程即时反馈，**不触碰 robot 状态**）。
 
-        省略 layout / arms 时沿用公开交错向量的兼容校验；显式 layout / arms 时交给
-        ``BaseRobot.plan_layout`` 校验维度 / 有限性 / 段名 / 作用域。两条路径都复用控制线程的
-        机器人校验内核，非法 → ``ValueError``（server 映射 422）。
+        无论省略还是显式传入 layout / arms，都交给 ``BaseRobot.plan_layout`` 统一校验维度、
+        有限性、段名与作用域；非法 → ``ValueError``（server 映射 422）。
         """
-        if layout is None and arms is None:
-            self.robot._prepare_interleaved_target(action)
-        else:
-            self.robot.plan_layout(action, layout, arms)
+        self.robot.plan_layout(action, layout, arms)
 
     def _queue_motion(self, command: str, payload, *, timeout: float = MOTION_REPLY_TIMEOUT) -> None:
         """运动命令入队；HTTP 契约可等待控制线程完成规划并取得真实错误。
@@ -194,6 +190,22 @@ class BaseEnv:
         """在真机目标提交前确认同步调用方仍在等待。"""
         if receipt is not None and (receipt.cancelled or time.monotonic() >= receipt.deadline):
             raise CommandDeadlineExceeded(f"command {command!r} expired before execution")
+
+    def _invoke_motion_action(self, command: str, payload, *, commit_guard):
+        """解析兼容载荷并调用对应机器人动作方法。"""
+        if isinstance(payload, dict):
+            action = payload["action"]
+            layout = payload.get("layout")
+            arms = payload.get("arms")
+        else:
+            # 布局契约前直接写控制队列的裸向量；仅作为内部兼容入口保留。
+            action, layout, arms = payload, None, None
+        options = {"commit_guard": commit_guard}
+        if layout is not None:
+            options["layout"] = layout
+        if arms is not None:
+            options["arms"] = arms
+        return getattr(self.robot, command)(action, **options)
 
     def robot_execute(self, flat_action, *, layout=None, arms=None):
         """直接下发动作指令并等待控制线程回执（同步校验维度 / 段名 / 作用域）。
@@ -532,18 +544,8 @@ class BaseEnv:
                         self._require_active_receipt(receipt, cmd)
                 if cmd == "reset":
                     self.robot.reset()
-                elif cmd == "execute":
-                    # 兼容布局契约前直接写入控制队列的裸动作向量；新生产方统一发送 dict。
-                    if isinstance(payload, dict):
-                        action = payload["action"]
-                        layout = payload.get("layout")
-                        arms = payload.get("arms")
-                    else:
-                        action, layout, arms = payload, None, None
-                    if layout is None and arms is None:
-                        self.robot.execute(action, commit_guard=commit_guard)
-                    else:
-                        self.robot.execute(action, layout=layout, arms=arms, commit_guard=commit_guard)
+                elif cmd in ("execute", "rollout"):
+                    result = self._invoke_motion_action(cmd, payload, commit_guard=commit_guard)
                     with state["lock"]:
                         state["open"] = False
                         committed = state["committed"]
@@ -554,29 +556,10 @@ class BaseEnv:
                             raise execution_error(commit_error)
                         if precommit_error is not None:
                             raise precommit_error
-                        raise TypeError("execute did not invoke commit_guard")
-                elif cmd == "rollout":
-                    # 同 execute：保留旧的直接队列调用入口，layout/arms 均按缺省解释。
-                    if isinstance(payload, dict):
-                        action = payload["action"]
-                        layout = payload.get("layout")
-                        arms = payload.get("arms")
-                    else:
-                        action, layout, arms = payload, None, None
-                    if layout is None and arms is None:
-                        ok = self.robot.rollout(action, commit_guard=commit_guard)
-                    else:
-                        ok = self.robot.rollout(action, layout=layout, arms=arms, commit_guard=commit_guard)
-                    with state["lock"]:
-                        state["open"] = False
-                        committed = state["committed"]
-                        commit_error = state["commit_error"]
-                        precommit_error = state["precommit_error"]
-                    if receipt is not None and not committed and commit_error is not None:
-                        raise execution_error(commit_error)
-                    if receipt is not None and precommit_error is not None:
-                        raise precommit_error
-                    if not ok:
+                    if cmd == "execute":
+                        if receipt is not None and not committed:
+                            raise TypeError("execute did not invoke commit_guard")
+                    elif not result:
                         if committed:
                             raise TypeError("rollout returned False after commit_guard was invoked")
                         completion_error = TakeoverActiveError("teleop (human takeover) active: rollout refused")

@@ -428,17 +428,25 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             raise HTTPException(status_code=500, detail=str(e))
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
-    def _apply_action(req: ActionRequest) -> dict:
+    def _action_options(req: ActionRequest) -> dict:
+        options = {}
+        if req.layout is not None:
+            options["layout"] = req.layout
+        if req.arms is not None:
+            options["arms"] = req.arms
+        return options
+
+    def _apply_action(req: ActionRequest, handler, *, takeover_conflict: bool = False) -> dict:
+        """执行同步运动命令并统一映射公共 HTTP 错误。"""
         _require_ready()
         try:
-            options = {}
-            if req.layout is not None:
-                options["layout"] = req.layout
-            if req.arms is not None:
-                options["arms"] = req.arms
-            env.robot_execute(req.action, **options)
+            handler(req.action, **_action_options(req))
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
+        except TakeoverActiveError as e:
+            if takeover_conflict:
+                raise HTTPException(status_code=409, detail=str(e)) from e
+            raise HTTPException(status_code=500, detail="robot command failed") from e
         except CommandDeadlineExceeded as e:
             raise HTTPException(status_code=504, detail="robot command expired before commit") from e
         except CommandReplyTimeout as e:
@@ -450,7 +458,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     @app.post(PATH_EXECUTE)
     def execute(req: ActionRequest):
         """直接下发 raw 动作（与 rollout 一样只修改唯一目标，主循环限速跟踪）。"""
-        return _apply_action(req)
+        return _apply_action(req, env.robot_execute)
 
     @app.post(PATH_ROLLOUT)
     def rollout(req: ActionRequest):
@@ -460,25 +468,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         相反：被拒的 rollout 不会结束遥操作）；Edge 侧 adapter 据此跳过本拍，遥操作关闭后自动恢复。
         ``layout`` / ``arms`` 语义同 ``/v1/execute``。
         """
-        _require_ready()
-        try:
-            options = {}
-            if req.layout is not None:
-                options["layout"] = req.layout
-            if req.arms is not None:
-                options["arms"] = req.arms
-            env.robot_rollout(req.action, **options)
-        except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
-        except TakeoverActiveError as e:
-            raise HTTPException(status_code=409, detail=str(e)) from e
-        except CommandDeadlineExceeded as e:
-            raise HTTPException(status_code=504, detail="robot command expired before commit") from e
-        except CommandReplyTimeout as e:
-            raise HTTPException(status_code=504, detail="robot command timed out") from e
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail="robot command failed") from e
-        return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
+        return _apply_action(req, env.robot_rollout, takeover_conflict=True)
 
     @app.post(PATH_TELEOP)
     def teleop(req: TeleopRequest):

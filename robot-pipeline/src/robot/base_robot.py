@@ -476,13 +476,19 @@ class BaseRobot:
     ) -> None:
         """按 layout 和 arms 原子覆盖内部关节/夹爪目标段。"""
         plan = self.plan_layout(action, layout, arms)
-        target = self._target_snapshot()
         offsets = {}
         cursor = 0
         for kind, dim in plan.segments:
             offsets[kind] = (cursor, dim)
             cursor += dim
         names = self.state_arms()
+        covers_complete_target = set(plan.scope) == set(names) and set(offsets) == {
+            self.ACTION_SPACE_JOINT,
+            self.ACTION_SPACE_GRIPPER,
+        }
+        target = (
+            np.empty(self.JOINT + self.GRIPPER, dtype=np.float64) if covers_complete_target else self._target_snapshot()
+        )
         per_arm = self.state_value_dim_per_arm()
         gripper_values = None
         clipped_values = None
@@ -526,15 +532,7 @@ class BaseRobot:
         commit_guard: CommitGuard,
     ):
         """直接下发动作；未指定 layout/arms 时保留公开交错向量兼容入口。"""
-        if layout is None and arms is None:
-            target, gripper = self._prepare_interleaved_target(action)
-
-            def commit_target():
-                self._commit_interleaved_target(target, gripper)
-
-            commit_guard(commit_target)
-        else:
-            self.apply_layout(action, layout, arms, commit_guard=commit_guard)
+        self.apply_layout(action, layout, arms, commit_guard=commit_guard)
         self.disable_teleop()  # 完整校验并写入目标后才交回程控
 
     def _prepare_interleaved_target(self, action: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

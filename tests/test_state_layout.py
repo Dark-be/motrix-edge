@@ -273,6 +273,17 @@ def test_omitted_layout_keeps_interleaved_joint_gripper_contract(dual_piper):
     assert robot.target_action.tolist() == pytest.approx([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0.25, 0.75])
 
 
+@pytest.mark.parametrize("layout", [None, "joint+gripper"])
+def test_complete_combined_target_does_not_read_existing_state(dual_piper, monkeypatch, layout):
+    robot = _robot(dual_piper)
+    action = [1, 2, 3, 4, 5, 6, 0.25, 7, 8, 9, 10, 11, 12, 0.75]
+    monkeypatch.setattr(robot, "_target_snapshot", lambda: pytest.fail("complete target must not read old state"))
+
+    robot.execute(action, layout=layout, commit_guard=_commit_now)
+
+    assert robot.target_action.tolist() == pytest.approx([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0.25, 0.75])
+
+
 def test_omitted_layout_with_arm_scope_uses_joint_gripper_blocks(dual_piper):
     robot = _robot(dual_piper)
     robot.target_action = np.concatenate([np.arange(12, dtype=np.float64), [0.2, 0.8]])
