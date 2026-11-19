@@ -489,7 +489,7 @@ class _FakeExecAdapter:
             raise self.reset_error
         self.reset_calls += 1
 
-    def execute(self, action):
+    def execute(self, action, *, layout=None, arms=None):
         if self.execute_error is not None:
             raise self.execute_error
         self.executed.append(action)
@@ -618,7 +618,7 @@ def test_robot_execute_rejected_when_adapter_dim_mismatch():
     """robot execute：adapter.execute 维度校验失败 → 回执 rejected（异常不外泄）。"""
 
     class _DimAdapter(_FakeExecAdapter):
-        def execute(self, action):
+        def execute(self, action, *, layout=None, arms=None):
             if len(action) != 14:
                 raise ValueError(f"execute action dim {len(action)} != action_dim 14")
             self.executed.append(action)

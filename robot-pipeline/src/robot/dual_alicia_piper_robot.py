@@ -15,8 +15,8 @@
 """DualAliciaPiperRobot —— Alicia 主手 + Piper 从手 + 3 相机的真实双臂机器人。
 
 **机器人类只做两件事**：装配硬件（``connect`` / ``disconnect``）与**取数 / 转发关节和夹爪目标**。
-当前发布同拍 FK 位姿观测，但不声明 ``pose`` / ``pose_delta`` 动作空间。布局由类常量固定，当前复用
-``DualPiperAdapter`` 契约。
+当前发布同拍 FK 位姿观测，但不声明 ``pose`` / ``pose_delta`` 动作空间。Edge 侧由
+``DualAliciaPiperAdapter`` 承接（仅 ``joint`` / ``gripper``），SHM 观测布局与 dual_piper 相同。
 
 遥操作：``teleop_enabled`` 默认 False（adapter 通讯控制中暂时均处于 false）；
 ``_get_teleop_target()`` / ``_get_teleop_gripper()`` 分别返回 master 主手的关节与夹爪段。
@@ -37,8 +37,8 @@ from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
 
 class DualAliciaPiperRobot(BaseRobot):
     NAME = "dual_alicia_piper"
-    # 独立 Edge adapter 在下一层契约 MR 注册；本层暂沿用已存在的 dual_piper 类型，保证可独立部署。
-    ADAPTER_TYPE = "dual_piper"
+    # Alicia 主手 + Piper 从臂当前只实现关节 / 夹爪控制，不复用带笛卡尔能力的 dual_piper adapter。
+    ADAPTER_TYPE = "dual_alicia_piper"
     ROBOT_MODEL_ID = "dual-piper"
     ROBOT_MODEL_VERSION = "0.0.0"
     CAPABILITIES = {

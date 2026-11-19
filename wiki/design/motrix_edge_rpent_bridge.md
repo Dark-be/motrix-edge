@@ -2,8 +2,9 @@
 
 > **状态**：**实现整体待合入**——本文描述的 `/call` facade（`server/rpent/` 包 + `server/routes/rpent.py`
 > 路由）、`<scope>/<verb>` 命名、动作块布局转换与 `settle` 到位判定**只在开发分支**，
-> master 上不存在（`server/rpent/`、`tests/test_rpent.py` 均无）；它依赖的位姿动作链（`pose` / `pose_delta` / `pose_target`、
-> robot 侧 `kinematics`）同样待合入。因此文中的「已实现」一律指**本特性 MR 内的实现**。
+> master 上不存在（`server/rpent/`、`tests/test_rpent.py` 均无）。底层 robot 运动学以及 Edge 的
+> `pose` / `pose_delta` 布局已经具备；RPent 实现仍需补齐 `pose_target` 观测面与本文定义的 facade。
+> 因此文中的「已实现」一律指**本特性 MR 内的实现**。
 
 ## 摘要
 
@@ -102,9 +103,9 @@ flowchart LR
 | `env.get_observation`                 | `node.frame_manager` 观测帧（JPEG → uint8 RGB ndarray）                                           | 带 `states`（同帧 qpos）                                                                                       |
 | `env.get_robot_state`                 | qpos / pose / 每臂夹爪 + `wrapped_state_vector`                                                   | —                                                                                                              |
 | `env.reset`                           | 命令通道 `robot/reset`（含租约与回执）                                                            | 不隐式复位                                                                                                     |
-| `env.move_delta` / `env.rotate_delta` | `adapter.rollout(..., action_space=pose_delta)`                                                   | 增量交给机器人叠加在**关节段目标**上                                                                           |
-| `env.set_gripper`                     | `adapter.rollout(..., action_space=joint)`                                                        | 关节段取**目标**（`action`），只改夹爪位                                                                       |
-| `env.recover_joint_posture`           | `adapter.rollout(..., action_space=joint)`：每臂 `HOME["joint"]` + 保持夹爪                       | **已对齐**（无 `HOME["joint"]` 声明才退回 `adapter.reset()` 并标 `fallback`，见「与 RPent 客户端的形态对齐」） |
+| `env.move_delta` / `env.rotate_delta` | `adapter.rollout(..., layout="pose_delta", arms=[arm])`                                           | 增量交给机器人叠加在**关节段目标**上                                                                           |
+| `env.set_gripper`                     | `adapter.rollout(..., layout="gripper", arms=[arm])`                                              | 只改指定臂夹爪位，其余目标保持                                                                                 |
+| `env.recover_joint_posture`           | `adapter.rollout(..., layout="joint", arms=[arm])`：该臂 `HOME["joint"]`                          | **已对齐**（无 `HOME["joint"]` 声明才退回 `adapter.reset()` 并标 `fallback`，见「与 RPent 客户端的形态对齐」） |
 | `env.step`                            | 单帧 `adapter.rollout(...)` → gym 5 元组                                                          | 遥操作中拒拍 → `ok=false`                                                                                      |
 | `env.chunk_step`                      | 逐帧 `adapter.rollout(...)`（频率由 `server.rpent.step_hz` 定，null = 机器人上报的 `control_hz`） | 回 `observation` / `terminated` / `truncated`                                                                  |
 | `env.get_task_language`               | 推理会话的 `prompt`                                                                               | 无会话 → `null`                                                                                                |
@@ -135,13 +136,13 @@ RPent 的 `dual_franka` client 要求 `env.get_observation` 返回里带 `states
 
 ### 动作语义与单位的边界
 
-edge 的契约是 `action_space ∈ {joint, pose, pose_delta}` + `action_dim`（每臂一段；位姿每臂
-`xyz + rpy + 夹爪` = 7）。两条路径：
+edge 的契约是 `layout` + 可选 `arms`；能力面用 `action_dims` / `action_layouts` 自描述。值段与
+`gripper` 段彼此独立，可按需组合成 `joint+gripper` 等布局。两条路径：
 
 -   **原语路径**：`move_delta` / `rotate_delta` 只需 **xyz / rpy 标量** → edge 只下发 `pose_delta`
-    增量（**基准归机器人**，见下「增量原语的基准与到位判定」）；`set_gripper` 走 `joint`（关节段
-    取目标、只改夹爪位）。三者都不依赖动作布局，无歧义；
--   **`step` / `chunk_step` 路径**：默认要求块的布局与 `action_dim` 一致（不一致 → `ok=false`，
+    增量（**基准归机器人**，见下「增量原语的基准与到位判定」）；`set_gripper` 下发
+    `layout="gripper", arms=[arm]`，只改指定臂夹爪。三者都显式携带布局，无歧义；
+-   **`step` / `chunk_step` 路径**：默认要求块的布局与缺省 `action_dim` 一致（不一致 → `ok=false`，
     **不静默 reshape**）；若对方是自有布局，用下面的 `action_layout` 声明。
 
 其余约定：**夹爪** edge `[0, 1]`（每臂动作段最后一位）；**末端位姿**每臂 `xyz + rpy`（米 /
@@ -247,7 +248,8 @@ robots/motrix_edge/
 （也就没有 `observations/pose_target`）——`move_delta` / `rotate_delta` 会
 `ok=false kind=unsupported`、`settle` 回 `reached: null`，故 agent 启动就该拦。机器人侧需实现：
 `POSE = 12`（每臂 6 维 `xyz+rpy`、米/弧度）+ `get_observation_pose(joints=None)`（输入为不含夹爪的
-纯关节段，并与位姿解算使用**同一套运动学**；位姿动作设计文档随位姿动作 MR 合入）+
+纯关节段，并与位姿解算使用**同一套运动学**，详见
+[robot-pipeline 笛卡尔动作契约](./robot_pipeline_cartesian.md)）+
 `get_target_pose()`
 （= `FK(关节段目标)`：增量基准与上位判到位的参考）+ `POSE_FRAME`（与位姿下发同系，piper 为
 `flange`）。
@@ -406,7 +408,8 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
     落地（**只落 RPent 需要的子集**：`goto` / `move_rel` / `rotate_rel` / `gripper` / `recover` /
     `wait` / `stop`——完整清单与语义以 [边缘原语接口](./motrix_edge_primitives.md) 为准）；
 -   **Phase B**：`POST /call` facade（`env.*` / `healthz` 子集）+ `states` 键 +
-    meta 自描述（`action_dim` / `action_space` / `explicit_reset_only`）+ 外部动作块布局转换 +
+    meta 自描述（`action_dim` / `action_dims` / `action_layouts` / `explicit_reset_only`）+
+    外部动作块布局转换 +
     **到位等待（`settle` → `reached`）** + 每臂状态块 / `get_camera_meta` 自带
     `agent_observation` + 与 RPent 的端到端联调（`--env-endpoint` 指到 edge）；
 -   **Phase C**：socket 传输（多帧观测省 JSON 编解码）、真实任务联调记录（每臂状态块 /

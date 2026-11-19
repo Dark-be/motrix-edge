@@ -118,7 +118,6 @@ class _FakeAdapter:
         self.reset_error_after: int | None = None
         self.teleop_values: list[bool] = []
         self.teleop_calls: list[tuple[bool, str | None]] = []
-        self.rollout_spaces: list[str | None] = []
         self.teleop_refused = False  # True = 模拟 SDK 409（遥操作中）：rollout 本拍被拒
         self.rollout_error: Exception | None = None
         self.images = list(images) if images is not None else None  # 启用相机（adapter config 决定）
@@ -146,7 +145,7 @@ class _FakeAdapter:
             return next(self._observations, None)
         return {"observations/qpos": np.zeros(14, dtype=np.float32)}
 
-    def execute(self, action):
+    def execute(self, action, *, layout=None, arms=None):
         self.executed.append(action)
 
     def set_teleop(self, enabled, mode=None):
@@ -154,13 +153,12 @@ class _FakeAdapter:
         self.teleop_calls.append((bool(enabled), mode))
         self.teleop_refused = bool(enabled)
 
-    def rollout(self, action, action_space=None) -> bool:
+    def rollout(self, action, *, layout=None, arms=None) -> bool:
         if self.rollout_error is not None:
             raise self.rollout_error
         if self.teleop_refused:  # 模拟 SDK 409（遥操作 / 人工接管中）：本拍不下发
             return False
         self.executed.append(action)
-        self.rollout_spaces.append(None if action_space is None else str(action_space))
         return True
 
     def start_capture(self):

@@ -33,6 +33,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from motrix_edge.adapter.base import ActionSpace
+from motrix_edge.adapter.dual_alicia_piper_adapter import DualAliciaPiperAdapter
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _ROBOT_PIPELINE_SRC = _REPO_ROOT / "robot-pipeline" / "src"
 _QPOS = [0.0] * 12  # joint 空间：每臂 6 关节角 × 2 臂
@@ -214,6 +217,15 @@ def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_pi
         robot._apply_action(np.concatenate([np.zeros(12), [np.nan, 0.5]]))
 
     assert [left.gripper, right.gripper] == [1.0, 1.0]
+
+
+def test_dual_alicia_robot_binds_dedicated_non_cartesian_edge_adapter(dual_alicia_piper):
+    """robot discover 类型必须与不广告笛卡尔动作的 Edge adapter 精确配对。"""
+    robot_type = dual_alicia_piper.DualAliciaPiperRobot.ADAPTER_TYPE
+
+    assert robot_type == DualAliciaPiperAdapter.ADAPTER_TYPE == "dual_alicia_piper"
+    assert ActionSpace.POSE not in DualAliciaPiperAdapter.ACTION_SPACES
+    assert ActionSpace.POSE_DELTA not in DualAliciaPiperAdapter.ACTION_SPACES
 
 
 def test_dual_alicia_publishes_same_sample_pose_without_advertising_cartesian_actions(dual_alicia_piper, monkeypatch):

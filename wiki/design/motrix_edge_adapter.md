@@ -29,31 +29,31 @@ adapter/
 ├── shm_contract.py    # adapter ↔ SDK 进程的共享内存观测契约（ObsShmReader / ObsShmWriter）
 ├── http_shm_adapter.py    # HttpShmAdapter：HTTP 指令下行 + 共享内存观测上行的公共基类（行为全部在此）
 ├── test_adapter.py    # TestRobotAdapter（测试 / 无硬件联调；HttpShmAdapter 瘦子类）
-└── dual_piper_adapter.py  # DualPiperAdapter（双臂 Piper；HttpShmAdapter 瘦子类）
+├── dual_piper_adapter.py  # DualPiperAdapter（双臂 Piper；HttpShmAdapter 瘦子类）
+└── dual_alicia_piper_adapter.py # DualAliciaPiperAdapter（仅 joint / gripper 动作）
 ```
 
 ## 能力裁剪（启用臂 / 相机，RobotAdapter.configure）
 
 机器人**只运行一个进程 / 一个 adapter**（不新增单臂 adapter）：`configure()` 是 **`RobotAdapter`
 基类**的通用能力（`DualPiperAdapter` / `TestRobotAdapter` 声明臂布局后继承）。子类通过类常量声明
-**动作布局**（`ARM_NAMES` / `ARM_QPOS_SLICES` / `ACTION_DIM_PER_ARM` / `HOME_QPOS` /
-`DEFAULT_ENABLED_ARMS` / `IMAGES`），基类提供 `configure` / `_select_qpos` / `_expand_action`：
+**动作布局**（`ARM_NAMES` / `ACTION_SPACES` / `ACTION_DIM_PER_ARM` / `HOME` /
+`DEFAULT_ENABLED_ARMS` / `IMAGES`），基类提供 `configure` / `_select_arm_segments` / `_expand_layout`：
 
--   `enabled_arms`（left / right）：只启用部分臂时 `action_dim = 启用臂数 × ACTION_DIM_PER_ARM`；
-    `execute` / `rollout` 按启用臂数接收动作，**未启用臂动作用 `HOME_QPOS` 填充**（类常量定义，
-    不参与运行时配置）；`observe()` 只返回启用臂 qpos **与 action**（按物理顺序 `ARM_NAMES`
-    拼接，同一裁剪口径）。
+-   `enabled_arms`（left / right）：`action_dims` 按空间报告启用臂维度；兼容字段 `action_dim`
+    保持缺省 `joint+gripper` 布局。未显式传 `arms` 时，未启用臂用**同空间的 `HOME`**填充；
+    无安全 home 的空间（如 `pose`）拒绝隐式填充。显式传 `arms` 时未选臂由机器人保持。
 -   `enabled_cameras`：从 `IMAGES` 中挑选要暴露的相机（影响 `observe()` 与 `capabilities`）。
 -   无臂概念（`ARM_NAMES` 为空）的 adapter 忽略 `enabled_arms`；参数**原子校验**：未知臂 / 未知
     相机 / 空臂 → `ValueError`，当前能力不变。不重启、不新建连接；缺省（全臂 / 全相机）与未裁剪
     行为一致。
--   **会话进行中（采集 / 推理）拒绝变更**：`configure()` 立即改变 `action_dim` 与 `observe()`
+-   **会话进行中（采集 / 推理）拒绝变更**：`configure()` 立即改变 `action_dims` 与 `observe()`
     布局，episode 中途变化会让同一 episode 内 qpos / action 维度不一致（mcap 下游按固定维度
     解析），推理侧按旧维度下发的动作也会被维度校验拒绝——`POST /v1/adapters/config` 回 `409`、
     `adapter config set` 回 rejected；先 `session quit` 再改。
 -   查询：`adapter config current` / `GET /v1/adapters/current` 回执 adapter **实际生效**的启用臂 /
-    相机 / 动作维度 / home；**未绑定 → rejected / 404**（能力布局是 adapter 类常量、discover
-    不传，未绑定就没有机型信息——不猜、不回退某个 adapter 的默认）。
+    相机 / 动作维度 / 位姿坐标系 / home；**未绑定 → rejected / 404**（能力布局是 adapter 类常量、
+    discover 不传，未绑定就没有机型信息——不猜、不回退某个 adapter 的默认）。
 
 **运行时配置（不写 edge.yml）**：由命令 `adapter config set <json>` 或前端
 `POST /v1/adapters/config`（受控操作，须租约）设置，存于节点运行时状态 `adapter_config`，在
@@ -69,20 +69,20 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 
 经适配器共享 HTTP 客户端转发的指令共用客户端超时，由各适配器的 `HTTP_TIMEOUT` 类常量定义（当前实现为 3 秒）。
 
-| 职责面          | 方法                                 | 说明                                                                                                                                                               |
-| --------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| discover/health | `health()`                           | 健康检查；实时 `GET /v1/health`，缓存 `running`，包含 `control_hz` / `measured_hz`；新版 SDK 的 `enabled` / `mode` 用于纠正遥操作本地镜像，旧 SDK 缺字段时保留镜像 |
-|                 | `release()`                          | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                                    |
-| capabilities    | `capabilities`（属性）               | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                                       |
-| observe         | `observe()`                          | 读取**最新观测缓存**（JPEG 图像 + qpos + action；机器人声明支持时含 pose）；**不推进 / 不影响运行**                                                                |
-| execute         | `execute(action)`                    | 直接下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                                                              |
-| teleop          | `set_teleop(enabled, mode=None)`     | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False`                |
-| capture status  | `capture_status()`                   | 采集状态：运行位（是否正在采集）+ 元信息（`meta`）+ 数据目录（默认 None）                                                                                          |
-| capture sync    | `sync_capture_meta(meta)`            | 把采集元信息同步到进程（保存一轮数据时附加）；默认 no-op                                                                                                           |
-| capture episode | `start_capture()` / `end_capture()`  | 通知进程开始 / 结束一轮采集（episode）；默认 no-op                                                                                                                 |
-| rollout         | `rollout(action, action_space=None)` | 推理闭环：接收模型 action 经 HTTP 转发进程并等待最终同步回执（`action_space` 声明动作语义）；遥操作中进程拒收 → 返回 `False`                                       |
-| safe_stop       | `safe_stop()`                        | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                                  |
-| 生命周期辅助    | `reset()`                            | 程序复位到 home（非阻塞）                                                                                                                                          |
+| 职责面          | 方法                                      | 说明                                                                                                                                                               |
+| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| discover/health | `health()`                                | 健康检查；实时 `GET /v1/health`，缓存 `running`，包含 `control_hz` / `measured_hz`；新版 SDK 的 `enabled` / `mode` 用于纠正遥操作本地镜像，旧 SDK 缺字段时保留镜像 |
+|                 | `release()`                               | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                                    |
+| capabilities    | `capabilities`（属性）                    | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                                       |
+| observe         | `observe()`                               | 读取**最新观测缓存**（JPEG 图像 + qpos + action；机器人声明支持时含 pose）；**不推进 / 不影响运行**                                                                |
+| execute         | `execute(action, layout=None, arms=None)` | 按布局与可选臂作用域下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                                              |
+| teleop          | `set_teleop(enabled, mode=None)`          | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False`                |
+| capture status  | `capture_status()`                        | 采集状态：运行位（是否正在采集）+ 元信息（`meta`）+ 数据目录（默认 None）                                                                                          |
+| capture sync    | `sync_capture_meta(meta)`                 | 把采集元信息同步到进程（保存一轮数据时附加）；默认 no-op                                                                                                           |
+| capture episode | `start_capture()` / `end_capture()`       | 通知进程开始 / 结束一轮采集（episode）；默认 no-op                                                                                                                 |
+| rollout         | `rollout(action, layout=None, arms=None)` | 推理闭环：按布局与可选臂作用域转发 action 并等待最终同步回执；遥操作中进程拒收 → 返回 `False`                                                                      |
+| safe_stop       | `safe_stop()`                             | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                                  |
+| 生命周期辅助    | `reset()`                                 | 程序复位到 home（非阻塞）                                                                                                                                          |
 
 ### 观测键契约（standard_obs 键名）
 
@@ -105,12 +105,11 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 
 ### Edge ActionSpace 与机器人 layout
 
-`ActionSpace`（`base.py`）是 Edge 策略接口的兼容参数：调用方仍可使用
-`adapter.rollout(action, action_space=...)`，适配器先按自身 `ACTION_SPACES` 校验。当前具体适配器只
-接受 `joint`，其公开动作仍是历史的每臂「关节 + 夹爪」联合向量；HTTP 适配器将它显式转换为
-机器人进程的 `layout="joint+gripper"`，不再向进程传递 `action_space`。机器人进程的段语义与
-作用域只由下文的 `layout + arms` 契约定义。位姿动作须等 Edge producer、适配器转换和机器人侧 IK
-一起落地后再开放，不能只扩充能力声明。
+`ActionSpace`（`base.py`）定义 `joint` / `pose` / `pose_delta` / `gripper` 单段语义；组合布局用
+`+` 连接，书写顺序就是每臂块内顺序。adapter 的 `execute` / `rollout` 接受 `layout + arms`，
+按 `ACTION_SPACES`、每段维度和作用域校验后转发。现有双臂 adapter 未传 `layout` 时继续使用历史
+`joint+gripper`，兼容字段 `action_dim` 也保持 14 维；纯空间维度由 `action_dims` 明确报告。
+当前 Edge 命令层仍使用旧 `qpos` 入口，迁移由后续独立 MR 完成。
 
 设计取舍：
 
@@ -197,7 +196,9 @@ adapter:
 
 `layout` / `arms` 的请求语义、`action_layouts` 词表、历史缺省值与 422 错误行为统一见
 [robot-pipeline 下发动作布局契约](./robot_pipeline_action_layouts.md)，本文不再复述。该 robot HTTP
-契约已包含 `pose` / `pose_delta`；这不表示 Edge 公共动作 API 已暴露笛卡尔布局，后者属于独立边界。
+契约与 Edge adapter 公共动作 API 均已支持 `layout + arms`；具体机型是否暴露 `pose` /
+`pose_delta` 由其 `action_layouts` 能力声明决定。Edge command / policy 调用方仍使用历史入口，
+其迁移属于独立边界。
 
 -   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把观测（qpos + 目标
     action + raw RGB 图像）写入共享内存（`ObsShmWriter`），adapter 经 `ObsShmReader` 读取并
@@ -218,13 +219,17 @@ adapter:
 
 -   **HttpShmAdapter**（`http_shm_adapter.py`）：中间件型 adapter 的公共基类——指令经 HTTP
     下发到机器人进程、观测经共享内存读取（硬件与连接由进程自维护），实现 `RobotAdapter`
-    的全部契约方法。子类只声明形态常量：`ADAPTER_TYPE` / `ACTION_DIM` / `IMAGES`
-    （相机名 → 分辨率）/ `CAPABILITIES`，以及连接参数缺省值 `SDK_URL` / `SHM_NAME`。
--   **TestRobotAdapter**（`test_adapter.py`）：测试 / 无硬件联调；`ACTION_DIM` = 14，`IMAGES`
+    的全部契约方法。子类只声明形态常量：`ADAPTER_TYPE` / `ACTION_DIM_PER_ARM` /
+    `ACTION_SPACES` / `DEFAULT_LAYOUT` / `HOME` / `IMAGES`（相机名 → 分辨率）/
+    `CAPABILITIES`，以及连接参数缺省值 `SDK_URL` / `SHM_NAME`。
+-   **TestRobotAdapter**（`test_adapter.py`）：测试 / 无硬件联调；缺省 `joint+gripper` 为 14 维，`IMAGES`
     = cam_head / cam_left_wrist / cam_right_wrist（640×480），共享内存 `test_robot_obs`。
 -   **DualPiperAdapter**（`dual_piper_adapter.py`）：双臂 Piper（左右各 6 关节 + 夹爪 = 14）；
-    相机布局与能力同 TestRobotAdapter，共享内存 `dual_piper_obs`；真实承载端是同仓的
+    相机布局同 TestRobotAdapter，额外广告 `pose` / `pose_delta` 动作，共享内存
+    `dual_piper_obs`；真实承载端是同仓的
     [robot-pipeline](../../robot-pipeline/README.md)。
+-   **DualAliciaPiperAdapter**（`dual_alicia_piper_adapter.py`）：发布从臂 FK 实测位姿，但只广告
+    `joint` / `gripper` 动作；观测能力与下发能力独立，不暴露未实现的笛卡尔下发。
 
 ## 接入方式（外部 SDK / 包）
 

@@ -14,9 +14,8 @@ robot server 请求体只有三个字段：`action`（扁平值）、`layout`（
 公开交错动作向量）、`arms`（缺省全部臂）。
 **块内段序与臂序都写在请求/契约里**，不再依赖「先左后右」「每臂固定 7 维」这类习惯。
 
-当前 Edge adapter 为兼容既有调用，仍接收每臂固定 7 维的组合向量，但向 robot server
-显式标记为 `joint+gripper`。这里描述的布局规则是 robot server 的真实边界；Edge 公共 API
-尚未暴露完整的 layout / arms 能力，也不广告尚未贯通的 layout。
+Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真实贯通的布局与作用域。
+未传 `layout` 时仍缺省为 `joint+gripper`，兼容既有每臂 7 维的组合向量。
 
 收敛后下发只有一条入口：不另立端点（组合与作用域都写在请求里）、也不把一条 qpos 拆成两条命令
 （RPent 的「值段 + 夹爪段」就是一条 `layout="<space>+gripper"`）。
@@ -65,9 +64,12 @@ robot server 请求体只有三个字段：`action`（扁平值）、`layout`（
 -   **声明的 layout 集合由机器人的动作能力推出**：`ACTION_SPACES` 的每个单段 + 「值段 ×
     `gripper`」组合；组合的两种书写顺序都广播（如 `joint+gripper` 与 `gripper+joint`）。机器人
     未声明的 layout（如没接位姿却发 `pose+gripper`）→ 422 并附可用清单。
--   **机器人广播**：robot `/v1/discover` 声明 `action_layouts`（每项 = `{name, per_arm,
-segments}`）+ `state_arms`（物理臂序）。当前 Edge `GET /v1/adapters` 不转发这组能力，避免在
-    Edge 公共调用契约完整接入前提前广告。
+-   **能力广播**：robot `/v1/discover` 声明 `action_layouts`（每项 =
+    `{name, per_arm, segments}`）+ `state_arms`（物理臂序）；Edge adapter 使用同一词表。静态 `GET /v1/adapters`
+    公开各机型**缺省启用臂**对应的 `action_dims`，以及完整物理臂序 `state_arms` 与机型支持的
+    `action_layouts`；当前绑定实例按运行时启用臂裁剪后的 `action_dims` 由 `GET /v1/adapters/current`
+    返回。两个 Edge 能力端点都以 `pose_frame` 声明位姿动作与观测共用的坐标系，供调用方完成
+    运行时布局、作用域与坐标系校验。
 
 ### arms 作用域
 
@@ -122,14 +124,13 @@ apply_layout(action, layout, arms) -> None
 
 ## 落地
 
--   **请求契约**：robot HTTP `/v1/execute` / `/v1/rollout`、`BaseRobot.execute` / `rollout` 与
-    env 队列统一使用 `layout` + `arms`。当前 Edge adapter 仅把既有组合动作适配为
-    `joint+gripper`，公共方法尚未接受 layout / arms 参数。
+-   **请求契约**：robot HTTP `/v1/execute` / `/v1/rollout`、`BaseRobot.execute` / `rollout`、
+    env 队列与 Edge adapter 的 `execute()` / `rollout()` 统一使用 `layout` + `arms`。
 -   **写入内核单点**：`BaseRobot.plan_layout()` 校验（段名 / 维度 / 有限性 / 作用域）、
     `apply_layout()` 唯一写目标——`layout="joint+gripper"` 的关节与夹爪在**同一控制拍**落地。
--   **robot 旧入口不留别名**：robot HTTP 的 `action_space` 请求字段、`rollout_state()` 与
-    `POST /v1/rollout/state` 已删除，对旧键显式返回 422。Edge adapter 的 `action_space` 形参与
-    `_expand_action()` 仍是当前兼容入口。
+-   **旧入口不留别名**：robot HTTP 的 `action_space` 请求字段、`rollout_state()` 与
+    `POST /v1/rollout/state` 已删除，对旧键显式返回 422；Edge adapter 同样只接受 `layout`，
+    并由 `_expand_layout()` 统一完成维度、作用域与未启用臂展开校验。
 
 ## 为什么不是一个「动作空间」
 

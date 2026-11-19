@@ -19,14 +19,20 @@
 
 - **HTTP 指令下行**：``execute`` / ``rollout`` / ``safe_stop`` / ``reset`` /
   ``set_teleop`` / 采集回合控制；
-- **共享内存观测上行**：读取 qpos / action / 可选 pose 与 raw RGB 相机帧，编码图像为 Edge 契约的 JPEG；
+- **共享内存观测上行**：读取状态向量（``observations/qpos``，每臂「值 + 夹爪」）/ 目标向量
+  （``action``，同维同布局）/ 可选实测位姿（``observations/pose``）与 raw RGB 相机帧，
+  编码为 Edge 契约的 JPEG；
 - **状态查询**：``health`` 实时查询进程，``capture_status`` 查询采集状态（运行位 / 元信息 / 数据目录）。
 
 **子类只需声明类常量**（身份 / 能力 / 连接参数 / 臂布局 / 相机布局），本基类提供全部
 通用实现（``__init__`` + 指令 / 观测 / 状态方法）。身份与连接参数由 discover 解析传入
 （``name`` / ``endpoint`` / ``shm_name``，缺省回退类常量）；能力由类级常量定义；运行时可由
 Edge 配置（``adapter`` 段）裁剪——``configure()`` 只启用指定臂 / 相机，未启用臂动作用
-``HOME_QPOS`` 填充。
+``HOME[space]`` 填充（同空间，不会拿关节值当位姿发）。
+
+**位姿（末端）约定**：下发的位姿目标与读到的 ``observations/pose`` **必须同坐标系**
+（``POSE_FRAME``，如 ``flange`` / ``tcp``）。位姿按 ``xyz(3) + rpy(3)`` 每臂 6 维、单位
+**米 / 弧度**；SDK 的整数标度由机器人进程换算。
 """
 
 import cv2
@@ -39,7 +45,6 @@ from motrix_edge.adapter.base import (
     KEY_POSE,
     KEY_QPOS,
     Action,
-    ActionSpace,
     CaptureStatus,
     HealthStatus,
     RobotAdapter,
@@ -68,7 +73,6 @@ from motrix_edge.adapter.http_contract import (
     PATH_ROLLOUT,
     PATH_SAFE_STOP,
     PATH_TELEOP,
-    VALUE_LAYOUT_JOINT_GRIPPER,
 )
 from motrix_edge.adapter.shm_contract import ObsShmReader
 from motrix_edge.utils.data_handler import debug_print
@@ -93,14 +97,13 @@ class HttpShmAdapter(RobotAdapter):
           内存名）——discover 成功即可直接指令下发，不必与类常量保持一致；缺省（无
           discover，如进程内测试）回退类常量 ``SDK_URL`` / ``SHM_NAME``。
         - ``type`` 由类常量 ``ADAPTER_TYPE`` 确定（entry point 类型，用于实例化）。
-        - 能力（动作维度 / 位姿维度 / 相机布局）由类级常量定义；运行时经 ``configure()`` 应用 Edge
-          配置（只含启用臂 / 相机）；home 固定由类常量 ``HOME_QPOS`` 定义，**不参与运行时
-          配置**。
+        - 能力（动作维度 / 相机布局）由类级常量定义；运行时经 ``configure()`` 应用 Edge
+          配置（启用臂 / 相机）。
         """
         super().__init__(name=name, endpoint=endpoint, shm_name=shm_name)
         self.name = name or self.NAME
-        # 能力：类级常量（自包含，不随 discover 传输）。基类 __init__ 已初始化裁剪状态
-        # （enabled_arms / enabled_images / _home_qpos）；action_dim 为按启用臂推导的只读属性
+        # 能力：类级常量（自包含，不随 discover 传输）；基类 __init__ 已初始化
+        # enabled_arms / 各空间维度（action_dims）/ _home / images
         self.robot_model_id = self.ROBOT_MODEL_ID
         self.robot_model_version = self.ROBOT_MODEL_VERSION
         self._capabilities = dict(self.CAPABILITIES)
@@ -148,28 +151,21 @@ class HttpShmAdapter(RobotAdapter):
 
     # ---- capabilities ----------------------------------------------------------
     @property
-    def pose_dim(self) -> int:
-        """位姿观测维度（启用臂 × 每臂位姿维数；不提供位姿的适配器为 0）。"""
-        if not self.POSE_DIM_PER_ARM:
-            return 0
-        if not self.ARM_NAMES:
-            return int(self.POSE_DIM_PER_ARM)
-        return int(self.POSE_DIM_PER_ARM) * len(self.enabled_arms)
-
-    @property
     def capabilities(self) -> RobotCapabilities:
-        # 观测键 = ``observe()`` 实际返回的键（qpos + 进程侧实际执行 action + 位姿 + 启用相机），
-        # 随 configure 实时变化；顺序与 SHM 布局一致（qpos → action → pose → images），便于比对
+        # 状态键在前（qpos → action → 位姿），相机键在后。
         obs_keys = [KEY_QPOS, KEY_ACTION]
-        if self.pose_dim > 0:
-            obs_keys.append(KEY_POSE)  # 提供末端位姿（笛卡尔策略的观测输入）
-        obs_keys += [f"{CAMERA_PREFIX}{img}" for img in self.enabled_images]
+        if self.effective_pose_dim_per_arm() > 0:
+            # 位姿观测与位姿动作能力独立：只要机器人发布 FK 就声明实测位姿。
+            obs_keys.append(KEY_POSE)
+        obs_keys += [f"{CAMERA_PREFIX}{img}" for img in self.images]
         return RobotCapabilities(
             robot_model_id=self.robot_model_id,
             robot_model_version=self.robot_model_version,
             action_dim=self.action_dim,
+            action_dims=dict(self.action_dims),
             action_spaces=[space.value for space in self.ACTION_SPACES],
             pose_dim=self.pose_dim,
+            pose_frame=self.POSE_FRAME,
             observation_keys=obs_keys,
             capabilities=dict(self._capabilities),
         )
@@ -208,23 +204,25 @@ class HttpShmAdapter(RobotAdapter):
         response = self._client().post(PATH_RESET)
         response.raise_for_status()
 
-    def execute(self, action: Action) -> None:
+    def execute(
+        self,
+        action: Action,
+        *,
+        layout: str | None = None,
+        arms: list[str] | None = None,
+    ) -> None:
         """直接下发动作指令（raw）：本地记录 + HTTP 转发 SDK 进程。
 
-        经 ``_expand_action`` 校验维度（启用臂数）并把动作展开回完整空间（未启用臂 home
-        填充）再发送。
+        经 ``_expand_layout`` 校验（必要时按 HOME 展开未启用臂）后发送；body 带 ``layout``
+        （每臂块的段序列）与有臂 adapter 解析后的 ``arms``（同时固定动作块的物理臂顺序；显式
+        子集以外的臂由机器人保持）。笛卡尔段（``pose`` / ``pose_delta``）的解算归机器人进程，
+        失败回 422。
         """
-        target = self._expand_action(action, "execute")
-        body: dict = {FIELD_ACTION: target.tolist(), FIELD_LAYOUT: VALUE_LAYOUT_JOINT_GRIPPER}
-        if self.ARM_NAMES:
-            body[FIELD_ARMS] = list(self.ARM_NAMES)
-        response = self._client().post(
-            PATH_EXECUTE,
-            json=body,
-        )
+        target, name, body = self._action_request(action, "execute", layout, arms)
+        response = self._client().post(PATH_EXECUTE, json=body)
         response.raise_for_status()
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
-        debug_print(self.name, f"execute sent: {target.tolist()}", "INFO")
+        debug_print(self.name, f"execute sent: {target.tolist()} layout={name}", "INFO")
 
     def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
         """设置遥操作（true=遥操作 / false=程控）：本地记录 + HTTP 转发 SDK 进程。
@@ -243,22 +241,40 @@ class HttpShmAdapter(RobotAdapter):
         self.teleop_mode = next_mode
         debug_print(self.name, f"teleop set to {self.teleop_enabled} (mode={self.teleop_mode})", "INFO")
 
-    def rollout(self, action: Action, action_space: ActionSpace | str | None = None) -> bool:
-        """推理闭环：经 ``_expand_action`` 校验 / 展开后 HTTP 转发（SDK 侧设为限速目标并逐帧靠近）。
+    def rollout(
+        self,
+        action: Action,
+        *,
+        layout: str | None = None,
+        arms: list[str] | None = None,
+    ) -> bool:
+        """推理闭环：经 ``_expand_layout`` 校验（必要时展开）后 HTTP 转发（见 ``/v1/rollout``）。
 
-        本兼容入口仍接收每臂「6 关节 + 1 夹爪」，转发时显式声明 ``joint+gripper`` layout；
-        分空间 / scoped layout 接口由后续 Edge 契约 MR 提供。
-
-        遥操作（人工接管）中 SDK 返回 **409**：本拍不下发（返回 False）。持续推理（30Hz）会反复
-        命中，故日志**只在状态变化时**各记一条（进入拒绝 / 恢复下发）。
+        ``layout`` 缺省沿用 adapter 的兼容布局；``arms`` 给定时声明显式作用域，缺省时按运行时
+        启用臂校验并在需要时用 ``HOME`` 展开到全部物理臂；有臂 adapter 始终在请求中携带解析后
+        的物理臂顺序。
+        遥操作（人工接管）中 SDK 返回 **409**：本拍不下发（返回 False）。
         """
-        self.normalize_action_space(action_space)
-        target = self._expand_action(action, "rollout")
+        _target, _name, body = self._action_request(action, "rollout", layout, arms)
         self.rollout_calls += 1
-        body: dict = {FIELD_ACTION: target.tolist(), FIELD_LAYOUT: VALUE_LAYOUT_JOINT_GRIPPER}
-        if self.ARM_NAMES:
-            body[FIELD_ARMS] = list(self.ARM_NAMES)
-        resp = self._client().post(PATH_ROLLOUT, json=body)
+        return self._post_rollout(PATH_ROLLOUT, body)
+
+    def _action_request(self, action: Action, operation: str, layout, arms) -> tuple[np.ndarray, str, dict]:
+        """统一构造 execute / rollout 请求，避免两条入口的布局与作用域字段发生漂移。"""
+        segments = self.parse_layout(layout)
+        name = self.layout_name(segments)
+        target, arms_out = self._expand_layout(action, operation, name, arms)
+        body: dict = {FIELD_ACTION: target.tolist(), FIELD_LAYOUT: name}
+        if arms_out is not None:
+            body[FIELD_ARMS] = arms_out
+        return target, name, body
+
+    def _post_rollout(self, path: str, body: dict) -> bool:
+        """下发一条推理动作并解释回执：409（遥操作 / 人工接管中）→ ``False``（推理让位）。
+
+        持续推理（30Hz）会反复命中 409，故日志**只在状态变化时**各记一条（进入拒绝 / 恢复下发）。
+        """
+        resp = self._client().post(path, json=body)
         if resp.status_code == httpx.codes.CONFLICT:  # 遥操作中：推理让位（见 /v1/rollout 契约）
             self.rollout_refused_calls += 1
             if not self._rollout_refused_logged:
@@ -322,29 +338,34 @@ class HttpShmAdapter(RobotAdapter):
     def observe(self) -> dict | None:
         """读取共享内存最新观测帧（SDK 进程产出），图像编码为 JPEG（Edge 契约）。
 
-        只返回启用臂 qpos / action / 可选 pose 与启用相机（configure 裁剪，同一口径）；
-        SDK 进程把观测填充到共享内存，observe 只读取、不推进 SDK 运行。尚无首帧时
-        返回 ``None``。
+        只返回启用臂 / 启用相机的观测（configure 裁剪）；SDK 进程把观测填充到共享内存，
+        observe 只读取、不推进 SDK 运行。尚无首帧时返回 ``None``。
+
+        状态**与动作空间无关**：``observations/qpos`` = **状态向量**（每臂「值 + 夹爪」交错）、
+        ``action`` = **同维同布局**的目标向量、``observations/pose`` = 可选实测位姿；故数采 /
+        策略拿到的状态与目标永远是「值 + 夹爪」那一条向量。
         """
         if self._shm is None:
             self._shm = ObsShmReader(self.shm_name)  # 惰性 attach（首次观测时）
         frame = self._shm.read()
         if frame is None:
             return None  # SDK 尚未产出首帧：瞬态无帧，不是空观测
+        # 状态 / 目标向量：每臂「值 + 夹爪」交错，按**启用臂**裁剪（两键同一口径、同维同布局）
+        state_per_arm = self.state_dim_per_arm()
         obs = {
-            KEY_QPOS: self._select_qpos(np.asarray(frame["qpos"], dtype=np.float32)),
-            # action = 进程侧本拍实际执行动作（BaseRobot.get_action()；尚无可信执行值时回退 qpos）——
-            # 不是 qpos 的副本：SHM 布局单独带 action 区（见 shm_contract），preview 显示的是真实指令；
-            # 与 qpos **同一裁剪口径**（启用臂），保证观测内各臂维度自洽
-            KEY_ACTION: self._select_qpos(np.asarray(frame["action"], dtype=np.float32)),
+            KEY_QPOS: np.asarray(self._select_arm_segments(frame["qpos"], state_per_arm), dtype=np.float32),
+            # action = 进程侧本拍实际执行动作；与 qpos 分区并使用同一裁剪口径。
+            KEY_ACTION: np.asarray(self._select_arm_segments(frame["action"], state_per_arm), dtype=np.float32),
         }
-        # 末端位姿（机器人提供时）：按启用臂挑选，与 qpos / action 同一裁剪口径
-        if frame.get("pose") is not None and self.POSE_DIM_PER_ARM:
-            obs[KEY_POSE] = self._select_arm_segments(frame["pose"], self.POSE_DIM_PER_ARM)
+        # 末端位姿（机器人提供时）：按启用臂挑选，与 qpos 同一裁剪口径
+        pose_per_arm = self.effective_pose_dim_per_arm()
+        pose = frame.get("pose")
+        if pose is not None and pose_per_arm > 0:
+            obs[KEY_POSE] = self._select_arm_segments(pose, pose_per_arm)
         # strict=True：路数由两侧各自声明（SHM header 的 image_count ↔ 类常量 IMAGES），
         # 不一致时显式报错，避免静默少一路相机；只暴露 configure 启用的相机
-        for image, name in zip(frame["images"], self.IMAGES, strict=True):
-            if name in self.enabled_images:
+        for image, name in zip(frame["images"], self._full_image_names, strict=True):
+            if name in self.images:
                 obs[f"{CAMERA_PREFIX}{name}"] = self._encode_jpeg(image)
         return obs
 

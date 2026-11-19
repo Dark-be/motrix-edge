@@ -106,7 +106,7 @@ def build_router(services: Services) -> APIRouter:
 
     @router.get("/v1/adapters/current")
     def adapters_current():
-        """当前绑定 adapter **实际生效**的能力配置（启用的臂 / 相机 / 动作维度 / home）。
+        """当前绑定 adapter **实际生效**的能力配置（臂 / 相机 / 动作维度 / 位姿坐标系 / home）。
 
         只读（无需租约）：读 adapter 实例实际生效值（``configure()`` 应用后），与
         ``GET /v1/adapters/config``（运行时配置状态）区分。**未绑定 adapter → 404**

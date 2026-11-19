@@ -121,7 +121,7 @@ VALUE_TELEOP_MODE_DELTA = "delta"  # 人工接管：锚点增量（target = slav
 TELEOP_MODES = (VALUE_TELEOP_MODE_ABSOLUTE, VALUE_TELEOP_MODE_DELTA)
 DEFAULT_TELEOP_MODE = VALUE_TELEOP_MODE_ABSOLUTE  # 不传 mode 时保持旧行为
 
-# ---- 当前 Edge adapter 实际下发的组合布局 -----------------------------------
+# ---- 公共布局 wire 词表（Edge adapter 与外部 SDK 共用）-----------------------
 VALUE_LAYOUT_JOINT_GRIPPER = "joint+gripper"  # 关节 + 夹爪（与 observations/qpos 的每臂块同构）
 
 __all__ = [

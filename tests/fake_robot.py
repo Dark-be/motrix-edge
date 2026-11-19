@@ -23,9 +23,15 @@ import cv2
 import numpy as np
 
 from motrix_edge.adapter.base import (
+    ACTION_SPACE_GRIPPER,
+    ACTION_SPACE_JOINT,
+    ACTION_SPACE_POSE,
+    ACTION_SPACE_POSE_DELTA,
     CAMERA_PREFIX,
     KEY_ACTION,
+    KEY_POSE,
     KEY_QPOS,
+    ActionSpace,
     AdapterCapability,
     CaptureStatus,
     HealthStatus,
@@ -45,7 +51,21 @@ class FakeRobotAdapter(RobotAdapter):
 
     NAME = "test_robot"
     ROBOT_MODEL_ID = "test-robot"
-    ACTION_DIM = 14
+    # 无臂概念（``ARM_NAMES`` 空）→ 「每臂维度」即整机维度：12 关节（双臂量级）+ 2 夹爪；
+    # 四个动作空间各自只表达一件事，故值都按空间取
+    # （joint 12 / pose 12 / pose_delta 12 / gripper 2）。
+    ACTION_DIM_PER_ARM = {
+        ACTION_SPACE_JOINT: 12,
+        ACTION_SPACE_POSE: 12,
+        ACTION_SPACE_POSE_DELTA: 12,
+        ACTION_SPACE_GRIPPER: 2,
+    }
+    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
+    DEFAULT_LAYOUT = "joint+gripper"
+    POSE_DIM_PER_ARM = 12
+    POSE_FRAME = "fk"
+    # 各空间 home（未启用臂填充用；无臂概念时只是能力面上的声明值）
+    HOME = {ACTION_SPACE_JOINT: [0.0] * 12, ACTION_SPACE_GRIPPER: [1.0] * 2}
     IMAGES: dict[str, tuple[int, int]] = {
         "cam_head": (640, 480),
         "cam_left_wrist": (640, 480),
@@ -62,35 +82,47 @@ class FakeRobotAdapter(RobotAdapter):
         self.safe_stop_calls = 0
         self.release_calls = 0
         self.executed: list = []  # execute / rollout 记录（供测试断言）
-        self.rollout_spaces: list = []  # rollout 收到的动作空间（None = 未指定，按关节空间）
         self.teleop_calls: list[tuple[bool, str | None]] = []  # set_teleop 记录（enabled, mode）
         self.capture_episodes: list[str] = []  # start_capture / end_capture 记录（供测试断言）
         self.capture_running = False  # 进程是否在采集（录制中）
         self.capture_meta: dict = {}  # 同步的采集元信息（保存数据时附加；供测试断言）
-        self._qpos = np.zeros(self.ACTION_DIM, dtype=float)
-        self._action = np.zeros(self.ACTION_DIM, dtype=float)
+        # 三样观测状态：关节角（12）+ 夹爪（2）+ 末端位姿（12，与关节角同源成正解）
+        self._qpos = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_JOINT], dtype=float)
+        self._gripper = np.ones(self.ACTION_DIM_PER_ARM[ACTION_SPACE_GRIPPER], dtype=float)
+        self._pose = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_POSE], dtype=float)
+        self._pose_target = self._pose.copy()
+        self._action = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_JOINT], dtype=float)
+
+    # -- 观测布局（状态向量 = 值段 + 夹爪段）------------------------------------
+    def _state_vector(self) -> np.ndarray:
+        """状态向量：本替身**无臂概念**（``ARM_NAMES`` 空），故值段 + 夹爪段直接拼接。
+
+        真实机型（双臂）按**每臂「值 + 夹爪」**交错（见 ``BaseRobot.interleave_state``）；
+        适配器侧只把状态当一条不透明向量 + 每臂宽度，两种排布都能跑。
+        """
+        return np.concatenate([self._qpos, self._gripper])
+
+    def _action_vector(self) -> np.ndarray:
+        """目标向量：与状态向量**同维同布局**（值目标 + 夹爪目标）。"""
+        return np.concatenate([self._action, self._gripper])
 
     # -- 能力 ---------------------------------------------------------------
     @property
     def capabilities(self) -> RobotCapabilities:
-        keys = [KEY_QPOS, KEY_ACTION] + [f"{CAMERA_PREFIX}{img}" for img in self.IMAGES]
+        keys = [KEY_QPOS, KEY_ACTION, KEY_POSE] + [f"{CAMERA_PREFIX}{img}" for img in self.images]
         return RobotCapabilities(
             robot_model_id=self.ROBOT_MODEL_ID,
-            action_dim=self.ACTION_DIM,
+            action_dim=self.action_dim,
+            action_dims=dict(self.action_dims),
+            action_spaces=[space.value for space in self.ACTION_SPACES],
+            pose_dim=self.pose_dim,
+            pose_frame=self.POSE_FRAME,
             observation_keys=keys,
             capabilities={
                 AdapterCapability.CAPTURE: True,
                 AdapterCapability.EXECUTE: True,
             },
         )
-
-    @property
-    def images(self) -> list[str]:
-        return list(self.IMAGES)
-
-    @property
-    def action_dim(self) -> int:
-        return self.ACTION_DIM
 
     # -- 健康 / 释放 ----------------------------------------------------------
     def release(self) -> None:
@@ -101,23 +133,53 @@ class FakeRobotAdapter(RobotAdapter):
 
     # -- 观测 ---------------------------------------------------------------
     def observe(self) -> dict:
-        obs = {KEY_QPOS: self._qpos.copy(), KEY_ACTION: self._action.copy()}
-        for img in self.IMAGES:
+        obs = {
+            KEY_QPOS: self._state_vector(),
+            KEY_POSE: self._pose.copy(),
+            KEY_ACTION: self._action_vector(),
+        }
+        for img in self.images:
             frame = np.full((64, 64, 3), 128, dtype=np.uint8)
             ok, buf = cv2.imencode(".jpg", frame)
             obs[f"{CAMERA_PREFIX}{img}"] = buf.tobytes() if ok else b""
         return obs
 
     # -- 执行 / 推理 -----------------------------------------------------------
-    def execute(self, action) -> None:
-        self._action = np.asarray(action, dtype=float)
+    def execute(self, action, *, layout=None, arms=None) -> None:
+        if arms is not None:
+            raise ValueError("FakeRobotAdapter has no named arms")
+        self._write_space(action, "execute", layout)
         self.executed.append(np.asarray(action, dtype=float).tolist())
 
-    def rollout(self, action, action_space=None) -> bool:
-        self._action = np.asarray(action, dtype=float)
+    def rollout(self, action, *, layout=None, arms=None) -> bool:
+        if arms is not None:
+            raise ValueError("FakeRobotAdapter has no named arms")
+        self._write_space(action, "rollout", layout)
         self.executed.append(np.asarray(action, dtype=float).tolist())
-        self.rollout_spaces.append(None if action_space is None else str(action_space))
         return True
+
+    def _write_space(self, action, operation, layout) -> None:
+        """按 layout 段序拆包并同拍写入；非法段 / 维度显式失败，不制造假阳性。"""
+        values, _ = self._expand_layout(action, operation, layout)
+        segments = self.parse_layout(layout)
+        cursor = 0
+        for space, dim in segments:
+            part = values[cursor : cursor + dim].copy()
+            cursor += dim
+            if space == ACTION_SPACE_JOINT:
+                self._qpos = part
+                self._action = part.copy()
+            elif space == ACTION_SPACE_GRIPPER:
+                self._gripper = np.clip(part, 0.0, 1.0)
+            elif space == ACTION_SPACE_POSE:
+                self._pose = part
+                self._pose_target = part.copy()
+            elif space == ACTION_SPACE_POSE_DELTA:
+                target = self._pose_target + part
+                for start in range(0, target.size, 6):
+                    target[start + 3 : start + 6] = (target[start + 3 : start + 6] + np.pi) % (2 * np.pi) - np.pi
+                self._pose = target.copy()
+                self._pose_target = target
 
     def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
         self.teleop_calls.append((bool(enabled), mode))
@@ -146,7 +208,11 @@ class FakeRobotAdapter(RobotAdapter):
     # -- 复位 / 安全停止 -------------------------------------------------------
     def reset(self) -> None:
         self.reset_calls += 1
-        self._qpos = np.zeros(self.ACTION_DIM, dtype=float)
+        self._qpos = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_JOINT], dtype=float)
+        self._gripper = np.ones(self.ACTION_DIM_PER_ARM[ACTION_SPACE_GRIPPER], dtype=float)
+        self._pose = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_POSE], dtype=float)
+        self._pose_target = self._pose.copy()
+        self._action = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_JOINT], dtype=float)
 
     def safe_stop(self) -> None:
         self.safe_stop_calls += 1

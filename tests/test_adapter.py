@@ -38,11 +38,13 @@ from motrix_edge.adapter.base import (
     KEY_ACTION,
     KEY_POSE,
     KEY_QPOS,
+    ActionSpace,
     AdapterCapability,
     DiscoveredRobot,
     RobotAdapter,
     RobotCapabilities,
 )
+from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
     FIELD_ARMS,
@@ -57,6 +59,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_EXECUTE,
     PATH_HEALTH,
     PATH_RESET,
+    PATH_ROLLOUT,
     PATH_TELEOP,
 )
 from motrix_edge.errors import ErrorCode
@@ -179,7 +182,12 @@ def test_adapter_details_lists_all_registered():
     assert "id" not in info and "name" not in info  # id / name 非静态列表项
     assert info["available"] is True
     caps = info["capabilities"]
-    assert caps["action_dim"] == 14
+    assert caps["action_dim"] == 14  # 兼容字段 = 缺省 joint+gripper 布局（双臂 7 × 2）
+    assert caps["action_dims"] == {"joint": 12, "gripper": 2}
+    assert caps["action_spaces"] == ["joint", "gripper"]
+    assert caps["pose_frame"] == "fk"
+    assert caps["state_arms"] == ["left", "right"]
+    assert any(item["name"] == "joint+gripper" for item in caps["action_layouts"])
     assert caps["image_names"] == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert caps["capabilities"]["capture"] is True
     assert caps["capabilities"]["execute"] is True
@@ -195,6 +203,54 @@ def test_health_reflects_availability():
     assert adapter.ready is False
 
 
+def test_fake_adapter_applies_combined_and_pose_delta_layouts():
+    """进程内 fake 必须真实写入组合段与 pose_delta，不能只记录一次调用。"""
+    adapter = FakeRobotAdapter()
+    assert adapter.capabilities.pose_frame == "fk"
+    joints = np.arange(12, dtype=float)
+    gripper = np.array([0.25, 0.75])
+
+    adapter.execute(np.concatenate([joints, gripper]), layout="joint+gripper")
+    first = adapter.observe()
+    assert np.array_equal(first[KEY_QPOS], np.concatenate([joints, gripper]))
+    assert np.array_equal(first[KEY_ACTION], np.concatenate([joints, gripper]))
+
+    delta = np.array([0.1, 0, 0, 0, 0, 0, -0.1, 0, 0, 0, 0, 0], dtype=float)
+    adapter.rollout(delta, layout="pose_delta")
+    second = adapter.observe()
+    assert np.allclose(second[KEY_POSE], delta)
+
+    with pytest.raises(ValueError, match="invalid layout"):
+        adapter.execute([0.0], layout="wrench")
+
+
+def test_fake_adapter_rejects_nested_action_vector():
+    adapter = FakeRobotAdapter()
+
+    with pytest.raises(ValueError, match="flat 1-D"):
+        adapter.execute([[0.0] * 12], layout="joint")
+
+
+def test_fake_adapter_reset_restores_observable_home_state():
+    adapter = FakeRobotAdapter()
+    adapter.execute(
+        np.concatenate([np.arange(1, 13, dtype=float), np.array([0.25, 0.75])]),
+        layout="joint+gripper",
+    )
+    adapter.execute(np.ones(12), layout="pose")
+
+    adapter.reset()
+
+    observation = adapter.observe()
+    assert np.array_equal(observation[KEY_QPOS], np.concatenate([np.zeros(12), np.ones(2)]))
+    assert np.array_equal(observation[KEY_ACTION], np.concatenate([np.zeros(12), np.ones(2)]))
+    assert np.array_equal(observation[KEY_POSE], np.zeros(12))
+
+    delta = np.array([0.1, 0, 0, 0, 0, 0, -0.1, 0, 0, 0, 0, 0], dtype=float)
+    adapter.execute(delta, layout="pose_delta")
+    assert np.allclose(adapter.observe()[KEY_POSE], delta)
+
+
 # ---- get_adapter（discover 结果参数化）----------------------------------------
 
 
@@ -207,7 +263,8 @@ def test_get_adapter_parameterized_by_discovered():
     assert adapter.type == "test_robot"
     # 能力与连接参数来自类级常量（不随 discover 传输）
     assert adapter.action_dim == 14
-    assert adapter.enabled_images == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+    assert adapter.action_dims == {"joint": 12, "gripper": 2}
+    assert adapter.images == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert adapter.sdk_url == "http://127.0.0.1:8090"
     assert adapter.shm_name == "test_robot_obs"
 
@@ -229,8 +286,10 @@ def test_capabilities_declares_action_dim_and_observation_keys():
     adapter = get_adapter(make_discovered())
     caps = adapter.capabilities
     assert caps.action_dim == 14
-    assert caps.action_spaces == ["joint"]
+    assert caps.action_dims == {"joint": 12, "gripper": 2}
+    assert caps.action_spaces == ["joint", "gripper"]
     assert caps.pose_dim == 12
+    assert caps.pose_frame == "fk"
     assert caps.observation_keys == [
         KEY_QPOS,
         KEY_ACTION,
@@ -242,11 +301,17 @@ def test_capabilities_declares_action_dim_and_observation_keys():
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
 
 
+_VALID_DUAL_ARM_POSE = np.asarray(
+    [0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 0.4, 0.5, 0.6, 0.04, 0.05, 0.06],
+    dtype=np.float32,
+)
+
+
 @pytest.mark.parametrize(
     ("enabled_arms", "expected_pose"),
     [
-        (None, np.arange(12, dtype=np.float32) + 200),
-        (["right"], np.arange(6, 12, dtype=np.float32) + 200),
+        (None, _VALID_DUAL_ARM_POSE),
+        (["right"], _VALID_DUAL_ARM_POSE[6:]),
     ],
 )
 def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_arms, expected_pose):
@@ -260,7 +325,7 @@ def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_a
             return {
                 "qpos": np.arange(14, dtype=np.float64),
                 "action": np.arange(14, dtype=np.float64) + 100,
-                "pose": np.arange(12, dtype=np.float64) + 200,
+                "pose": _VALID_DUAL_ARM_POSE.astype(np.float64),
                 "images": [np.zeros((4, 4, 3), dtype=np.uint8)] * 3,
             }
 
@@ -276,8 +341,35 @@ def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_a
 
     assert obs is not None
     np.testing.assert_array_equal(obs[KEY_POSE], expected_pose)
-    assert adapter.capabilities.pose_dim == expected_pose.size
+    assert adapter.pose_dim == expected_pose.size
     assert KEY_POSE in adapter.capabilities.observation_keys
+
+
+def test_dual_alicia_adapter_separates_pose_observation_from_cartesian_actions(monkeypatch):
+    class _Reader:
+        def __init__(self, name):
+            pass
+
+        def read(self):
+            return {
+                "qpos": np.zeros(14),
+                "action": np.zeros(14),
+                "pose": _VALID_DUAL_ARM_POSE.astype(np.float64),
+                "images": [np.zeros((4, 4, 3), dtype=np.uint8)] * 3,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    adapter = get_adapter(make_discovered(name="Dual Alicia Piper", type="dual_alicia_piper"))
+
+    caps = adapter.capabilities
+    assert caps.action_spaces == ["joint", "gripper"]
+    assert caps.action_dims == {"joint": 12, "gripper": 2}
+    assert KEY_POSE in caps.observation_keys
+    assert adapter.pose_dim == 12
+    assert KEY_POSE in adapter.observe()
 
 
 def test_capabilities_dict_and_supports():
@@ -291,6 +383,22 @@ def test_capabilities_dict_and_supports():
     assert RobotCapabilities(capabilities={}).supports(AdapterCapability.CAPTURE) is False
 
 
+def test_capabilities_preserves_legacy_positional_field_order():
+    """新增能力字段不得改变既有位置参数的绑定顺序。"""
+    capabilities = {AdapterCapability.EXECUTE: True}
+    caps = RobotCapabilities("robot", "1.0", 14, ["joint"], 12, [KEY_QPOS], capabilities)
+
+    assert caps.robot_model_id == "robot"
+    assert caps.robot_model_version == "1.0"
+    assert caps.action_dim == 14
+    assert caps.action_spaces == ["joint"]
+    assert caps.pose_dim == 12
+    assert caps.observation_keys == [KEY_QPOS]
+    assert caps.capabilities is capabilities
+    assert caps.action_dims == {}
+    assert caps.pose_frame == "unknown"
+
+
 def test_fallback_when_no_discovered():
     """无 discover（进程内测试）→ 回退类级常量身份 / 能力。"""
     adapter = test_adapter_mod.TestRobotAdapter()
@@ -298,13 +406,13 @@ def test_fallback_when_no_discovered():
     assert adapter.capabilities.robot_model_id == "test-robot"
     assert adapter.capabilities.robot_model_version == "0.0.0"
     assert adapter.action_dim == 14
-    assert adapter.enabled_images == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+    assert adapter.images == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert adapter.sdk_url == "http://127.0.0.1:8090"
 
 
 def test_robot_adapters_lists_entry_points():
     names = {t for t, _, _ in robot_adapters()}
-    assert names >= {"test_robot", "dual_piper"}
+    assert names >= {"test_robot", "dual_piper", "dual_alicia_piper"}
 
 
 def test_get_adapter_with_required_capability():
@@ -316,7 +424,7 @@ def test_get_adapter_with_required_capability():
 
 
 def test_robot_adapters_filters_by_capability():
-    expected = {"test_robot", "dual_piper"}
+    expected = {"test_robot", "dual_piper", "dual_alicia_piper"}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.CAPTURE)}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.EXECUTE)}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.STREAMING)}
@@ -336,7 +444,7 @@ class _FakeHttp:
         self.posts.append((url, json))
 
         def raise_for_status():
-            if self.status_code >= 400:
+            if self.status_code is not None and self.status_code >= 400:
                 raise RuntimeError(f"HTTP {self.status_code}")
 
         return SimpleNamespace(status_code=self.status_code, raise_for_status=raise_for_status)
@@ -352,8 +460,8 @@ def _exec_adapter():
 def test_execute_validates_dimension_before_sending():
     """execute：维度不符 → 抛 ValueError（不发送 HTTP）。"""
     adapter = _exec_adapter()
-    with pytest.raises(ValueError, match="execute action dim"):
-        adapter.execute([0.0] * 5)  # 5 != action_dim 14
+    with pytest.raises(ValueError, match=r"execute joint\+gripper action dim"):
+        adapter.execute([0.0] * 5)  # 5 != 缺省 joint+gripper 布局 14
     assert adapter._http.posts == []  # 未发送
 
 
@@ -371,30 +479,6 @@ def test_execute_sends_after_dimension_check():
         FIELD_LAYOUT: "joint+gripper",
         FIELD_ARMS: ["left", "right"],
     }
-
-
-def test_execute_declares_adapter_arm_order():
-    class ReversedArmsAdapter(test_adapter_mod.TestRobotAdapter):
-        ARM_NAMES = ("right", "left")
-        ARM_QPOS_SLICES = {"right": slice(0, 7), "left": slice(7, 14)}
-        DEFAULT_ENABLED_ARMS = ARM_NAMES
-
-    adapter = ReversedArmsAdapter()
-    adapter._http = _FakeHttp()
-    action = list(range(adapter.action_dim))
-
-    adapter.execute(action)
-
-    assert adapter._http.posts == [
-        (
-            PATH_EXECUTE,
-            {
-                FIELD_ACTION: action,
-                FIELD_LAYOUT: "joint+gripper",
-                FIELD_ARMS: ["right", "left"],
-            },
-        )
-    ]
 
 
 def test_reset_and_execute_raise_when_sdk_rejects():
@@ -498,7 +582,7 @@ def test_health_keeps_teleop_mirror_for_legacy_sdk_response():
 def test_rollout_returns_true_on_accepted():
     """rollout：SDK 接受（200）→ True（本拍已下发）。"""
     adapter = _exec_adapter()
-    assert adapter.rollout([0.0] * 14) is True
+    assert adapter.rollout([0.0] * adapter.action_dim) is True
     assert adapter.rollout_calls == 1
     assert adapter.rollout_refused_calls == 0
 
@@ -507,14 +591,14 @@ def test_rollout_returns_false_when_sdk_refuses_teleop():
     """rollout：SDK 返回 409（遥操作 / 人工接管中）→ False，计数与日志限流位翻转。"""
     adapter = _exec_adapter()
     adapter._http = _FakeHttp(status_code=409)  # SDK 拒绝（遥操作中推理让位）
-    assert adapter.rollout([0.0] * 14) is False
-    assert adapter.rollout([0.0] * 14) is False
+    assert adapter.rollout([0.0] * adapter.action_dim) is False
+    assert adapter.rollout([0.0] * adapter.action_dim) is False
     assert adapter.rollout_calls == 2
     assert adapter.rollout_refused_calls == 2
     assert adapter._rollout_refused_logged is True  # 日志只在进入拒绝时记一条
 
-    adapter._http = _FakeHttp(status_code=200)  # 遥操作结束：恢复下发
-    assert adapter.rollout([0.0] * 14) is True
+    adapter._http = _FakeHttp(status_code=None)  # 遥操作结束：恢复下发
+    assert adapter.rollout([0.0] * adapter.action_dim) is True
     assert adapter._rollout_refused_logged is False
 
 
@@ -524,7 +608,78 @@ def test_rollout_raises_for_unexpected_http_error():
     adapter._http = _FakeHttp(status_code=500)
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
-        adapter.rollout([0.0] * 14)
+        adapter.rollout([0.0] * adapter.action_dim)
+
+
+# ---- layout="joint+gripper"（按臂子集：关节 + 夹爪一次写入所选臂）------------------
+
+
+def test_rollout_layout_forwards_selected_arms_and_gripper():
+    """layout="joint+gripper" + arms：一次提交所选臂的「6 关节 + 1 夹爪」，走 /v1/rollout（带 arms）。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+    action = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+
+    assert adapter.rollout(action, layout="joint+gripper", arms=["right"]) is True
+    assert adapter.rollout_calls == 1
+    assert adapter._http.posts == [
+        (PATH_ROLLOUT, {FIELD_ACTION: action, FIELD_LAYOUT: "joint+gripper", FIELD_ARMS: ["right"]})
+    ]
+
+
+def test_rollout_layout_rejects_wrong_dimension_before_sending():
+    """layout="joint+gripper" + arms：维度 / 有限性不符 → 精确 ValueError（**不发送** HTTP）。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+
+    with pytest.raises(ValueError, match="action dim"):
+        adapter.rollout([0.0] * 6, layout="joint+gripper", arms=["right"])  # 单臂 = 6 关节 + 1 夹爪 = 7
+    with pytest.raises(ValueError, match="non-finite"):
+        adapter.rollout([0.0] * 6 + [float("nan")], layout="joint+gripper", arms=["right"])
+    assert adapter._http.posts == []  # 一次都没发
+
+
+def test_rollout_layout_rejects_nested_action_vector():
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+    with pytest.raises(ValueError, match="flat 1-D"):
+        adapter._expand_layout([[0.0] * 7], "rollout", layout="joint+gripper", arms=["right"])
+
+
+def test_expand_layout_reports_non_finite_values_for_every_scope_branch():
+    adapter = test_adapter_mod.TestRobotAdapter()
+    adapter.configure(enabled_arms=["right"])
+
+    with pytest.raises(ValueError, match="rollout joint action contains non-finite values"):
+        adapter._expand_layout([0.0] * 5 + [float("nan")], "rollout", layout="joint", arms=["right"])
+    with pytest.raises(ValueError, match="rollout joint action contains non-finite values"):
+        adapter._expand_layout([0.0] * 5 + [float("inf")], "rollout", layout="joint")
+
+    no_arm_adapter = FakeRobotAdapter()
+    with pytest.raises(ValueError, match="execute joint action contains non-finite values"):
+        no_arm_adapter._expand_layout([0.0] * 11 + [float("nan")], "execute", layout="joint")
+
+
+def test_rollout_layout_rejects_explicitly_selected_disabled_arm():
+    """显式 arms 不能绕过 capability 裁剪控制已禁用的物理臂。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+
+    with pytest.raises(ValueError, match="disabled"):
+        adapter.rollout([0.0] * 7, layout="joint+gripper", arms=["left"])
+    assert adapter._http.posts == []
+
+
+def test_rollout_layout_returns_false_when_sdk_refuses_teleop():
+    """layout + arms 的 rollout：SDK 409（遥操作中）→ False（同一套让位语义 / 计数 / 限流标志）。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+    adapter._http = _FakeHttp(status_code=409)
+
+    assert adapter.rollout([0.0] * 7, layout="joint+gripper", arms=["right"]) is False
+    assert adapter.rollout_calls == 1
+    assert adapter.rollout_refused_calls == 1
+    assert adapter._rollout_refused_logged is True
 
 
 # ---- capture episode（采集回合控制）------------------------------------------
@@ -554,69 +709,98 @@ def test_capture_commands_raise_when_sdk_rejects():
 
 
 # ---------------------------------------------------------------------------
-# configure（RobotAdapter 基类能力）：启用臂 / 相机（home 由类常量 HOME_QPOS 定义）—— 通用、无实机
+# configure（RobotAdapter 基类能力）：启用臂 / 相机（home 由类常量 HOME 按空间定义）—— 通用、无实机
 # ---------------------------------------------------------------------------
 
 
 def test_configure_default_enables_all_arms():
-    """缺省（不配置）：启用全部臂，action_dim = 14，动作直发。"""
+    """缺省（不配置）：启用全部臂，action_dims = {joint:12, gripper:2}，动作直发。"""
     adapter = test_adapter_mod.TestRobotAdapter()
     assert adapter.enabled_arms == ["left", "right"]
     assert adapter.action_dim == 14
+    assert adapter.action_dims == {"joint": 12, "gripper": 2}
     assert adapter.capabilities.action_dim == 14
 
 
 def test_configure_right_arm_changes_dim_and_expands():
-    """只启用右臂：action_dim=7；execute 7 维动作展开回 14 维，左臂 home 填充。"""
+    """只启用右臂：关节维度 6；execute 6 维动作展开回 12 维，左臂 home 填充。"""
     adapter = _exec_adapter()
     adapter.configure(enabled_arms=["right"])
     assert adapter.enabled_arms == ["right"]
     assert adapter.action_dim == 7
+    assert adapter.action_dims == {"joint": 6, "gripper": 1}
     assert adapter.capabilities.action_dim == 7
 
-    adapter.execute(np.arange(7, dtype=np.float64))
-    expected = [0.0] * 7 + list(range(7))  # 左臂 home（0），右臂动作 [7:14]
+    adapter.execute(np.arange(6, dtype=np.float64), layout="joint")
+    expected = [0.0] * 6 + list(np.arange(6, dtype=np.float64))  # 左臂 home（0），右臂动作
     assert adapter.executed == [expected]
     assert adapter._http.posts == [
-        (
-            PATH_EXECUTE,
-            {
-                FIELD_ACTION: expected,
-                FIELD_LAYOUT: "joint+gripper",
-                FIELD_ARMS: ["left", "right"],
-            },
-        )
+        (PATH_EXECUTE, {FIELD_ACTION: expected, FIELD_LAYOUT: "joint", FIELD_ARMS: ["left", "right"]})
     ]
-    # 维度校验：7 维之外拒绝（不发送）
-    with pytest.raises(ValueError, match="execute action dim"):
-        adapter.execute([0.0] * 14)
+    # 维度校验：6 维之外拒绝（不发送）
+    with pytest.raises(ValueError, match="execute joint action dim"):
+        adapter.execute([0.0] * 12, layout="joint")
     assert len(adapter._http.posts) == 1
 
 
+def test_configure_right_arm_expands_default_combined_layout_with_segment_homes():
+    """缺省 joint+gripper 布局按段回填未启用臂的 home，不打乱每臂块内段序。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+    action = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+
+    adapter.execute(action)
+
+    expected = [0.0] * 6 + [1.0] + action
+    assert adapter.executed == [expected]
+    assert adapter._http.posts == [
+        (PATH_EXECUTE, {FIELD_ACTION: expected, FIELD_LAYOUT: "joint+gripper", FIELD_ARMS: ["left", "right"]})
+    ]
+
+
 def test_configure_left_arm_expands_with_home():
-    """只启用左臂：动作放 [0:7]，右臂用类常量 HOME_QPOS 填充。"""
+    """只启用左臂：动作放 [0:6]，右臂用类常量 HOME['joint'] 填充。"""
     adapter = _exec_adapter()
     adapter.configure(enabled_arms=["left"])
-    adapter.execute(np.ones(7))
-    # TestRobotAdapter 缺省 HOME_QPOS = 全 0
-    assert adapter.executed == [[1.0] * 7 + [0.0] * 7]  # 左臂 1.0，右臂 home 0.0
+    adapter.execute(np.ones(6), layout="joint")
+    # TestRobotAdapter 缺省 HOME["joint"] = 全 0
+    assert adapter.executed == [[1.0] * 6 + [0.0] * 6]
 
 
-def test_configure_both_arms_keeps_14_dim_passthrough():
-    """全臂启用：action_dim=14，动作直发（home 不影响全启用）。"""
+def test_configure_both_arms_keeps_full_dim_passthrough():
+    """全臂启用：动作直发（home 不影响全启用）。"""
     adapter = _exec_adapter()
     adapter.configure(enabled_arms=["left", "right"])
     assert adapter.action_dim == 14
-    adapter.execute(np.arange(14, dtype=np.float64))
-    assert adapter.executed == [list(np.arange(14, dtype=np.float64))]
+    adapter.execute(np.arange(12, dtype=np.float64), layout="joint")
+    assert adapter.executed == [list(np.arange(12, dtype=np.float64))]
+
+
+def test_gripper_space_expands_with_gripper_home():
+    """夹爪空间同样按臂裁剪：未启用臂用**同空间** home（张开）填充，不拿关节值充数。"""
+    adapter = _exec_adapter()
+    adapter.configure(enabled_arms=["right"])
+    assert adapter.action_dim_for("gripper") == 1
+    adapter.execute(np.array([0.3]), layout="gripper")
+    assert adapter.executed == [[1.0, 0.3]]  # 左臂 home = 1（张开），右臂动作
 
 
 def test_configure_cameras_subset():
     """只启用部分相机：capabilities / observe 只暴露启用相机。"""
     adapter = test_adapter_mod.TestRobotAdapter()
     adapter.configure(enabled_cameras=["cam_head", "cam_right_wrist"])
-    assert adapter.enabled_images == ["cam_head", "cam_right_wrist"]
+    assert adapter.images == ["cam_head", "cam_right_wrist"]
     assert adapter.capabilities.image_names == ["cam_head", "cam_right_wrist"]
+
+
+def test_fake_adapter_matches_configure_and_action_signatures():
+    adapter = FakeRobotAdapter()
+    adapter.configure(enabled_cameras=["cam_head"])
+
+    assert adapter.images == ["cam_head"]
+    assert adapter.capabilities.image_names == ["cam_head"]
+    adapter.execute([0.0] * 12, layout="joint", arms=None)
+    assert adapter.rollout([0.0] * 12, layout="joint", arms=None) is True
 
 
 def test_configure_validation_errors_atomic():
@@ -633,6 +817,38 @@ def test_configure_validation_errors_atomic():
     assert adapter.enabled_arms == ["left", "right"]
 
 
+def test_legacy_adapter_dimension_declaration_has_migration_error():
+    """旧 int 声明应给出可操作的迁移错误，而不是泄漏 ``dict.get`` 异常。"""
+
+    class LegacyAdapter(test_adapter_mod.TestRobotAdapter):
+        ACTION_DIM_PER_ARM = 7
+
+    with pytest.raises(TypeError, match=r"migrate legacy .*HOME_QPOS.*DEFAULT_LAYOUT.*joint\+gripper"):
+        LegacyAdapter()
+
+
+def test_action_declarations_accept_action_space_enum_keys():
+    """维度与 HOME 都允许公开的 str 枚举键；HOME 再归一化为协议字符串。"""
+
+    class EnumDeclarationsAdapter(test_adapter_mod.TestRobotAdapter):
+        ACTION_DIM_PER_ARM = {
+            ActionSpace.JOINT: 6,
+            ActionSpace.GRIPPER: 1,
+        }
+        HOME = {
+            ActionSpace.JOINT: [0.0] * 12,
+            ActionSpace.GRIPPER: [1.0] * 2,
+        }
+
+    adapter = EnumDeclarationsAdapter()
+
+    assert adapter.action_dims == {"joint": 12, "gripper": 2}
+    assert adapter.action_dim == 14
+    assert set(adapter._home) == {"joint", "gripper"}
+    np.testing.assert_array_equal(adapter._home["joint"], np.zeros(12))
+    np.testing.assert_array_equal(adapter._home["gripper"], np.ones(2))
+
+
 def test_configure_preserves_physical_arm_order():
     """enabled_arms 顺序无关：归一化为物理顺序（left → right）。"""
     adapter = test_adapter_mod.TestRobotAdapter()
@@ -641,24 +857,82 @@ def test_configure_preserves_physical_arm_order():
     assert adapter.action_dim == 14
 
 
-def test_select_qpos_picks_enabled_arm_dims():
-    """基类 _select_qpos：按启用臂物理顺序挑选 / 拼接 qpos。"""
+def test_arm_names_preserve_declared_case_across_config_and_dispatch():
+    """臂名以 adapter 广播值为权威：配置与下发只 trim，不擅自 lower。"""
+
+    class MixedCaseAdapter(test_adapter_mod.TestRobotAdapter):
+        ARM_NAMES = ("Left", "Right")
+        DEFAULT_ENABLED_ARMS = ARM_NAMES
+
+    adapter = MixedCaseAdapter()
+    adapter.configure(enabled_arms=[" Right "])
+    values, arms = adapter._expand_layout([0.0] * 7, "rollout", layout="joint+gripper", arms=[" Right "])
+
+    assert adapter.enabled_arms == ["Right"]
+    assert arms == ["Right"]
+    assert values.shape == (7,)
+    with pytest.raises(ValueError, match="nonempty unique subset"):
+        adapter._expand_layout([0.0] * 7, "rollout", layout="joint+gripper", arms=["right"])
+
+
+def test_select_arm_segments_picks_enabled_arm_dims():
+    """基类 _select_arm_segments：按启用臂物理顺序挑选 / 拼接等长分段（三空间共用）。"""
     adapter = test_adapter_mod.TestRobotAdapter()
-    qpos = np.arange(14, dtype=np.float32)
-    assert np.array_equal(adapter._select_qpos(qpos), qpos)  # 全臂 → 原样
+    qpos = np.arange(12, dtype=np.float32)
+    assert np.array_equal(adapter._select_arm_segments(qpos, 6), qpos)  # 全臂 → 原样
     adapter.configure(enabled_arms=["right"])
-    assert np.array_equal(adapter._select_qpos(qpos), qpos[7:14])
+    assert np.array_equal(adapter._select_arm_segments(qpos, 6), qpos[6:12])
     adapter.configure(enabled_arms=["left"])
-    assert np.array_equal(adapter._select_qpos(qpos), qpos[0:7])
+    assert np.array_equal(adapter._select_arm_segments(qpos, 6), qpos[0:6])
 
 
-def test_expand_action_uses_home_for_disabled_arm():
-    """基类 _expand_action：未启用臂用类常量 HOME_QPOS 填充。"""
+def test_expand_layout_uses_home_for_disabled_arm():
+    """基类 ``_expand_layout``：未启用臂用类常量 HOME[段] 填充（同段 HOME）。"""
     adapter = test_adapter_mod.TestRobotAdapter()
     adapter.configure(enabled_arms=["right"])
-    full = adapter._expand_action(np.ones(7), "rollout")
-    # TestRobotAdapter 缺省 HOME_QPOS = 全 0
-    assert np.array_equal(full, np.array([0.0] * 7 + [1.0] * 7))
+    full, arms = adapter._expand_layout(np.ones(6), "rollout", layout="joint")
+    # TestRobotAdapter 缺省 HOME["joint"] = 全 0；缺省作用域 = 运行时启用的臂 → 展开回全臂
+    assert arms == ["left", "right"]
+    assert np.array_equal(full, np.array([0.0] * 6 + [1.0] * 6))
+
+
+def test_adapter_advertises_every_accepted_segment_order():
+    adapter = test_adapter_mod.TestRobotAdapter()
+
+    layouts = adapter.action_layouts()
+    assert layouts["joint+gripper"] == (("joint", 6), ("gripper", 1))
+    assert layouts["gripper+joint"] == (("gripper", 1), ("joint", 6))
+    assert adapter.parse_layout("gripper+joint") == layouts["gripper+joint"]
+
+
+def test_empty_layout_is_rejected_instead_of_falling_back_to_default():
+    """显式空字符串是无效 wire 值；只有省略 layout（None）才能使用兼容缺省布局。"""
+    adapter = test_adapter_mod.TestRobotAdapter()
+
+    with pytest.raises(ValueError, match="invalid layout"):
+        adapter.parse_layout("")
+    with pytest.raises(ValueError, match="invalid layout"):
+        adapter.parse_layout("   ")
+
+
+@pytest.mark.parametrize(
+    ("layout", "reason"),
+    [("joint+joint", "duplicate segment"), ("joint+pose", "at most one value segment")],
+)
+def test_layout_rejects_duplicate_and_multiple_value_segments(layout, reason):
+    adapter = DualPiperAdapter()
+
+    with pytest.raises(ValueError, match=reason):
+        adapter.parse_layout(layout)
+
+
+def test_fake_robot_reports_default_layout_dimension():
+    """兼容字段 action_dim 必须对应缺省 joint+gripper，而不是单独 joint 段。"""
+    adapter = FakeRobotAdapter()
+
+    assert adapter.DEFAULT_LAYOUT == "joint+gripper"
+    assert adapter.capabilities.action_dim == 14
+    assert adapter.capabilities.pose_dim == 12
 
 
 # ---- node：_probe_adapter 应用运行时 adapter 配置（命令 / 前端设置，非 edge.yml）----
@@ -779,7 +1053,9 @@ def test_adapter_config_current_reports_effective():
     assert data["enabled"]["arms"].get("left") is False
     assert data["enabled"]["cameras"].get("cam_head") is True
     assert data["action_dim"] == 7
-    assert data["home_qpos"] == [0.0] * 14  # TestRobotAdapter 缺省 HOME_QPOS 全 0
+    assert data["action_dims"] == {"joint": 6, "gripper": 1}
+    assert data["pose_frame"] == "fk"
+    assert data["home"] == {"joint": [0.0] * 12, "gripper": [1.0] * 2}  # 类常量 HOME（全臂）
 
 
 def test_adapter_config_current_without_adapter_is_rejected():

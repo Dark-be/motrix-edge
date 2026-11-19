@@ -194,6 +194,8 @@ def test_adapters_info_returns_capabilities():
         assert info["available"] is True
         caps = info["capabilities"]
         assert caps["action_dim"] == 14
+        assert caps["action_dims"] == {"joint": 12, "gripper": 2}
+        assert caps["pose_frame"] == "fk"
         assert "image_names" in caps and "capabilities" in caps
 
 
@@ -245,7 +247,9 @@ def test_adapters_current_returns_effective():
     # 绑定 fake adapter（实际生效能力字典：双臂 + 三相机）
     node.adapter = SimpleNamespace(
         action_dim=14,
-        _home_qpos=[0.0] * 14,
+        action_dims={"joint": 12, "gripper": 2},
+        POSE_FRAME="fk",
+        _home={"joint": [0.0] * 12, "gripper": [1.0, 1.0]},
         enabled_map=lambda: {
             "arms": {"left": True, "right": True},
             "cameras": {"cam_head": True, "cam_left_wrist": True, "cam_right_wrist": True},
@@ -262,7 +266,9 @@ def test_adapters_current_returns_effective():
         "cameras": {"cam_head": True, "cam_left_wrist": True, "cam_right_wrist": True},
     }
     assert body["action_dim"] == 14
-    assert body["home_qpos"] == [0.0] * 14
+    assert body["action_dims"] == {"joint": 12, "gripper": 2}
+    assert body["pose_frame"] == "fk"
+    assert body["home"] == {"joint": [0.0] * 12, "gripper": [1.0, 1.0]}
     assert "default" not in body  # 已绑定 → 无 default 标记
 
 

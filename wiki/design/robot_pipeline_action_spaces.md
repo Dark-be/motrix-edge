@@ -53,8 +53,8 @@
     纯关节动作须显式传 `layout="joint"`。
 -   **声明式支持**：机器人用类常量 `ACTION_SPACES` 声明（`single_piper` 未接入位姿时为
     `("joint", "gripper")`，`dual_piper` 为 `("joint", "pose", "pose_delta", "gripper")`）；
-    robot server 据此校验 `layout`。当前 Edge adapter 保留既有 14 维「每臂 6 关节 + 1 夹爪」
-    入口，并显式转发为 `layout="joint+gripper"`；尚未对外暴露按空间维度与按臂作用域的公共契约。
+    robot server 据此校验 `layout`。Edge adapter 的能力广播、下发与兼容入口见
+    [Motrix Edge Adapter](./motrix_edge_adapter.md#robotadapter-契约)。
 -   **`pose` / `pose_delta` 的解算仍归机器人**：收到位姿（增量）目标时调控制器的**静态**转换
     函数（`PiperController.pose_to_joint`）解一次 → 写关节目标；解算失败回 422 且**不改既有目标**。
 -   **增量的基准是机器人自己的目标**：`base_pose = FK(关节段目标)`，同一关节段目标也作为 IK seed；
@@ -156,17 +156,9 @@
 
 ## Edge 侧兼容映射
 
--   **当前兼容边界**：robot server 使用 `layout` + `arms`；Edge adapter 的公共调用仍是既有
-    `joint` 动作空间和 14 维组合向量。`execute` / `rollout` 完成原有维度校验与未启用臂补全后，
-    统一以 `layout="joint+gripper"` 下发，避免把夹爪值误作纯关节动作。
--   **未暴露的能力面**：Edge 尚未公开 `POSE` / `POSE_DELTA` / `GRIPPER` 动作空间、按空间维度
-    校验及 `arms` 透传，因此不广告这些尚未完整贯通的能力。
--   **观测**：`observe()` 给出 `KEY_QPOS`（**状态向量**，按启用臂裁剪）、`KEY_ACTION`（**实际执行向量**，
-    同维同布局）、`KEY_POSE`（实测位姿，机器人提供时）——与动作空间无关；**没有**独立的夹爪键
-    （夹爪在状态向量的每臂末位）。
--   **状态 / 预览**：`/v1/preview` 给出状态向量 `qpos`、实际执行向量 `action` 与可选实测 `pose`；
-    没有独立 `gripper` 字段，夹爪仍位于 `qpos` / `action` 的每臂块末位。
--   **策略**：现有 ACT / openpi 使用组合 14 维动作，尚未按 layout 声明动作维度。
+Edge adapter 的能力广播、作用域裁剪、兼容入口与预览字段由
+[Motrix Edge Adapter](./motrix_edge_adapter.md#robotadapter-契约) 单点定义；本文只定义机器人侧动作空间
+及观测向量语义。
 
 ## 部署边界
 

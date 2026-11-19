@@ -27,8 +27,9 @@ upload:
 
 # 机器人适配器连接配置：Edge 向 adapter.host:adapter.port 发 POST /v1/discover
 # 寻找机器人进程；进程启动后自描述返回 id / name / type / 能力 / 相机 / 控制器等。
-# 启用臂 / 相机 / home_qpos 等能力配置**运行时**设置（命令 adapter config set 或前端
-# POST /v1/adapters/config），不在此配置。
+# 启用臂 / 相机等能力配置**运行时**设置（命令 adapter config set 或前端
+# POST /v1/adapters/config），不在此配置；各动作空间 home 由 adapter 的 HOME 固定声明，
+# 不允许运行时覆盖。
 adapter:
   host: 127.0.0.1
   port: 8090
