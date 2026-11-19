@@ -14,10 +14,18 @@
 
 import threading
 
+import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from motrix_edge.command import CommandBus, CommandResult, build_command_registry
+from motrix_edge.command import (
+    CommandBus,
+    CommandResult,
+    build_command_registry,
+    parse_action,
+    parse_arms,
+    parse_layout,
+)
 from motrix_edge.errors import ErrorCode
 from motrix_edge.utils import cli as cli_module
 from motrix_edge.utils.cli import CliSession, CommandCompleter
@@ -42,9 +50,66 @@ def test_registry_match_spec_returns_positional_hint():
     spec = registry.match_spec("robot execute 0,0,0")
     assert spec is not None
     assert spec.name == "robot execute"
-    assert spec.positional == ("qpos",)
+    assert spec.positional == ("action", "layout")
     # 未匹配命令返回 None
     assert registry.match_spec("unknown foo") is None
+
+
+def test_parse_argv_binds_execute_layout():
+    registry = build_command_registry()
+    cmd = registry.parse_argv(["robot", "execute", "0,0,0", "pose"])
+    assert cmd.params == {"action": "0,0,0", "layout": "pose"}
+    cmd = registry.parse_argv(["robot", "execute", "action=0,0,0", "layout=joint"])
+    assert cmd.params == {"action": "0,0,0", "layout": "joint"}
+
+
+def test_parse_layout_requires_text_and_validates_syntax():
+    assert parse_layout("POSE") == "pose"
+    assert parse_layout("joint+gripper") == "joint+gripper"
+    assert parse_layout("future_segment") == "future_segment"
+    with pytest.raises(ValueError, match="expect a string"):
+        parse_layout(None)
+    with pytest.raises(ValueError, match="expect a string"):
+        parse_layout(True)
+    with pytest.raises(ValueError, match="invalid layout"):
+        parse_layout("joint++gripper")
+    with pytest.raises(ValueError, match="duplicate segment"):
+        parse_layout("joint+joint")
+    with pytest.raises(ValueError, match="empty value"):
+        parse_layout("")
+
+
+def test_parse_action_keeps_http_arrays_flat_and_cli_text_flexible():
+    assert parse_action([1, 2.5]) == [1.0, 2.5]
+    assert parse_action("[1, 2.5]") == [1.0, 2.5]
+    assert parse_action("1") == [1.0]
+    assert parse_action("1，2.5") == [1.0, 2.5]
+    for invalid in (
+        0.5,
+        [[0.5]],
+        [True],
+        [],
+        "",
+        "[]",
+        ",",
+        ";，|",
+        "[1,2)",
+        "[[0.5]]",
+        [10**400],
+        [float("inf")],
+    ):
+        with pytest.raises(ValueError):
+            parse_action(invalid)
+
+
+def test_parse_arms_accepts_http_array_and_cli_text_forms():
+    assert parse_arms(["right", "left"]) == ["right", "left"]
+    assert parse_arms("right,left") == ["right", "left"]
+    assert parse_arms("right，left") == ["right", "left"]
+    assert parse_arms('["right", "left"]') == ["right", "left"]
+    for invalid in (None, "", " ", [], "[]", '["right",', ["right", ""], ["right", "right"]):
+        with pytest.raises(ValueError):
+            parse_arms(invalid)
 
 
 def test_execute_line_submits_command_and_formats_result():

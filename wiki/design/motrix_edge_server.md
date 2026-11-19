@@ -24,7 +24,8 @@
 -   **租约校验**：受控操作（enter / exit / preview / commands / webrtc / uploads）须持有 Edge 级
     活跃租约（`X-Lease-Id`，经 `LeaseManager` 校验）；只读操作（status / precheck / health /
     leases / captures meta）免租约。租约是 **HTTP 入口的权限门**：本地 CLI 不经 HTTP、因而
-    不受租约约束 —— 这是 CLI 与 HTTP 的**唯一差异**，其余语义两端完全相同。
+    不受租约约束 —— 这是 CLI 与 HTTP 在权限上的**唯一差异**；参数分别保留 CLI 文本与 HTTP
+    原生 JSON 形状，其余命令语义相同。
 -   **未注入 → 501**：`create_app` 未注入所需依赖（node / CommandService / …）时对应端点返回 501。
 
 ## 模块分层与文件布局
@@ -115,7 +116,10 @@ correlation 中间件：`X-Correlation-Id` 贯穿请求与响应（缺省自动�
     映射成对应 HTTP 状态码。
 -   参数形状与 CLI 同义：`params` 是**原生 JSON 值**（`{"enabled": false}`、`{"meta": {...}}`），
     命令侧解析函数（`parse_bool` / `parse_meta` …）同时接受 CLI 文本与原生值。
--   **来源标记**：`cmd.meta.source`（`cli` / `http`）**仅用于可观测性**（日志 / 排障），
+-   `robot/execute` 的参数、缺省值和旧字段迁移以
+    [命令总线的 operator-command 契约](./motrix_edge_command_bus.md)为准；
+    HTTP 入口只接受其中定义的原生 JSON 形状，不把 CLI 文本形状隐式转换为数组。
+-   **来源标记**：`cmd.meta.source`（`cli` / `http`）用于传输形状校验与可观测性（日志 / 排障），
     **不作为授权依据** —— 放行与否只看租约（`meta.lease_id`）。
 
 capability 命名 `<scope>/<verb>`（scope = `robot` / `capture` / `infer` / `node` /

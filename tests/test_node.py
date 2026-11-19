@@ -33,6 +33,8 @@ from motrix_edge.command import (
     CMD_ROBOT_TELEOP,
     CMD_SESSION_RUN,
     META_REPLY_DEADLINE,
+    META_SOURCE,
+    SOURCE_HTTP,
     Command,
     CommandBus,
     CommandError,
@@ -469,15 +471,19 @@ def test_check_adapter_alive_detects_unreachable(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# robot execute（直接下发 raw 动作，qpos 直接作为参数）
+# robot execute（直接下发 raw action）
 # ---------------------------------------------------------------------------
 
 
 class _FakeExecAdapter:
     """记录 execute / teleop 的 adapter 桩（robot execute / robot teleop 命令处理器用）。"""
 
+    DEFAULT_LAYOUT = "joint+gripper"
+
     def __init__(self):
         self.executed = []
+        self.execute_layouts: list[str | None] = []
+        self.execute_arms: list[list[str] | None] = []
         self.reset_calls = 0
         self.teleop_calls: list[tuple[bool, str | None]] = []
         self.reset_error: Exception | None = None
@@ -493,6 +499,8 @@ class _FakeExecAdapter:
         if self.execute_error is not None:
             raise self.execute_error
         self.executed.append(action)
+        self.execute_layouts.append(layout)
+        self.execute_arms.append(arms)
 
     def set_teleop(self, enabled: bool, mode: str | None = None):
         if self.teleop_error is not None:
@@ -511,15 +519,120 @@ def _ready_node_with_exec_adapter():
 
 
 def test_robot_execute_in_ready_calls_adapter():
-    """READY 下 robot execute：解析 qpos 参数（逗号分隔）→ adapter.execute，回执 ok。"""
+    """READY 下 robot execute：省略 layout 时沿用 adapter 的缺省布局。"""
     node, adapter = _ready_node_with_exec_adapter()
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "0,0,0,0,0,0,0"}, reply_to=replies.append))
-    assert adapter.executed == [[0.0] * 7]  # qpos 直接作为参数传给 adapter.execute
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "0,0,0,0,0,0,0"}, reply_to=replies.append))
+    assert adapter.executed == [[0.0] * 7]
+    assert adapter.execute_layouts == [None]
     assert len(replies) == 1
     assert replies[0].status == "ok"
-    assert replies[0].data["action"] == [0.0] * 7  # 回显解析后的 qpos
+    assert replies[0].data["action"] == [0.0] * 7
+    assert replies[0].data["layout"] == "joint+gripper"
     assert node.state == NodeState.READY
+
+
+def test_robot_execute_forwards_layout_and_selected_arms():
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_ROBOT_EXECUTE,
+            params={"action": "0,0,0,0,0,0,1", "layout": "joint+gripper", "arms": ["right"]},
+            reply_to=replies.append,
+        )
+    )
+    assert adapter.execute_layouts == ["joint+gripper"]
+    assert adapter.execute_arms == [["right"]]
+    assert replies[0].status == "ok"
+    assert replies[0].data["arms"] == ["right"]
+
+
+def test_robot_execute_rounds_receipt_without_rounding_dispatched_action():
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "0.123456,0.00049"}, reply_to=replies.append))
+    assert adapter.executed == [[0.123456, 0.00049]]
+    assert replies[0].data["action"] == [0.123, 0.0]
+
+
+def test_robot_execute_accepts_cli_arms_and_delegates_layout_support():
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_ROBOT_EXECUTE,
+            params={"action": "0,0,0", "layout": "future_segment", "arms": "left,right"},
+            reply_to=replies.append,
+        )
+    )
+    assert adapter.execute_layouts == ["future_segment"]
+    assert adapter.execute_arms == [["left", "right"]]
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"qpos": "0,0,0"}, "renamed to action"),
+        ({"action_space": "pose"}, "renamed to layout"),
+        ({"action": ";，|"}, "nonempty action"),
+        ({"action": [[0.0, 0.0, 0.0]], "layout": "joint"}, "flat list"),
+        ({"action": [10**400], "layout": "joint"}, "finite numbers"),
+        ({"action": "0,0,0", "layout": None}, "expect a string"),
+        ({"action": "0,0,0", "layout": "joint++gripper"}, "invalid layout"),
+        ({"action": "0,0,0", "arms": None}, "nonempty"),
+        ({"action": "0,0,0", "arms": ""}, "nonempty"),
+        ({"action": "0,0,0", "arms": ["right", "right"]}, "unique names"),
+    ],
+)
+def test_robot_execute_rejects_legacy_or_malformed_scoped_params(params, message):
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params=params, reply_to=replies.append))
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert message in replies[0].error
+    assert adapter.executed == []
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"action": "1,2", "layout": "joint"}, "HTTP action"),
+        ({"action": [1, 2], "layout": "joint", "arms": "right"}, "HTTP arms"),
+    ],
+)
+def test_robot_execute_rejects_cli_text_shapes_from_http(params, message):
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_ROBOT_EXECUTE,
+            params=params,
+            meta={META_SOURCE: SOURCE_HTTP},
+            reply_to=replies.append,
+        )
+    )
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert message in replies[0].error
+    assert adapter.executed == []
+
+
+def test_robot_execute_maps_adapter_layout_rejection_to_invalid_argument():
+    node, adapter = _ready_node_with_exec_adapter()
+    adapter.execute_error = ValueError("invalid layout 'cartesian'")
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_ROBOT_EXECUTE,
+            params={"action": "0,0,0", "layout": "cartesian"},
+            reply_to=replies.append,
+        )
+    )
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert adapter.executed == []
 
 
 @pytest.mark.parametrize("name", [CMD_ROBOT_RESET, CMD_ROBOT_EXECUTE])
@@ -531,7 +644,7 @@ def test_adapter_http_errors_return_upstream_error_without_stopping_node(name):
         params = {}
     else:
         adapter.execute_error = RuntimeError("HTTP 500")
-        params = {"qpos": "0,0,0,0,0,0,0"}
+        params = {"action": "0,0,0,0,0,0"}
     replies = []
 
     node._dispatch(Command(name, params=params, reply_to=replies.append))
@@ -543,19 +656,19 @@ def test_adapter_http_errors_return_upstream_error_without_stopping_node(name):
 
 
 def test_robot_execute_supports_brackets_and_spaces():
-    """robot execute：兼容方括号 / 空白分隔的 qpos 参数。"""
+    """robot execute：兼容方括号 / 空白分隔的 action 参数。"""
     node, adapter = _ready_node_with_exec_adapter()
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "[1, 2, 3]"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "[1, 2, 3]"}, reply_to=replies.append))
     assert adapter.executed == [[1.0, 2.0, 3.0]]
     assert replies[0].status == "ok"
 
 
 def test_robot_execute_supports_fullwidth_commas():
-    """robot execute：兼容全角逗号 / 分号分隔的 qpos（中文输入法粘贴）。"""
+    """robot execute：兼容全角逗号 / 分号分隔的 action（中文输入法粘贴）。"""
     node, adapter = _ready_node_with_exec_adapter()
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "1，1，1，1，1，1，1"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "1，1，1，1，1，1，1"}, reply_to=replies.append))
     assert adapter.executed == [[1.0] * 7]
     assert replies[0].status == "ok"
 
@@ -564,7 +677,7 @@ def test_robot_execute_supports_fullwidth_commas():
     ("name", "params"),
     [
         (CMD_ROBOT_RESET, {}),
-        (CMD_ROBOT_EXECUTE, {"qpos": "1,2,3"}),
+        (CMD_ROBOT_EXECUTE, {"action": "1,2,3"}),
         (CMD_ROBOT_TELEOP, {"enabled": "true", "mode": "delta"}),
     ],
 )
@@ -588,17 +701,17 @@ def test_expired_adapter_commands_do_not_change_robot(name, params):
     assert replies[0].code == ErrorCode.TIMEOUT
 
 
-def test_robot_execute_supports_semicolon_separated_qpos():
-    """robot execute：兼容分号分隔的 qpos。"""
+def test_robot_execute_supports_semicolon_separated_action():
+    """robot execute：兼容分号分隔的 action。"""
     node, adapter = _ready_node_with_exec_adapter()
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "1;2;3"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "1;2;3"}, reply_to=replies.append))
     assert adapter.executed[-1] == [1.0, 2.0, 3.0]
     assert replies[0].status == "ok"
 
 
-def test_robot_execute_rejects_invalid_qpos():
-    """READY 下 robot execute：qpos 缺失 / 非法 → rejected（不崩溃，不调用 adapter）。"""
+def test_robot_execute_rejects_invalid_action():
+    """READY 下 robot execute：action 缺失 / 非法 → rejected。"""
     node, adapter = _ready_node_with_exec_adapter()
     replies = []
     node._dispatch(Command(CMD_ROBOT_EXECUTE, params={}, reply_to=replies.append))
@@ -608,7 +721,7 @@ def test_robot_execute_rejects_invalid_qpos():
     assert adapter.executed == []
 
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "a,b,c"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "a,b,c"}, reply_to=replies.append))
     assert replies[0].status == "rejected"
     assert replies[0].code == ErrorCode.INVALID_ARGUMENT
     assert adapter.executed == []
@@ -628,7 +741,7 @@ def test_robot_execute_rejected_when_adapter_dim_mismatch():
     node.adapter = _DimAdapter()
     node.lifecycle.transition(NodeState.READY)
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "0,0,0,0,0,0,0"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "0,0,0,0,0,0,0"}, reply_to=replies.append))
     assert replies[0].status == "rejected"
     assert replies[0].code == ErrorCode.INVALID_ARGUMENT
     assert "execute action dim" in replies[0].error
@@ -640,7 +753,7 @@ def test_robot_execute_not_applicable_in_idle():
     node = EdgeNode({}, command_source=lambda: None)
     node.initialize()  # INIT → IDLE（未绑定 adapter）
     replies = []
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "0,0,0,0,0,0,0"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "0,0,0,0,0,0,0"}, reply_to=replies.append))
     assert replies[0].status == "rejected"
     assert replies[0].code == ErrorCode.CONFLICT
 
@@ -652,7 +765,7 @@ def test_adapter_commands_share_behavior_in_active_state():
     replies = []
 
     node._dispatch(Command(CMD_ROBOT_RESET, reply_to=replies.append))
-    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"qpos": "1,2,3"}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"action": "1,2,3"}, reply_to=replies.append))
     node._dispatch(Command(CMD_ROBOT_TELEOP, params={"enabled": "true"}, reply_to=replies.append))
 
     assert node.state == NodeState.ACTIVE

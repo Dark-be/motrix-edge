@@ -109,7 +109,8 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 `+` 连接，书写顺序就是每臂块内顺序。adapter 的 `execute` / `rollout` 接受 `layout + arms`，
 按 `ACTION_SPACES`、每段维度和作用域校验后转发。现有双臂 adapter 未传 `layout` 时继续使用历史
 `joint+gripper`，兼容字段 `action_dim` 也保持 14 维；纯空间维度由 `action_dims` 明确报告。
-当前 Edge 命令层仍使用旧 `qpos` 入口，迁移由后续独立 MR 完成。
+Edge operator command 的参数形状、缺省值与迁移规则统一见
+[命令总线](./motrix_edge_command_bus.md)。
 
 设计取舍：
 
@@ -197,8 +198,8 @@ adapter:
 `layout` / `arms` 的请求语义、`action_layouts` 词表、历史缺省值与 422 错误行为统一见
 [robot-pipeline 下发动作布局契约](./robot_pipeline_action_layouts.md)，本文不再复述。该 robot HTTP
 契约与 Edge adapter 公共动作 API 均已支持 `layout + arms`；具体机型是否暴露 `pose` /
-`pose_delta` 由其 `action_layouts` 能力声明决定。Edge command / policy 调用方仍使用历史入口，
-其迁移属于独立边界。
+`pose_delta` 由其 `action_layouts` 能力声明决定。Edge command 已使用 `action / layout / arms`；
+policy 调用方仍使用历史入口，其迁移属于独立边界。
 
 -   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把观测（qpos + 目标
     action + raw RGB 图像）写入共享内存（`ObsShmWriter`），adapter 经 `ObsShmReader` 读取并

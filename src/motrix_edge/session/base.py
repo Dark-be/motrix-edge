@@ -27,12 +27,14 @@ import time
 from motrix_edge.command import (
     CMD_ROBOT_ESTOP,
     CMD_ROBOT_RESET,
+    META_SOURCE,
+    SOURCE_INTERNAL,
     CommandResult,
     expired_command_result,
     handle_capture_meta,
     ok_result,
     parse_bool,
-    parse_qpos,
+    parse_execute_params,
     parse_teleop_mode,
 )
 from motrix_edge.errors import ErrorCode
@@ -183,7 +185,7 @@ class BaseSession:
             cmd.reply_to(result)
 
     def _execute_action(self, cmd) -> None:
-        """robot execute：解析 qpos 位置参数 → ``adapter.execute(qpos)``（维度校验在 adapter）。
+        """robot execute：解析 action、layout 与 arms 后交由 adapter 校验并执行。
 
         参数缺失 / 非法 / 维度不符 → 回执 rejected（不崩溃）；成功 → 回执 ok（回显 action，3 位小数）。
         **下发前自查回执是否已过期**（``deadline_exceeded``）：调用方超时放弃后不再动真机。
@@ -191,15 +193,19 @@ class BaseSession:
         if self._reject_expired_control(cmd, "action"):
             return
         try:
-            qpos = parse_qpos(cmd.params.get("qpos"))
-            self.adapter.execute(qpos)
+            action, layout, arms = parse_execute_params(cmd.params, source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL))
+            self.adapter.execute(action, layout=layout, arms=arms)
         except ValueError as exc:
             self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
             return
         except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
             self._reply_upstream_error(cmd, "execute", exc)
             return
-        self._reply(cmd, ok_result(state="ready", action=round_floats(qpos)))
+        effective_layout = self.adapter.DEFAULT_LAYOUT if layout is None else layout
+        data = {"state": "ready", "action": round_floats(action), "layout": effective_layout}
+        if arms is not None:
+            data["arms"] = arms
+        self._reply(cmd, ok_result(**data))
 
     def _set_teleop(self, cmd, state: str = "ready") -> None:
         """robot teleop：解析 enabled（+ 可选 mode）→ ``adapter.set_teleop``（遥操作 / 人工接管）。

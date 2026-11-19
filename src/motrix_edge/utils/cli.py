@@ -17,7 +17,8 @@
 本模块只管**终端交互**：行编辑 / 历史 / 补全 / 并发输出保护，以及把一行文本经
 ``CommandRegistry`` 解析后提交给共享命令通道。命令的注册校验 / push 分流 / 回执语义与
 HTTP **共用** ``CommandDispatcher``（错误也是同一个 ``CommandError``，带 edge 错误码 ``code``）；
-唯一差异是 CLI 在进程内直连总线、**不经 HTTP 入口的租约门**。入口、子命令与运行装配在
+权限上的唯一差异是 CLI 在进程内直连总线、**不经 HTTP 入口的租约门**；CLI 参数保持文本
+形状，HTTP 参数使用原生 JSON 类型。入口、子命令与运行装配在
 ``__main__.py``；见 ``wiki/design/motrix_edge_config.md`` 与
 ``wiki/design/motrix_edge_command_bus.md``。
 """
@@ -95,8 +96,8 @@ class CliSession:
         """解析并执行一行命令，返回可打印的回执文本（解析失败 / 超时也返回文案，不抛）。
 
         派发与 HTTP 共用 ``CommandDispatcher``（同一注册校验 / push 分流 / 回执语义），错误也
-        是同一个 ``CommandError``（带 edge 错误码 ``code``）；唯一差异是 CLI 在进程内直连
-        总线、**不经过 HTTP 入口的租约门**。
+        是同一个 ``CommandError``（带 edge 错误码 ``code``）；权限上的唯一差异是 CLI 在进程内
+        直连总线、**不经过 HTTP 入口的租约门**，参数则保留 CLI 文本形状。
         """
         try:
             cmd = self.registry.parse_argv(shlex.split(line))
@@ -104,7 +105,7 @@ class CliSession:
             return f"WARNING: {exc}"
 
         # CLI = 进程内本地通道：直连 CommandBus，**不需要租约**（租约只约束 HTTP 入口）。
-        # 除租约外与 HTTP 完全同语义：同一注册表、同一消费方、同一状态校验与回执形状。
+        # 与 HTTP 共用注册表、消费方、状态校验与回执语义；参数保留 CLI 文本形状。
         dispatcher = CommandDispatcher(bus, self.registry)
         try:
             result = dispatcher.dispatch(cmd.name, cmd.params, meta={META_SOURCE: SOURCE_CLI}, timeout=_CLI_TIMEOUT)

@@ -20,28 +20,137 @@
 """
 
 import json
+import math
+import re
 
 from motrix_edge.adapter.http_contract import TELEOP_MODES
 
+from .core import SOURCE_HTTP
 
-def parse_qpos(raw) -> list[float]:
-    """解析 ``robot execute`` 的 qpos 位置参数：数字列表 → ``list[float]``。
+_CLI_LIST_SEPARATORS = (",", "，", ";", "；", "、", "|")
 
-    兼容方括号 / 空白 / **中英文逗号** / 分号 / 顿号分隔（如 ``[0, 0, 0]``、``0,0,0``、
-    ``1，1，1``（全角逗号，中文输入法）、``0 0 0``、``0;0;0``）；缺失 / 非法 → ``ValueError``
-    （命令处理器回执 rejected，不崩溃）。
+
+def parse_action(raw) -> list[float]:
+    """解析 ``robot execute`` 的 action 位置参数：数字列表 → ``list[float]``。
+
+    HTTP 原生值必须是扁平数字数组；CLI 文本兼容一层方 / 圆括号、空白、**中英文逗号**、
+    分号、顿号分隔（如 ``[0, 0, 0]``、``0,0,0``、``1，1，1``（全角逗号，中文输入法）、
+    ``0 0 0``、``0;0;0``）。缺失 / 非法 → ``ValueError``（命令处理器回执 rejected，不崩溃）。
     """
-    text = str(raw or "").strip().strip("[]()").strip()
+    if isinstance(raw, list):
+        if not raw:
+            raise ValueError("robot execute requires a nonempty action")
+        if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in raw):
+            raise ValueError("action must be a flat list of numbers")
+        try:
+            action = [float(value) for value in raw]
+        except OverflowError:
+            raise ValueError("action values must be finite numbers") from None
+        if not all(math.isfinite(value) for value in action):
+            raise ValueError("action values must be finite numbers")
+        return action
+    if not isinstance(raw, str):
+        raise ValueError("action must be a flat list of numbers or CLI numeric text")
+
+    text = raw.strip()
     if not text:
-        raise ValueError("robot execute requires qpos (comma-separated numbers)")
+        raise ValueError("robot execute requires a nonempty action")
+    if text[0] in "[(":
+        closing = "]" if text[0] == "[" else ")"
+        if not text.endswith(closing):
+            raise ValueError(f"invalid action: {raw!r}")
+        text = text[1:-1].strip()
+        if not text:
+            raise ValueError("robot execute requires a nonempty action")
     # 统一分隔符：全角逗号 / 分号 / 顿号 / 竖线 → 空格（容忍中文输入法）
-    for sep in (",", "，", ";", "；", "、", "|"):
+    for sep in _CLI_LIST_SEPARATORS:
         text = text.replace(sep, " ")
     tokens = text.split()
+    if not tokens:
+        raise ValueError("robot execute requires a nonempty action")
     try:
-        return [float(tok) for tok in tokens]
-    except ValueError:
-        raise ValueError(f"invalid qpos: {raw!r}") from None
+        action = [float(tok) for tok in tokens]
+    except (OverflowError, ValueError):
+        raise ValueError(f"invalid action: {raw!r}") from None
+    if not all(math.isfinite(value) for value in action):
+        raise ValueError("action values must be finite numbers")
+    return action
+
+
+def reject_legacy_qpos(params) -> None:
+    """显式拒绝已改名的 ``qpos``，避免非 joint 动作被误解。"""
+    if params and "qpos" in params:
+        raise ValueError("qpos is renamed to action")
+
+
+def parse_layout(raw) -> str:
+    """解析显式 ``robot execute`` 布局字符串。"""
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid layout: {raw!r} (expect a string)")
+    text = raw.strip().lower()
+    if not text:
+        raise ValueError("invalid layout: empty value (omit layout to use the adapter default)")
+    segments = text.split("+")
+    if any(re.fullmatch(r"[a-z][a-z0-9_]*", segment) is None for segment in segments):
+        raise ValueError(f"invalid layout: {raw!r} (expect segments joined by '+')")
+    if len(set(segments)) != len(segments):
+        raise ValueError(f"invalid layout: {raw!r} (duplicate segment)")
+    return text
+
+
+def reject_legacy_action_space(params) -> None:
+    """显式拒绝旧 ``action_space`` 键，避免同维布局静默错配。"""
+    if params and "action_space" in params:
+        raise ValueError("action_space is renamed to layout")
+
+
+def parse_arms(raw) -> list[str]:
+    """解析显式臂作用域；接受 JSON 数组、原生数组或逗号分隔字符串。"""
+    if raw is None:
+        raise ValueError("arms must be a nonempty list (omit arms to use the adapter default)")
+    values = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                values = json.loads(text)
+            except json.JSONDecodeError:
+                raise ValueError(f"invalid arms: {raw!r}") from None
+        else:
+            for sep in _CLI_LIST_SEPARATORS:
+                text = text.replace(sep, ",")
+            values = [part.strip() for part in text.split(",")]
+    if not isinstance(values, list) or not values:
+        raise ValueError("arms must be a nonempty list")
+    if any(not isinstance(arm, str) or not arm.strip() for arm in values):
+        raise ValueError("arms must contain nonempty string names")
+    arms = [arm.strip() for arm in values]
+    if len(set(arms)) != len(arms):
+        raise ValueError("arms must contain unique names")
+    return arms
+
+
+def parse_execute_params(
+    params: dict, *, source: str | None = None
+) -> tuple[list[float], str | None, list[str] | None]:
+    """解析 ``robot execute`` 参数，并按命令来源约束传输形状。"""
+    reject_legacy_qpos(params)
+    reject_legacy_action_space(params)
+
+    raw_action = params.get("action")
+    if source == SOURCE_HTTP and not isinstance(raw_action, list):
+        raise ValueError("HTTP action must be a nonempty flat list of numbers")
+    action = parse_action(raw_action)
+
+    layout = parse_layout(params["layout"]) if "layout" in params else None
+
+    arms = None
+    if "arms" in params:
+        raw_arms = params["arms"]
+        if source == SOURCE_HTTP and not isinstance(raw_arms, list):
+            raise ValueError("HTTP arms must be a nonempty list of unique names")
+        arms = parse_arms(raw_arms)
+    return action, layout, arms
 
 
 def parse_bool(raw) -> bool:

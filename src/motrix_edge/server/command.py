@@ -16,7 +16,8 @@
 
 派发与本地 CLI **共用** :class:`~motrix_edge.command.CommandDispatcher`（注册校验 / push
 分流 / 等回执 / 超时），失败也抛同一个 :class:`~motrix_edge.command.CommandError`：两端
-语义完全相同，**唯一差异是租约**。本类只加 HTTP 入口需要的三件事：
+语义完全相同，权限上的**唯一差异是租约**；参数保留 HTTP 原生 JSON 形状。本类只加 HTTP
+入口需要的三件事：
 
 1. **租约门**：受控命令须持有 Edge 级活跃租约（``LeaseManager.require``：缺失 409 /
    不匹配 403 / 过期 410）—— CLI 在进程内直连总线，不经此处；
@@ -25,7 +26,8 @@
 3. **回执 → HTTP**：成功回 ``data``（直接摊平进响应体），失败按回执的 ``code`` 抛
    ``CommandError``，由 ``server/app.py`` 的单一错误处理器渲染成 ``{"detail": ...}``。
 
-**HTTP 与 CLI 一一对应，唯一差异是租约**：路由不做业务判断，只把 HTTP 入参映射成命令参数；
+**HTTP 与 CLI 一一对应，权限上的唯一差异是租约**：路由不做业务判断，只把 HTTP 原生入参映射
+成命令参数；
 命令语义唯一实现在 ``command/`` 包（注册表 / 参数解析）与 node / session（消费）。新增一条
 命令只需注册 ``CommandSpec``，HTTP 与 CLI 同时获得。CLI 在进程内直连 ``CommandBus``、
 **不经本类**，因此不受租约约束；本类是 HTTP 入口，租约校验在此**强制**（缺失 409 /
@@ -134,7 +136,7 @@ class CommandService:
     # ---- 内部 ---------------------------------------------------------------
     @staticmethod
     def _meta(lease_id: str | None, source: str) -> dict:
-        """命令控制元数据：``lease_id``（HTTP 入口注入）+ ``source``（仅可观测性）。"""
+        """命令元数据：``lease_id`` 用于授权，``source`` 用于形状校验与可观测性。"""
         return {"lease_id": lease_id, META_SOURCE: source}
 
     @staticmethod

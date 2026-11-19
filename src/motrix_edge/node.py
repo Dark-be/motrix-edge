@@ -66,8 +66,8 @@ from motrix_edge.command import (
     handle_policy_config,
     ok_result,
     parse_bool,
+    parse_execute_params,
     parse_meta,
-    parse_qpos,
     parse_teleop_mode,
     policy_config_status,
     set_policy_config,
@@ -78,7 +78,7 @@ from motrix_edge.policy import validate_policy_type
 from motrix_edge.session import get_session
 from motrix_edge.session.base import RunResult
 from motrix_edge.utils.capture_meta import CaptureMetaStore
-from motrix_edge.utils.data_handler import debug_print
+from motrix_edge.utils.data_handler import debug_print, round_floats
 
 
 def _noop_command_source():
@@ -564,15 +564,21 @@ class EdgeNode:
             return True
         if cmd.name == CMD_ROBOT_EXECUTE:
             try:
-                qpos = parse_qpos(cmd.params.get("qpos"))
-                self.adapter.execute(qpos)  # 维度校验在 adapter.execute
+                action, layout, arms = parse_execute_params(
+                    cmd.params, source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL)
+                )
+                self.adapter.execute(action, layout=layout, arms=arms)
             except ValueError as exc:
                 self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
                 return True
             except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得击穿 node 主循环
                 self._reply_adapter_error(cmd, "execute", exc)
                 return True
-            self._reply(cmd, ok_result(node_state=self.state, action=qpos))
+            effective_layout = self.adapter.DEFAULT_LAYOUT if layout is None else layout
+            data = {"node_state": self.state, "action": round_floats(action), "layout": effective_layout}
+            if arms is not None:
+                data["arms"] = arms
+            self._reply(cmd, ok_result(**data))
             return True
         if cmd.name == CMD_ROBOT_TELEOP:
             try:

@@ -69,32 +69,45 @@ class CommandResult:
 
 ## 命令清单（build_command_registry）
 
-| 命令名                    | 位置参数         | 层级   | 语义                                                                        | auth |
-| ------------------------- | ---------------- | ------ | --------------------------------------------------------------------------- | ---- |
-| `session run`             | `session`        | 任务级 | 启动会话（选择 + 启动一步完成；capture / infer）                            | none |
-| `session quit`            | —                | 任务级 | 退出当前会话（→ READY）                                                     | none |
-| `robot reset`             | —                | 机器人 | 复位机器人（仅 adapter 可用）                                               | none |
-| `robot estop`             | —                | 全局   | 急停（安全停止 + 转 ERROR）                                                 | none |
-| `robot execute`           | `qpos`           | 机器人 | 直接下发 raw 动作（逗号分隔数字，兼容中英文标点）                           | none |
-| `robot teleop`            | `enabled, mode?` | 机器人 | 遥操作 / 人工接管（true/false + absolute/delta）                            | none |
-| `capture episode start`   | —                | 任务级 | 开始一轮采集（adapter.start_capture）                                       | none |
-| `capture episode end`     | —                | 任务级 | 结束一轮采集（adapter.end_capture）                                         | none |
-| `node reset`              | —                | 节点级 | 节点复位 / ERROR 恢复 → IDLE                                                | none |
-| `infer rollout`           | `mode?`          | 任务级 | 单步（缺省）/ 持续（continuous）推理                                        | none |
-| `infer rollout stop`      | —                | 任务级 | 停止持续推理，保留会话与策略连接                                            | none |
-| `infer connect`           | —                | 任务级 | 连接 + **启动异步预热**（prepare + 取一块丢弃，不下发动作；立即回执，幂等） | none |
-| `capture sync`            | `meta`           | 任务级 | 同步采集元信息（JSON，`--meta`）到机器人进程（采集会话内消费）              | none |
-| `capture meta list`       | `key`（可选）    | 配置级 | 列出采集元信息选项（全部分类或某分类）                                      | none |
-| `capture meta add`        | `key, value`     | 配置级 | 新增采集元信息选项（分类不存在则创建；重复 → rejected）                     | none |
-| `capture meta edit`       | `key, old, new`  | 配置级 | 重命名采集元信息选项（不存在 → rejected）                                   | none |
-| `capture meta delete`     | `key, value`     | 配置级 | 删除某分类下的采集元信息选项（分类清空则删除分类）                          | none |
-| `capture meta delete-key` | `key`            | 配置级 | 删除整个采集元信息分类                                                      | none |
+| 命令名                    | 位置参数          | 层级   | 语义                                                                        | auth |
+| ------------------------- | ----------------- | ------ | --------------------------------------------------------------------------- | ---- |
+| `session run`             | `session`         | 任务级 | 启动会话（选择 + 启动一步完成；capture / infer）                            | none |
+| `session quit`            | —                 | 任务级 | 退出当前会话（→ READY）                                                     | none |
+| `robot reset`             | —                 | 机器人 | 复位机器人（仅 adapter 可用）                                               | none |
+| `robot estop`             | —                 | 全局   | 急停（安全停止 + 转 ERROR）                                                 | none |
+| `robot execute`           | `action, layout?` | 机器人 | 直接下发 raw 动作；`arms` 可用同名键或 `--arms` 限定本次物理臂作用域        | none |
+| `robot teleop`            | `enabled, mode?`  | 机器人 | 遥操作 / 人工接管（true/false + absolute/delta）                            | none |
+| `capture episode start`   | —                 | 任务级 | 开始一轮采集（adapter.start_capture）                                       | none |
+| `capture episode end`     | —                 | 任务级 | 结束一轮采集（adapter.end_capture）                                         | none |
+| `node reset`              | —                 | 节点级 | 节点复位 / ERROR 恢复 → IDLE                                                | none |
+| `infer rollout`           | `mode?`           | 任务级 | 单步（缺省）/ 持续（continuous）推理                                        | none |
+| `infer rollout stop`      | —                 | 任务级 | 停止持续推理，保留会话与策略连接                                            | none |
+| `infer connect`           | —                 | 任务级 | 连接 + **启动异步预热**（prepare + 取一块丢弃，不下发动作；立即回执，幂等） | none |
+| `capture sync`            | `meta`            | 任务级 | 同步采集元信息（JSON，`--meta`）到机器人进程（采集会话内消费）              | none |
+| `capture meta list`       | `key`（可选）     | 配置级 | 列出采集元信息选项（全部分类或某分类）                                      | none |
+| `capture meta add`        | `key, value`      | 配置级 | 新增采集元信息选项（分类不存在则创建；重复 → rejected）                     | none |
+| `capture meta edit`       | `key, old, new`   | 配置级 | 重命名采集元信息选项（不存在 → rejected）                                   | none |
+| `capture meta delete`     | `key, value`      | 配置级 | 删除某分类下的采集元信息选项（分类清空则删除分类）                          | none |
+| `capture meta delete-key` | `key`             | 配置级 | 删除整个采集元信息分类                                                      | none |
 
 可用性：robot / session 命令**仅在 adapter 可用（READY / ACTIVE）时可用**（IDLE / ERROR 下被拒）；
 `node reset` 仅 ERROR 下恢复回 IDLE；`robot estop` 与 `infer config`、`capture meta *`
 （配置级，与节点状态机解耦）全局可用——`capture meta` 读写 `capture.yml` 的 `meta` 段，见
-[采集元信息选项（capture meta）](./motrix_edge_capture_meta.md)。CLI 示例：`session run capture`、`robot execute 0,0,0`、`robot teleop true`、`infer rollout stop`、
+[采集元信息选项（capture meta）](./motrix_edge_capture_meta.md)。CLI 示例：`session run capture`、
+`robot execute 0,0,0,0,0,0,1,0,0,0,0,0,0,1`、
+`robot execute 0,0,0,0,0,0,1 joint+gripper --arms right`、
+`robot teleop true`、`infer rollout stop`、
 `infer config set '{"host":"10.0.0.9"}'`、`adapter config set '{"enabled_arms": ["right"]}'`、`lease revoke`。
+
+`robot execute` 省略布局时由当前 adapter 的 `DEFAULT_LAYOUT` 决定（现有双臂 adapter 为
+`joint+gripper`）；纯关节须显式传 `joint`。布局由以 `+` 连接的段名组成，命令层只校验语法，
+当前机型是否支持该段及组合由 adapter 判定。HTTP 可直接传 `arms: ["right"]`；CLI 可传
+`--arms right`、`--arms right,left` 或 `--arms '["right","left"]'`。HTTP 的 `action` 必须是
+扁平数字数组，例如 `{"action": [0,0,0,0,0,0,1], "layout": "joint+gripper", "arms": ["right"]}`；
+CLI 的 `action` 是逗号 / 空白等分隔的数字文本。旧键 `qpos` / `action_space` 会显式拒绝，
+调用方必须迁移为 `action` / `layout`，以免相同维度的关节与位姿动作被静默错解。布局段、
+作用域与底层 robot HTTP 的语义由
+[robot-pipeline 下发动作布局契约](./robot_pipeline_action_layouts.md)统一定义。
 
 ## 回执通道（push / submit）
 
@@ -117,19 +130,19 @@ class CommandResult:
 
 ## 本地 vs HTTP（行为对齐）
 
-| 维度     | 本地（CLI / 脚本）                             | HTTP（Console）                                       |
-| -------- | ---------------------------------------------- | ----------------------------------------------------- |
-| 传输     | 进程内 `CommandBus`（不走 HTTP）               | HTTP → `CommandService.submit` → `CommandBus`         |
-| 派发     | `CommandDispatcher.dispatch`（单点共用）       | 同（`CommandService` 内部就调它）                     |
-| 租约     | 无需（本地即信任，`meta` 无 `lease_id`）       | 须持有（`meta.lease_id`）                             |
-| 回执     | `submit` 同步（脚本）/ `push`（键盘）          | `submit` 同步                                         |
-| 错误     | `CommandError`（edge 错误码 `code`）           | 同（`app.py` 映射成 HTTP 状态码 + 回传 `code`）       |
-| 状态校验 | 同一状态机（非法转移同样被拒）                 | 同一状态机                                            |
-| 语义     | 同一 `CommandSpec` 语义（node / session 实现） | 同一语义                                              |
-| 来源标记 | `meta.source = cli`                            | `meta.source = http`——**仅日志 / 排障，不作授权依据** |
+| 维度     | 本地（CLI / 脚本）                             | HTTP（Console）                                               |
+| -------- | ---------------------------------------------- | ------------------------------------------------------------- |
+| 传输     | 进程内 `CommandBus`（不走 HTTP）               | HTTP → `CommandService.submit` → `CommandBus`                 |
+| 派发     | `CommandDispatcher.dispatch`（单点共用）       | 同（`CommandService` 内部就调它）                             |
+| 租约     | 无需（本地即信任，`meta` 无 `lease_id`）       | 须持有（`meta.lease_id`）                                     |
+| 回执     | `submit` 同步（脚本）/ `push`（键盘）          | `submit` 同步                                                 |
+| 错误     | `CommandError`（edge 错误码 `code`）           | 同（`app.py` 映射成 HTTP 状态码 + 回传 `code`）               |
+| 状态校验 | 同一状态机（非法转移同样被拒）                 | 同一状态机                                                    |
+| 语义     | 同一 `CommandSpec` 语义（node / session 实现） | 同一语义                                                      |
+| 来源标记 | `meta.source = cli`                            | `meta.source = http`——用于形状校验与日志 / 排障，不作授权依据 |
 
-> 除租约外，两端**不应存在任何其它差异**：新增命令或新增校验一律落在 `CommandSpec` 语义或
-> 消费方（node / session）状态机里，不得只加在 HTTP 路由或只加在 CLI。
+> 除入口传输形状与租约外，两端**不应存在其它语义差异**：新增命令或新增校验一律落在
+> `CommandSpec` 或共享消费方，不得只加在 HTTP 路由或只加在 CLI。
 
 ## 相关文档
 

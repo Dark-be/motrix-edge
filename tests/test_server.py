@@ -566,8 +566,8 @@ class FakeNode:
                     self._reply(cmd, self._start_task(session_type, policy_type))
                 elif name == CMD_SESSION_QUIT:  # 节点级 session quit（no-op，会话内由任务线程消费）
                     self._reply(cmd, ok_result(node_state=self.state))
-                elif name == CMD_ROBOT_EXECUTE:  # robot execute：qpos 直接作为参数（回执 ok）
-                    self._reply(cmd, ok_result(action=(cmd.params or {}).get("qpos")))
+                elif name == CMD_ROBOT_EXECUTE:  # robot execute：action 直接作为参数（回执 ok）
+                    self._reply(cmd, ok_result(action=(cmd.params or {}).get("action")))
                 elif name == CMD_ROBOT_RESET:  # robot reset：回执（adapter.reset，非节点复位）
                     self.adapter.reset()
                     self._reply(cmd, ok_result(node_state=self.state))
@@ -914,26 +914,32 @@ def test_commands_robot_reset_returns_receipt():
     assert CMD_ROBOT_RESET in [getattr(c, "name", None) for c in node.pulled]
 
 
-def test_commands_robot_execute_pushes_qpos():
-    """capability=robot/execute → submit robot execute（qpos 直接作为参数），回执透传。"""
+def test_commands_robot_execute_pushes_action():
+    """capability=robot/execute → submit robot execute（action 直接作为参数），回执透传。"""
     node = FakeNode()
     client = make_commands_client(node)
     # 未持有租约：robot/execute 被拒（409）
     assert client.post("/v1/commands", json={"command_id": "c1", "capability": "robot/execute"}).status_code == 409
     lease = install_lease(client)
-    qpos = "1,2,3,4,5,6,7,8,9,10,11,12,13,14"
+    action = [1, 2, 3, 4, 5, 6]
     r = client.post(
         "/v1/commands",
-        json={"command_id": "c1", "lease_id": lease, "capability": "robot/execute", "params": {"qpos": qpos}},
+        json={
+            "command_id": "c1",
+            "lease_id": lease,
+            "capability": "robot/execute",
+            "params": {"action": action, "layout": "joint", "arms": ["right"]},
+        },
     )
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"  # 同步回执（真执行完才返回，不再是 push 型的 accepted）
     assert body["executed"] == "robot/execute"
     assert body["deprecated"] is False  # 规范拼写
-    assert body["data"]["action"] == qpos  # qpos 直接作为参数
+    assert body["data"]["action"] == action
     # 命令已进入总线（submit 同步等回执）
-    assert CMD_ROBOT_EXECUTE in [getattr(c, "name", None) for c in node.pulled]
+    command = next(c for c in node.pulled if getattr(c, "name", None) == CMD_ROBOT_EXECUTE)
+    assert command.params == {"action": action, "layout": "joint", "arms": ["right"]}
 
 
 def test_commands_robot_teleop_returns_receipt():
@@ -1074,7 +1080,12 @@ def test_commands_legacy_capability_alias_is_accepted_and_flagged():
     lease = install_lease(client)
     r = client.post(
         "/v1/commands",
-        json={"command_id": "c1", "lease_id": lease, "capability": "robot_execute", "params": {"qpos": "1,2"}},
+        json={
+            "command_id": "c1",
+            "lease_id": lease,
+            "capability": "robot_execute",
+            "params": {"action": [1, 2]},
+        },
     )
     assert r.status_code == 200
     body = r.json()
@@ -1082,7 +1093,7 @@ def test_commands_legacy_capability_alias_is_accepted_and_flagged():
     assert body["executed"] == "robot/execute"  # executed 一律回规范 capability
     assert body["deprecated"] is True  # 旧拼写 → 提示调用方迁移
     cmd = next(c for c in node.pulled if getattr(c, "name", None) == CMD_ROBOT_EXECUTE)
-    assert cmd.params.get("qpos") == "1,2"
+    assert cmd.params.get("action") == [1, 2]
 
 
 # ---------------------------------------------------------------------------

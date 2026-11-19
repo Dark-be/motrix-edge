@@ -163,7 +163,7 @@ def build_command_registry() -> CommandRegistry:
         CommandSpec(name=CMD_SESSION_QUIT),
         CommandSpec(name=CMD_ROBOT_RESET),
         CommandSpec(name=CMD_ROBOT_ESTOP),
-        CommandSpec(name=CMD_ROBOT_EXECUTE, positional=("qpos",)),  # robot execute <qpos>
+        CommandSpec(name=CMD_ROBOT_EXECUTE, positional=("action", "layout")),  # execute <action> [layout]
         CommandSpec(name=CMD_ROBOT_TELEOP, positional=("enabled", "mode")),  # robot teleop <true|false> [mode]
         CommandSpec(name=CMD_CAPTURE_EPISODE_START),  # capture episode start
         CommandSpec(name=CMD_CAPTURE_EPISODE_END),  # capture episode end

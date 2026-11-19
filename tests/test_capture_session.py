@@ -113,11 +113,12 @@ def test_capture_estop_during_observe_safe_stops(tmp_path):
 
 
 def test_capture_robot_execute_during_observe(tmp_path):
-    """观测期间 robot execute：旧命令按缺省 joint+gripper 布局透传 14 维动作。"""
+    """观测期间 robot execute：省略 layout 时使用 adapter 的 joint+gripper 缺省布局。"""
     adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+    action = ",".join("0" for _ in range(14))
     session = capture_session.CaptureSession(
         make_config(tmp_path),
-        command_source=make_signals("robot execute " + ",".join(["0"] * 14), "session quit"),
+        command_source=make_signals(f"robot execute {action}", "session quit"),
         frame_manager=FrameManager(),
         adapter=adapter,
     )

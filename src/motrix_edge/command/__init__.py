@@ -23,8 +23,9 @@
     （EdgeNode / 会话主循环 poll，命令源可替换契约保留）。
 
 本地命令（CLI / 脚本）与 HTTP 是**同一套命令语义**（同一 ``CommandSpec``、同一消费方、同一回执），
-**唯一差异是租约**：本地 CLI 在进程内直连总线（``CommandBus``），不经过 HTTP 入口的租约门；
-HTTP（``server.CommandService``）必须先持 Edge 级活跃租约才下发。
+权限上的**唯一差异是租约**：本地 CLI 在进程内直连总线（``CommandBus``），不经过 HTTP 入口的
+租约门；HTTP（``server.CommandService``）必须先持 Edge 级活跃租约才下发。传输形状保留入口特征：
+CLI 接受文本，HTTP 要求原生 JSON 类型。
 校验分层：状态机校验（互斥兜底）对所有来源生效 —— 它是**消费方语义**，不是入口权限。
 """
 
@@ -94,10 +95,15 @@ from .naming import (
 from .params import (
     ROLLOUT_MODE_CONTINUOUS,
     ROLLOUT_MODE_SINGLE,
+    parse_action,
+    parse_arms,
     parse_bool,
+    parse_execute_params,
+    parse_layout,
     parse_meta,
-    parse_qpos,
     parse_rollout_mode,
     parse_teleop_mode,
+    reject_legacy_action_space,
+    reject_legacy_qpos,
 )
 from .registry import CommandRegistry, CommandSpec, build_command_registry

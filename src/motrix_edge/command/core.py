@@ -16,7 +16,8 @@
 
 - ``Command`` / ``CommandResult``：控制单元与回执；
 - ``CommandError`` / ``UnknownCommandError``：命令错误（携带 edge 错误码 ``code``）；
-- ``META_*` / ``SOURCE_*``：``cmd.meta`` 的约定键（``source`` 仅可观测性，不作授权依据）；
+- ``META_*`` / ``SOURCE_*``：``cmd.meta`` 的约定键（``source`` 用于传输形状校验与可观测性，
+  不作授权依据）；
 - ``CommandBus``：``push`` 即发即忘 / ``submit`` 同步回执 / ``__call__``（命令源契约）。
 """
 
@@ -94,9 +95,8 @@ def ok_result(**data) -> CommandResult:
 # 供「动作下发前自查调用方是否已放弃」的处理器使用（见 ``deadline_exceeded``）。
 META_REPLY_DEADLINE = "reply_deadline"
 
-# 命令来源（``cmd.meta``）：**仅用于可观测性**（日志 / 排障），**不作为授权依据** —— 放行与否
-# 只看租约，而租约只约束 HTTP 入口（本地 CLI 不经该门，这也是两者**唯一差异**）；
-# 租约本身已是最可靠的来源信号，本字段是显式记录，用来回答「这条命令是谁发的」。
+# 命令来源（``cmd.meta``）：用于入口传输形状校验与可观测性（日志 / 排障），**不作为授权依据**
+# —— 放行与否只看租约，而租约只约束 HTTP 入口（这是两者权限上的**唯一差异**）。
 META_SOURCE = "source"
 SOURCE_CLI = "cli"  # 本地交互式 CLI
 SOURCE_HTTP = "http"  # HTTP 控制面（/v1/commands 与各 REST 端点）

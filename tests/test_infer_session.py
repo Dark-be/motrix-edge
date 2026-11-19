@@ -25,8 +25,16 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from motrix_edge.command import META_REPLY_DEADLINE, build_command_registry
+from motrix_edge.command import (
+    CMD_ROBOT_EXECUTE,
+    META_REPLY_DEADLINE,
+    META_SOURCE,
+    SOURCE_HTTP,
+    Command,
+    build_command_registry,
+)
 from motrix_edge.errors import ErrorCode
 from motrix_edge.session import infer_session
 from motrix_edge.session.base import RunResult, SessionState
@@ -110,10 +118,13 @@ class _FakePolicy:
 
 
 class _FakeAdapter:
+    DEFAULT_LAYOUT = "joint+gripper"
+
     def __init__(self, ready=True, observations=None, images=None, action_dim=None):
         self.ready = ready
         self.safe_stop_calls = 0
         self.executed = []
+        self.execute_scopes: list[tuple[str | None, list[str] | None]] = []
         self.reset_calls = 0
         self.reset_error_after: int | None = None
         self.teleop_values: list[bool] = []
@@ -147,6 +158,7 @@ class _FakeAdapter:
 
     def execute(self, action, *, layout=None, arms=None):
         self.executed.append(action)
+        self.execute_scopes.append((layout, arms))
 
     def set_teleop(self, enabled, mode=None):
         self.teleop_values.append(bool(enabled))
@@ -888,13 +900,105 @@ def test_quit_before_ready(monkeypatch):
 
 
 def test_robot_execute_in_infer_loop(monkeypatch):
-    """推理循环中 robot execute：qpos 直接作为参数 → adapter.execute。"""
+    """推理循环中 robot execute：省略 layout 时由 adapter 使用缺省布局。"""
     adapter = _FakeAdapter(ready=True)
     policy = _FakePolicy()
     _patch(monkeypatch, policy)
     session = _build_session(adapter, policy, ("robot execute 0,0,0,0,0,0,0", "session quit"))
     assert session.run() == RunResult.FINISHED
-    assert adapter.executed == [[0.0] * 7]  # qpos 直接作为参数传给 adapter.execute
+    assert adapter.executed == [[0.0] * 7]
+    assert adapter.execute_scopes == [(None, None)]
+
+
+def test_robot_execute_in_infer_loop_forwards_layout_and_arms(monkeypatch):
+    """ACTIVE 会话路径也必须原样转发显式布局与物理臂作用域。"""
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    execute = _REGISTRY.parse_argv(["robot", "execute", "0,0,0,0,0,0,1", "joint+gripper", "--arms", "right"])
+    execute.reply_to = replies.append
+    session = _build_session(
+        adapter,
+        policy,
+        (execute, "session quit"),
+    )
+    assert session.run() == RunResult.FINISHED
+    assert adapter.execute_scopes == [("joint+gripper", ["right"])]
+    assert replies[0].status == "ok"
+    assert replies[0].data["layout"] == "joint+gripper"
+    assert replies[0].data["arms"] == ["right"]
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"action_space": "joint"}, "renamed to layout"),
+        ({"action": [[0.0] * 7], "layout": "joint+gripper", "arms": ["right"]}, "flat list"),
+        ({"action": [10**400], "layout": "joint+gripper", "arms": ["right"]}, "finite numbers"),
+        ({"action": [0.0] * 7, "layout": None, "arms": ["right"]}, "expect a string"),
+        ({"action": [0.0] * 7, "layout": "joint+gripper", "arms": None}, "nonempty"),
+    ],
+)
+def test_robot_execute_rejects_malformed_params_in_active_session(monkeypatch, params, message):
+    """ACTIVE 会话也须拒绝旧字段、非法动作与显式空作用域。"""
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    execute = Command(
+        CMD_ROBOT_EXECUTE,
+        params=params,
+        reply_to=replies.append,
+    )
+    session = _build_session(adapter, policy, (execute, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.executed == []
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert message in replies[0].error
+
+
+def test_robot_execute_rejects_cli_text_shapes_from_http_in_active_session(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    execute = Command(
+        CMD_ROBOT_EXECUTE,
+        params={"action": "0,0,0", "layout": "joint", "arms": "right"},
+        meta={META_SOURCE: SOURCE_HTTP},
+        reply_to=replies.append,
+    )
+    session = _build_session(adapter, policy, (execute, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.executed == []
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert "HTTP action" in replies[0].error
+
+
+def test_robot_execute_sdk_error_replies_upstream_error_in_active_session(monkeypatch):
+    """ACTIVE 会话的 execute SDK 异常须回 upstream_error，且会话继续处理退出。"""
+    adapter = _FakeAdapter(ready=True)
+
+    def fail_execute(action, *, layout=None, arms=None):
+        raise RuntimeError("HTTP 500")
+
+    adapter.execute = fail_execute
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    execute = _REGISTRY.parse_argv(["robot", "execute", "0,0,0,0,0,0,1", "joint+gripper"])
+    execute.reply_to = replies.append
+    session = _build_session(adapter, policy, (execute, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert replies[0].status == "error"
+    assert replies[0].code == ErrorCode.UPSTREAM_ERROR
+    assert "HTTP 500" in replies[0].error
 
 
 def test_infer_rollout_auto_connects(monkeypatch):

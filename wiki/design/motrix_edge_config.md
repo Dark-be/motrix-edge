@@ -77,12 +77,12 @@
 -   **单一落点**：`utils/cli.py` 的 `CliSession`（输入循环 + `CommandCompleter` 补全 + `execute_line`
     解析下发 + `format_result` 回执格式化），`__main__.py` 只做入口、子命令与装配。
 -   `PromptSession` 提供可编辑行输入、历史记录与命令补全（基于 `CommandRegistry`，CLI / HTTP 共享同一命令契约），
-    底部工具栏在识别出命令后提示其位置参数（如 `robot execute` → `参数: qpos`）。
+    底部工具栏在识别出命令后提示其位置参数（如 `robot execute` → `参数: action layout`）。
 -   `patch_stdout` 使 node / web / 会话线程的 `print` 输出（含 `debug_print`）不打断当前输入行。
 -   EOF / Ctrl-C 仅退出 CLI 输入线程；`EdgeNode` 主循环与生命周期清理不受影响。
 -   一次性子命令（`adapters` / `version`）直接打印后退出，无需交互会话。
--   行命令提交给共享 `CommandBus`（与 HTTP 同一注册表、同一状态校验与回执语义，**唯一差异是
-    租约**）——见 [命令总线（CommandBus）](./motrix_edge_command_bus.md)；`prompt-toolkit` 是
+-   行命令提交给共享 `CommandBus`（与 HTTP 同一注册表、同一状态校验与回执语义；参数保留 CLI
+    文本形状，权限差异只有租约）——见 [命令总线（CommandBus）](./motrix_edge_command_bus.md)；`prompt-toolkit` 是
     显式依赖（`pyproject.toml`）。
 
 运行拓扑：`run` = node 主线程持续运行 `EdgeNode`（CLI 键盘线程经注册表解析行命令 → `push` 到

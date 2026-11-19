@@ -102,7 +102,7 @@ class CaptureSession(BaseSession):
                 self.state = SessionState.ERROR
                 self._reply(cmd, ok_result(node_state="error"))
                 return RunResult.ERROR
-            elif name == CMD_ROBOT_EXECUTE:  # 直接下发 raw 动作（qpos 直接作为参数）
+            elif name == CMD_ROBOT_EXECUTE:  # 直接下发 raw action
                 self._execute_action(cmd)
             elif name == CMD_ROBOT_RESET:  # 复位（任务期间；adapter 可用）
                 self._reset_robot(cmd)

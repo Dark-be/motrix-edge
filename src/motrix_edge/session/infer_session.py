@@ -649,7 +649,7 @@ class InferSession(BaseSession):
                 return RunResult.ERROR
             elif name == CMD_ROBOT_RESET:  # 复位（会话期间）
                 self._reset_robot(cmd)
-            elif name == CMD_ROBOT_EXECUTE:  # 直接下发 raw 动作（qpos 直接作为参数）
+            elif name == CMD_ROBOT_EXECUTE:  # 直接下发 raw action
                 self._execute_action(cmd)
             elif name == CMD_ROBOT_TELEOP:  # 遥操作开关（true/false 直接作为参数）
                 self._set_teleop(cmd)
