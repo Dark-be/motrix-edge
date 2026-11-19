@@ -1,10 +1,10 @@
 # Edge Web Console（前端）
 
 > **状态**：前端源码**不在本仓库**（`frontend/` 未入库，控制台在独立仓库）。文中契约分两类：
-> master 已提供（`/v1/leases`、`/v1/captures` 的 `capture_status`、`POST /v1/uploads/pack` 等）
-> 与**后续 MR 才提供**（`<scope>/<verb>` 能力名如 `robot/estop`、人工接管 `mode=delta`、
-> `/v1/preview` 的 `pose`·`arms` / `gripper` / `pose_target`、`infer rollout stop`、
-> 策略 schema 的 `multiline`、服务端 3 位小数取整）。未标注的均为 master 现状。
+> master 已提供（`/v1/leases`、`/v1/captures` 的 `capture_status`、`POST /v1/uploads/pack`、
+> `/v1/preview` 的 `pose`·`arms` / `gripper` / `pose_target` 等）与**后续 MR 才提供**
+> （`<scope>/<verb>` 能力名如 `robot/estop`、人工接管 `mode=delta`、`infer rollout stop`、策略 schema
+> 的 `multiline`、服务端 3 位小数取整）。未标注的均为 master 现状。
 
 ## 摘要
 
@@ -21,7 +21,7 @@ Tailwind CSS）：经 Edge HTTP API（`/v1/*`）展示 Edge 状态、管理租�
 -   **按钮即命令**：每个控制按钮即一个 HTTP 动作，UI 标注其对应命令名。
 -   **租约自动维护**：激活后按 `renew_interval` 自动续租（浏览器端定时器）+ 到期倒计时；可手动续租 / 释放。
 -   **受控操作带租约**：所有受控请求携带 `X-Lease-Id` 头；退出经 query `lease_id` 提交。
--   **轮询刷新**：只读状态轮询（1s，`usePolling`）；**上一发未返回则跳过本轮**、页面不可见时暂停（切回立即补一次），避免慢请求叠加；观测预览（qpos / 图像）独立开关。
+-   **轮询刷新**：只读状态轮询（1s，`usePolling`）；**上一发未返回则跳过本轮**、页面不可见时暂停（切回立即补一次），避免慢请求叠加；观测预览（全部数值字段 / 图像）独立开关。
 
 ## 页面布局（单页分区）
 

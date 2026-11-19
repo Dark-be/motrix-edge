@@ -71,8 +71,9 @@ class DualPiperAdapter(HttpShmAdapter):
     ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
     DEFAULT_LAYOUT = VALUE_LAYOUT_JOINT_GRIPPER
     POSE_DIM_PER_ARM = 6
-    # 位姿坐标系：下发的 pose 目标与 ``observations/pose``（每臂 6 维）由**同一套运动学**给出
-    # （法兰系，见 robot-pipeline/src/robot/kinematics），故可直接比对。
+    HAS_POSE_TARGET = True
+    # 位姿坐标系：下发的 pose 目标与 ``observations/pose`` / ``observations/pose_target``（每臂 6
+    # 维）由**同一套运动学**给出（法兰系，见 robot-pipeline/src/robot/kinematics），故可直接比对。
     POSE_FRAME = "flange"
     # 臂布局（基类 configure / _select_arm_segments / _expand_layout 消费）
     ARM_NAMES = DUAL_ARM_NAMES  # 物理顺序臂名

@@ -131,6 +131,9 @@ class BaseEnv:
                 robot_name=str(self.robot.name),
                 robot_type=str(getattr(self.robot, "ADAPTER_TYPE", "")),
             )
+        set_state_layout = getattr(self._collector, "set_state_layout", None)
+        if set_state_layout is not None:
+            set_state_layout(self.robot.state_layout())
         self._episode_open = False  # 当前是否有未关闭的 episode
 
         # 实测帧率统计：两线程各自最近周期窗口（帧间隔秒），health / 慢帧告警倒推实测 Hz。

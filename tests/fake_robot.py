@@ -30,6 +30,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
     KEY_POSE,
+    KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
     AdapterCapability,
@@ -63,6 +64,7 @@ class FakeRobotAdapter(RobotAdapter):
     ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
     DEFAULT_LAYOUT = "joint+gripper"
     POSE_DIM_PER_ARM = 12
+    HAS_POSE_TARGET = True
     POSE_FRAME = "fk"
     # 各空间 home（未启用臂填充用；无臂概念时只是能力面上的声明值）
     HOME = {ACTION_SPACE_JOINT: [0.0] * 12, ACTION_SPACE_GRIPPER: [1.0] * 2}
@@ -103,13 +105,13 @@ class FakeRobotAdapter(RobotAdapter):
         return np.concatenate([self._qpos, self._gripper])
 
     def _action_vector(self) -> np.ndarray:
-        """目标向量：与状态向量**同维同布局**（值目标 + 夹爪目标）。"""
+        """本拍实际执行向量：与状态向量**同维同布局**（实际下发值 + 夹爪）。"""
         return np.concatenate([self._action, self._gripper])
 
     # -- 能力 ---------------------------------------------------------------
     @property
     def capabilities(self) -> RobotCapabilities:
-        keys = [KEY_QPOS, KEY_ACTION, KEY_POSE] + [f"{CAMERA_PREFIX}{img}" for img in self.images]
+        keys = [KEY_QPOS, KEY_ACTION, KEY_POSE, KEY_POSE_TARGET] + [f"{CAMERA_PREFIX}{img}" for img in self.images]
         return RobotCapabilities(
             robot_model_id=self.ROBOT_MODEL_ID,
             action_dim=self.action_dim,
@@ -136,6 +138,7 @@ class FakeRobotAdapter(RobotAdapter):
         obs = {
             KEY_QPOS: self._state_vector(),
             KEY_POSE: self._pose.copy(),
+            KEY_POSE_TARGET: self._pose_target.copy(),
             KEY_ACTION: self._action_vector(),
         }
         for img in self.images:

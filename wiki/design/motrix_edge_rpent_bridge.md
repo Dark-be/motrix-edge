@@ -3,7 +3,7 @@
 > **状态**：**实现整体待合入**——本文描述的 `/call` facade（`server/rpent/` 包 + `server/routes/rpent.py`
 > 路由）、`<scope>/<verb>` 命名、动作块布局转换与 `settle` 到位判定**只在开发分支**，
 > master 上不存在（`server/rpent/`、`tests/test_rpent.py` 均无）。底层 robot 运动学以及 Edge 的
-> `pose` / `pose_delta` 布局已经具备；RPent 实现仍需补齐 `pose_target` 观测面与本文定义的 facade。
+> `pose` / `pose_delta` 布局与 `pose_target` 观测面已经具备；RPent 实现仍需补齐本文定义的 facade。
 > 因此文中的「已实现」一律指**本特性 MR 内的实现**。
 
 ## 摘要

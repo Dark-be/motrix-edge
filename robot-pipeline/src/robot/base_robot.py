@@ -23,10 +23,12 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
 - **扁平动作**：公开兼容向量按臂交错为 ``[joint..., gripper]``；内部关节段和夹爪段分开保存。
   例：双臂内部为 ``JOINT = 12``、``GRIPPER = 2``，公开向量仍为 14 维。
 - **原始观测缓存**：``sample_state()`` / ``build_observation()``（单线程调试可用 ``get_observation()``）
-  产出 ``{observations/qpos, action, timestamp}``，支持位姿的机器人另含 ``observations/pose``——
+  产出 ``{observations/qpos, action, timestamp}``，支持位姿的机器人另含 ``observations/pose``；
+  支持位姿动作的机器人还含 ``observations/pose_target``——
   ``observations/qpos``（**状态**）与 ``action``（**本拍实际执行指令**）**同维同布局**：都按**每臂「关节 + 夹爪」**
   交错展开；实测位姿另占公开键（每臂 6 维、不交错）。键名复用
-  adapter 契约常量（``KEY_QPOS`` / ``KEY_POSE`` / ``CAMERA_PREFIX`` / ``KEY_TIMESTAMP``）；
+  adapter 契约常量（``KEY_QPOS`` / ``KEY_POSE`` / ``KEY_POSE_TARGET`` / ``CAMERA_PREFIX`` /
+  ``KEY_TIMESTAMP``）；
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **控制 / 观测分线程（env 双线程序列）**：控制线程每拍 ``step()`` 限速推进 +
   ``sample_state()`` 采样机械臂状态（关节角 / 夹爪 / action）缓存进 ``motion_state``；观测线程每拍
@@ -125,6 +127,7 @@ class BaseRobot:
     # 不再单独成键（``action`` 同维同布局）。
     KEY_QPOS = "observations/qpos"
     KEY_POSE = "observations/pose"  # 实测末端位姿键（POSE > 0 时写入；每臂 xyz + rpy，**不交错**）
+    KEY_POSE_TARGET = "observations/pose_target"  # 目标关节段的 FK（支持位姿动作时写入）
     KEY_ACTION = "action"  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
     CAMERA_PREFIX = "observations/images/"  # 相机图像键前缀（<prefix><cam_name>）
     KEY_TIMESTAMP = "timestamp"  # 观测帧时刻（观测线程打帧时写入，非控制拍采样时刻）
@@ -230,12 +233,9 @@ class BaseRobot:
                     f"{type(self).__name__} must implement Cartesian target preparation"
                     f" when declaring {sorted(cartesian_spaces)}"
                 )
-            if (
-                self.ACTION_SPACE_POSE_DELTA in cartesian_spaces
-                and type(self).get_target_pose is BaseRobot.get_target_pose
-            ):
+            if type(self).get_target_pose is BaseRobot.get_target_pose:
                 raise ValueError(
-                    f"{type(self).__name__} must implement target FK when declaring {self.ACTION_SPACE_POSE_DELTA!r}"
+                    f"{type(self).__name__} must implement target FK when declaring {sorted(cartesian_spaces)}"
                 )
         if not self.ARM_NAMES:
             return  # 自定义读取/下发的机器人只需满足状态段维度约束
@@ -367,6 +367,12 @@ class BaseRobot:
         dims = cls.segment_dims()
         arms = cls.state_arm_count()
         return {space: dims[space] * arms for space in cls.ACTION_SPACES}
+
+    @classmethod
+    def pose_target_dim(cls) -> int:
+        """目标位姿观测维度；未声明位姿动作的机器人不发布目标位姿。"""
+        cartesian_spaces = {cls.ACTION_SPACE_POSE, cls.ACTION_SPACE_POSE_DELTA}
+        return int(cls.POSE) if cartesian_spaces.intersection(cls.ACTION_SPACES) else 0
 
     @classmethod
     def segment_dims(cls) -> dict[str, int]:
@@ -951,12 +957,13 @@ class BaseRobot:
             raise
 
     def _sample_motion_state(self) -> dict:
-        """采样机械臂侧状态并缓存进 ``motion_state``：状态向量 + 实际执行向量 + 实测位姿。
+        """采样机械臂侧状态并缓存：状态、实际执行向量及可选实测 / 目标位姿。
 
         **由 env 控制线程每拍调用**（本线程是控制器唯一写者 / 读者）；seq 自增，供 server 上报。
         〚observations/qpos〛= **状态向量**（每臂「值 + 夹爪」交错：关节角 + 夹爪，与动作空间无关——
         数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
-        执行时回退状态）；位姿由**同一拍关节角**正解（``observations/pose``，``POSE = 0`` 的机器人不提供）；
+        执行时回退状态）；实测位姿由**同一拍关节角**正解，支持位姿动作时另发布目标关节段的
+        正解（``observations/pose`` / ``observations/pose_target``；``POSE = 0`` 的机器人不提供）；
         帧时刻不由本方法写入：观测的 ``KEY_TIMESTAMP`` 由观测线程在 ``build_observation()``
         打点（观测拍时刻），故本缓存只有状态、没有时间戳。
         """
@@ -983,6 +990,16 @@ class BaseRobot:
         state = {self.KEY_QPOS: qpos, self.KEY_ACTION: action}
         if pose is not None:
             state[self.KEY_POSE] = pose
+        if self.pose_target_dim() > 0:
+            # 初始帧尚无目标/实际指令时，目标位姿回退本拍已采样关节，禁止再次读取硬件。
+            target_joints = joints if self.target_action is None and self.action is None else self._target_joints()
+            pose_target = self.get_target_pose(target_joints)
+            if pose_target is None:
+                raise RuntimeError(f"{self.name}: target pose is unavailable")
+            pose_target = np.asarray(pose_target, dtype=np.float64).reshape(-1)
+            if pose_target.shape != (self.POSE,) or not np.all(np.isfinite(pose_target)):
+                raise RuntimeError(f"{self.name}: target pose must contain exactly {self.POSE} finite values")
+            state[self.KEY_POSE_TARGET] = pose_target
         with self._motion_lock:
             self.motion_state = state
         return state

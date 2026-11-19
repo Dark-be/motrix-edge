@@ -19,8 +19,9 @@
 
 - **HTTP 指令下行**：``execute`` / ``rollout`` / ``safe_stop`` / ``reset`` /
   ``set_teleop`` / 采集回合控制；
-- **共享内存观测上行**：读取状态向量（``observations/qpos``，每臂「值 + 夹爪」）/ 目标向量
-  （``action``，同维同布局）/ 可选实测位姿（``observations/pose``）与 raw RGB 相机帧，
+- **共享内存观测上行**：读取状态向量（``observations/qpos``，每臂「值 + 夹爪」）/ 实际执行向量
+  （``action``，同维同布局）/ 可选实测与目标位姿（``observations/pose`` /
+  ``observations/pose_target``）及 raw RGB 相机帧，
   编码为 Edge 契约的 JPEG；
 - **状态查询**：``health`` 实时查询进程，``capture_status`` 查询采集状态（运行位 / 元信息 / 数据目录）。
 
@@ -30,7 +31,8 @@
 Edge 配置（``adapter`` 段）裁剪——``configure()`` 只启用指定臂 / 相机，未启用臂动作用
 ``HOME[space]`` 填充（同空间，不会拿关节值当位姿发）。
 
-**位姿（末端）约定**：下发的位姿目标与读到的 ``observations/pose`` **必须同坐标系**
+**位姿（末端）约定**：下发的位姿目标与读到的 ``observations/pose`` /
+``observations/pose_target`` **必须同坐标系**
 （``POSE_FRAME``，如 ``flange`` / ``tcp``）。位姿按 ``xyz(3) + rpy(3)`` 每臂 6 维、单位
 **米 / 弧度**；SDK 的整数标度由机器人进程换算。
 """
@@ -43,6 +45,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
     KEY_POSE,
+    KEY_POSE_TARGET,
     KEY_QPOS,
     Action,
     CaptureStatus,
@@ -76,6 +79,10 @@ from motrix_edge.adapter.http_contract import (
 )
 from motrix_edge.adapter.shm_contract import ObsShmReader
 from motrix_edge.utils.data_handler import debug_print
+
+# 位姿量纲防护阈值：明显超出范围时视为量纲 / 坐标系错误，不把可疑值喂给策略。
+POSE_MAX_ABS_XYZ_M = 10.0
+POSE_MAX_ABS_RPY_RAD = 7.0
 
 
 def _as_opt_float(value) -> float | None:
@@ -117,6 +124,9 @@ class HttpShmAdapter(RobotAdapter):
         self._http: httpx.Client | None = None  # SDK HTTP 客户端（指令下行）
         self._shm: ObsShmReader | None = None  # 共享内存观测读者（观测上行）
         self._running = False  # 机器人进程最近一次确认是否运行（health 实时刷新）
+        self._frame_dropped = False  # 最近一次 observe() 是否因状态 / 动作校验失败整帧丢弃
+        self._state_problem_logged: str | None = None
+        self._pose_problem_logged: dict[str, str] = {}
 
         # 本地记录（便于调试与无硬件测试）
         self.executed: list[list[float]] = []
@@ -132,6 +142,16 @@ class HttpShmAdapter(RobotAdapter):
     def running(self) -> bool:
         """机器人进程最近一次确认是否运行（health 实时刷新）。"""
         return self._running
+
+    @property
+    def observation_dropped(self) -> bool:
+        """自上次**完整有效帧**以来是否发生过整帧丢弃（丢帧后保持到下一帧有效观测）。
+
+        置 ``True`` 表示当前没有可用的完整观测（本拍因状态 / 动作校验失败被丢弃，或其后
+        一直没有新的有效帧）；收到新的完整有效帧才清除。区别于「尚无首帧 / 无新帧」的瞬态
+        ``None``——下游预览据此在丢帧后持续隐藏上一帧缓存，直到恢复有效观测。
+        """
+        return self._frame_dropped
 
     def _client(self) -> httpx.Client:
         """惰性建立 SDK HTTP 客户端（首次指令 / 查询时）。"""
@@ -157,6 +177,8 @@ class HttpShmAdapter(RobotAdapter):
         if self.effective_pose_dim_per_arm() > 0:
             # 位姿观测与位姿动作能力独立：只要机器人发布 FK 就声明实测位姿。
             obs_keys.append(KEY_POSE)
+            if self.HAS_POSE_TARGET:
+                obs_keys.append(KEY_POSE_TARGET)
         obs_keys += [f"{CAMERA_PREFIX}{img}" for img in self.images]
         return RobotCapabilities(
             robot_model_id=self.robot_model_id,
@@ -342,32 +364,71 @@ class HttpShmAdapter(RobotAdapter):
         observe 只读取、不推进 SDK 运行。尚无首帧时返回 ``None``。
 
         状态**与动作空间无关**：``observations/qpos`` = **状态向量**（每臂「值 + 夹爪」交错）、
-        ``action`` = **同维同布局**的目标向量、``observations/pose`` = 可选实测位姿；故数采 /
-        策略拿到的状态与目标永远是「值 + 夹爪」那一条向量。
+        ``action`` = **同维同布局**的本拍实际执行向量；``observations/pose`` /
+        ``observations/pose_target`` = 可选实测 / 目标位姿。故数采 / 策略拿到的状态与实际执行向量
+        永远是「值 + 夹爪」那一条向量。
         """
         if self._shm is None:
             self._shm = ObsShmReader(self.shm_name)  # 惰性 attach（首次观测时）
         frame = self._shm.read()
         if frame is None:
-            return None  # SDK 尚未产出首帧：瞬态无帧，不是空观测
-        # 状态 / 目标向量：每臂「值 + 夹爪」交错，按**启用臂**裁剪（两键同一口径、同维同布局）
+            return None  # SDK 尚未产出首帧 / 无新帧：瞬态无帧，不清除已置的丢帧标记
+        # 状态 / 实际执行向量：每臂「值 + 夹爪」交错，按**启用臂**裁剪（两键同一口径、同维同布局）
         state_per_arm = self.state_dim_per_arm()
+        try:
+            state = np.asarray(self._select_arm_segments(frame["qpos"], state_per_arm), dtype=np.float32)
+            action = np.asarray(self._select_arm_segments(frame["action"], state_per_arm), dtype=np.float32)
+        except ValueError as exc:
+            self._warn_bad_state(str(exc))
+            return None
+        expected_state_dim = state_per_arm * max(len(self.enabled_arms), 1)
+        if state.shape != (expected_state_dim,) or action.shape != (expected_state_dim,):
+            self._warn_bad_state(
+                f"state/action dims {state.shape}/{action.shape} != enabled layout ({expected_state_dim},)"
+            )
+            return None
+        if not np.all(np.isfinite(state)) or not np.all(np.isfinite(action)):
+            self._warn_bad_state("state/action contains non-finite values")
+            return None
+        self._state_problem_logged = None
         obs = {
-            KEY_QPOS: np.asarray(self._select_arm_segments(frame["qpos"], state_per_arm), dtype=np.float32),
+            KEY_QPOS: state,
             # action = 进程侧本拍实际执行动作；与 qpos 分区并使用同一裁剪口径。
-            KEY_ACTION: np.asarray(self._select_arm_segments(frame["action"], state_per_arm), dtype=np.float32),
+            KEY_ACTION: action,
         }
         # 末端位姿（机器人提供时）：按启用臂挑选，与 qpos 同一裁剪口径
         pose_per_arm = self.effective_pose_dim_per_arm()
         pose = frame.get("pose")
         if pose is not None and pose_per_arm > 0:
-            obs[KEY_POSE] = self._select_arm_segments(pose, pose_per_arm)
+            problem = self._pose_problem(pose, pose_per_arm)
+            if problem is None:
+                self._pose_problem_logged.pop(KEY_POSE, None)
+                obs[KEY_POSE] = self._select_arm_segments(pose, pose_per_arm)
+            else:
+                self._warn_bad_pose(KEY_POSE, problem)
+        target = frame.get("pose_target")
+        if target is not None and pose_per_arm > 0 and self.HAS_POSE_TARGET:
+            problem = self._pose_problem(target, pose_per_arm)
+            if problem is None:
+                self._pose_problem_logged.pop(KEY_POSE_TARGET, None)
+                obs[KEY_POSE_TARGET] = self._select_arm_segments(target, pose_per_arm)
+            else:
+                self._warn_bad_pose(KEY_POSE_TARGET, problem)
         # strict=True：路数由两侧各自声明（SHM header 的 image_count ↔ 类常量 IMAGES），
         # 不一致时显式报错，避免静默少一路相机；只暴露 configure 启用的相机
         for image, name in zip(frame["images"], self._full_image_names, strict=True):
             if name in self.images:
                 obs[f"{CAMERA_PREFIX}{name}"] = self._encode_jpeg(image)
+        self._frame_dropped = False  # 只在完整有效帧构建成功后清除丢帧标记
         return obs
+
+    def _warn_bad_state(self, problem: str) -> None:
+        """状态 / 实际执行向量不可用：同原因只记一条 ERROR，本拍整帧丢弃。"""
+        self._frame_dropped = True
+        if problem == self._state_problem_logged:
+            return
+        self._state_problem_logged = problem
+        debug_print(self.name, f"observation frame dropped ({problem})", "ERROR")
 
     @staticmethod
     def _encode_jpeg(rgb: np.ndarray) -> bytes:
@@ -376,3 +437,37 @@ class HttpShmAdapter(RobotAdapter):
         if not ok:
             raise ValueError("Failed to encode image as JPEG")
         return buf.tobytes()
+
+    def _pose_problem(self, pose, per_arm: int) -> str | None:
+        """位姿形状、有限性和量纲检查；返回 ``None`` 表示可用。"""
+        try:
+            values = np.asarray(pose, dtype=np.float64)
+        except (OverflowError, TypeError, ValueError) as exc:
+            return f"pose is not a numeric vector ({exc})"
+        if values.ndim != 1:
+            return f"pose shape {values.shape} is not a 1-D vector"
+        expected = (len(self.ARM_NAMES) or 1) * int(per_arm)
+        if values.shape[0] != expected:
+            return f"pose dim {values.shape[0]} != {expected} (arms × {per_arm})"
+        blocks = values.reshape(-1, int(per_arm))
+        if blocks.shape[1] < 6:
+            return f"pose per-arm dim {blocks.shape[1]} < 6 (xyz + rpy)"
+        xyz, rpy = blocks[:, :3], blocks[:, 3:6]
+        if not np.all(np.isfinite(values)):
+            return "pose contains non-finite values"
+        if float(np.max(np.abs(xyz))) > POSE_MAX_ABS_XYZ_M:
+            return f"|xyz| up to {float(np.max(np.abs(xyz))):.3g} m > {POSE_MAX_ABS_XYZ_M} (unit mismatch?)"
+        if float(np.max(np.abs(rpy))) > POSE_MAX_ABS_RPY_RAD:
+            return f"|rpy| up to {float(np.max(np.abs(rpy))):.3g} rad > {POSE_MAX_ABS_RPY_RAD} (unit mismatch?)"
+        return None
+
+    def _warn_bad_pose(self, key: str, problem: str) -> None:
+        """位姿键不可用：连续同类故障只记一条，恢复后允许再次告警。"""
+        if problem == self._pose_problem_logged.get(key):
+            return
+        self._pose_problem_logged[key] = problem
+        debug_print(
+            self.name,
+            f"{key} dropped ({problem}); cartesian primitives / settle will be unavailable",
+            "ERROR",
+        )

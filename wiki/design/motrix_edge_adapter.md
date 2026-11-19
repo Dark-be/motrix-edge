@@ -74,7 +74,7 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 | discover/health | `health()`                                | 健康检查；实时 `GET /v1/health`，缓存 `running`，包含 `control_hz` / `measured_hz`；新版 SDK 的 `enabled` / `mode` 用于纠正遥操作本地镜像，旧 SDK 缺字段时保留镜像 |
 |                 | `release()`                               | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                                    |
 | capabilities    | `capabilities`（属性）                    | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                                       |
-| observe         | `observe()`                               | 读取**最新观测缓存**（JPEG 图像 + qpos + action；机器人声明支持时含 pose）；**不推进 / 不影响运行**                                                                |
+| observe         | `observe()`                               | 读取**最新观测缓存**（键集见下方观测键契约）；**不推进 / 不影响运行**                                                                                              |
 | execute         | `execute(action, layout=None, arms=None)` | 按布局与可选臂作用域下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                                              |
 | teleop          | `set_teleop(enabled, mode=None)`          | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False`                |
 | capture status  | `capture_status()`                        | 采集状态：运行位（是否正在采集）+ 元信息（`meta`）+ 数据目录（默认 None）                                                                                          |
@@ -87,21 +87,29 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 ### 观测键契约（standard_obs 键名）
 
 单点定义于 `base.py`：`KEY_QPOS = "observations/qpos"`、`KEY_ACTION = "action"`、
-`KEY_POSE = "observations/pose"`、
+`KEY_POSE = "observations/pose"`、`KEY_POSE_TARGET = "observations/pose_target"`、
 `CAMERA_PREFIX = "observations/images/"`（相机名 `observations/images/<name>`）。
-`capabilities.observation_keys` 与 `observe()` 实际返回**同一套键**（qpos + action + 可选 pose +
-启用相机），随 `configure()` 实时变化；`image_names` 由相机键推导。robot 进程 discover 上报的
-`observation_keys` 同口径（不随 Edge 的 `configure` 变化，固定 qpos + action + 可选 pose +
-该机型全部相机）。
+`capabilities.observation_keys` 声明 `observe()` 在正常有效帧中返回的键集（qpos + action + 可选
+pose / pose_target + 启用相机），随 `configure()` 实时变化；当前帧的可选位姿无效时允许暂时缺少
+对应键（异常降级见下文）。`image_names` 由相机键推导。robot 进程 discover 上报的
+`observation_keys` 同口径（不随 Edge 的 `configure` 变化，固定 qpos + action + 可选 pose /
+pose_target + 该机型全部相机）。
 
 其中 `action` 是**进程侧本拍实际执行动作**（关节段经过 `step_rad` 限速；夹爪段钳到 `[0, 1]`
 后直接跟随，具体机型还可施加死区；整条向量均为已交给 SDK 的指令；尚无执行值时进程回退为 qpos），
 经共享内存单独传输，**不是 qpos 的副本**——所以 preview 显示的是真实指令。裁剪后
 `qpos` / `action` 与机器人提供位姿时的 `pose` 都按同一份启用臂列表和物理顺序裁剪，
 观测内臂布局始终自洽。
-`pose` = 末端位姿（每臂 6 维 xyz + rpy，单位米 / 弧度），只在机器人提供时出现（共享内存
-布局 `pose_dim > 0`）；笛卡尔策略靠它知道自己末端在哪（见
+`pose` = 实测末端位姿（每臂 6 维 xyz + rpy，单位米 / 弧度），只在机器人提供时出现；
+`pose_target` = 关节段目标的 FK，只在机器人实现位姿动作时出现。二者同坐标系且随 qpos / action
+同一帧发布；笛卡尔策略靠它们知道当前位置与底层目标（见
 [边缘原语接口（primitives）](./motrix_edge_primitives.md)）。
+
+观测读取在消费前校验形状与有限性：`qpos` / `action` 任一无效时丢弃整帧；可选 `pose` /
+`pose_target` 无效时只省略对应键，其他键仍可消费。整帧丢弃时适配器置
+`observation_dropped`，预览据此返回空观测（不把上一帧当作当前观测）。位姿另以 `|xyz| <= 10 m`、
+`|rpy| <= 7 rad` 作为固定的宽松量纲哨兵，用于拦截明显的单位或坐标系错误；它不是机器人工作空间限制，
+当前不按机型覆盖。连续同一原因只记录一条 ERROR，恢复出有效值后重新武装，后续复发仍会告警。
 
 ### Edge ActionSpace 与机器人 layout
 
@@ -201,10 +209,10 @@ adapter:
 `pose_delta` 由其 `action_layouts` 能力声明决定。Edge command 已使用 `action / layout / arms`；
 policy 调用方仍使用历史入口，其迁移属于独立边界。
 
--   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把观测（qpos + 目标
-    action + raw RGB 图像）写入共享内存（`ObsShmWriter`），adapter 经 `ObsShmReader` 读取并
-    编码 JPEG 返回；布局版本随字段变化递增（v2 = qpos + action + images，v3 追加 pose；
-    新 reader 兼容旧 v2 writer，其他版本不一致时 attach 直接报错）。
+-   **共享内存观测上行**（`shm_contract.py`）：SDK 进程按 `run_hz` 持续把状态向量、实际执行
+    action、实测 / 可选目标位姿与 raw RGB 图像写入 v6 共享内存，adapter 经 `ObsShmReader`
+    读取并编码 JPEG 返回。v6 使用固定区域顺序与 seqlock；旧 v2/v3 不兼容，版本不一致时
+    attach 直接报错并要求同步升级 / 重启机器人进程。
     `read()` 对**无帧 / 撕裂帧 / 陈旧帧**一律返回 `None`：写者每帧更新 header `timestamp`，
     超过 `STALE_AFTER`（1s）未更新即判定陈旧（写者停机、或进程重启后旧段被同名重建）——
     此时不返回冻结帧，并按同一节奏尝试重新 attach 同名新段，避免把过期观测当实时观测。

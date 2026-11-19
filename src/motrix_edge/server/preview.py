@@ -22,7 +22,7 @@
 推流到前端，这里只返回摄像头名列表。
 """
 
-from motrix_edge.adapter.base import KEY_ACTION, KEY_POSE, KEY_QPOS, image_names_of
+from motrix_edge.adapter.base import KEY_ACTION, KEY_POSE, KEY_POSE_TARGET, KEY_QPOS, image_names_of
 from motrix_edge.errors import ErrorCode, ServiceError
 from motrix_edge.lease import LeaseError, LeaseManager
 from motrix_edge.server.state import adapter_ref
@@ -48,12 +48,15 @@ class PreviewService:
         self._leases = leases
 
     def preview(self, lease_id: str | None = None) -> dict:
-        """最新观测预览：adapter 身份 / observation（qpos / action / pose + 摄像头名列表 + 臂名）。
+        """最新观测预览：adapter 身份 / observation（状态向量拆出的 qpos / gripper + pose /
+        pose_target / action + 臂名）。
 
         不要求会话 —— 无会话时返回当前观测缓存（可能为空），预览随时可开。
-        ``pose`` = **末端位姿**（每臂 ``xyz + rpy``，物理顺序与 ``arms`` 一致，保留 3 位小数）：
-        机器人不提供位姿（``pose_dim = 0``）→ ``None``。``arms`` = adapter 的启用臂名
-        （前端据此给 pose 分行标注，不自带布局知识）。
+        适配器最近一次观测因状态 / 动作校验失败而整帧丢弃时，返回空观测（各字段为
+        ``None`` / 空列表），不把上一帧当作当前观测。
+        ``qpos`` / ``gripper`` 是同一条状态向量在展示层的拆分，不是两个观测键；``pose`` =
+        实测末端位姿，``pose_target`` = 目标位姿（机器人提供时才有）。``arms`` = adapter 的
+        启用臂名（前端据此分行，不自带布局知识）。
         """
         try:
             self._leases.require(lease_id)
@@ -64,19 +67,43 @@ class PreviewService:
         if frame_manager is None:
             raise PreviewError("frame manager not available", code=ErrorCode.NOT_IMPLEMENTED)
         latest = frame_manager.latest() or {}
+        # 整帧因状态 / 动作校验失败被丢弃时，缓存里仍是上一帧；不要把陈旧观测当作当前值返回。
+        adapter = getattr(node, "adapter", None)
+        if latest and getattr(adapter, "observation_dropped", False):
+            latest = {}
+        values, gripper = self._split_state(node, latest.get(KEY_QPOS))
         session = getattr(node, "session", None)
         state = getattr(session, "state", SessionState.INIT)
         return {
             "state": state,
             "adapter": adapter_ref(node),  # 与 /v1/captures · /v1/infers 的 adapter 段同源
             "observation": {
-                "qpos": self._to_float_list(latest.get(KEY_QPOS)),
+                "qpos": self._to_float_list(values),
+                "gripper": self._to_float_list(gripper),
                 "action": self._to_float_list(latest.get(KEY_ACTION)),
                 "pose": self._to_float_list(latest.get(KEY_POSE)),
+                "pose_target": self._to_float_list(latest.get(KEY_POSE_TARGET)),
                 "images": image_names_of(latest),
                 "arms": self._arms(node),
             },
         }
+
+    @staticmethod
+    def _split_state(node, state) -> tuple[object, object]:
+        """状态向量 → 展示层的 ``(值段, 夹爪段)``；布局不明时保留原值且不猜夹爪。"""
+        if state is None:
+            return None, None
+        adapter = getattr(node, "adapter", None)
+        splitter = getattr(adapter, "split_state", None)
+        if splitter is None:
+            return state, None
+        try:
+            values, gripper = splitter(state)
+        except ValueError:
+            # Runtime reconfiguration can briefly leave a cached frame in the previous layout.
+            # Preserve the raw vector for inspection, but never guess gripper boundaries.
+            return state, None
+        return values, (gripper if getattr(gripper, "size", 0) else None)
 
     @staticmethod
     def _arms(node) -> list[str]:

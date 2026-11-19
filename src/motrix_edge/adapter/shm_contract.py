@@ -16,24 +16,28 @@
 
 观测方向固定：**SDK 进程产出 → adapter 读取**（模拟 / 真实机器人图像 + 关节数据）。
 指令方向（action 下发、采集命令）走 HTTP，契约见
-[`http_contract`](./http_contract.py)（``robot-pipeline`` 服务器 /
+[`http_contract`](./http_contract.py)（``robot-pipeline`` 契约服务为服务器 /
 ``test_adapter`` 客户端），不经过共享内存。
 
-布局（单个共享内存块）：
+布局（单个共享内存块，版本 **6**）：``header | qpos | action | pose | pose_target | images``
 
 - ``header``：固定 numpy dtype（magic / 几何 / 动态状态），记录各数据区偏移。
-- ``qpos``：``float64[dim]`` 关节数据。
-- ``action``：``float64[dim]`` **本拍实际执行动作**（SDK 侧已接受的指令，尚无可信执行值时回退 qpos）——
-  与 qpos 分开传输，edge 侧观测的 ``action`` 才是真指令，而不是实测关节值的副本。
-- ``pose``：``float64[pose_dim]`` **末端位姿**（每臂 6 维 xyz + rpy，物理顺序同臂布局）——
-  LLM agent 执行层（见 wiki/design/motrix_edge_primitives.md）的观测输入（到位判定 / 原语目标）。
-  ``pose_dim = 0``
-  表示机器人不提供位姿：此时**不占用位姿区**，布局与版本保持 v2 不变（向后兼容）。
+- ``qpos``：``float64[qpos_dim]`` **状态向量**——每臂「**值 + 夹爪**」交错（双臂 7 + 7 = 14、
+  单臂 7）；值段当前是关节角（机器人整体切位姿时只改语义、维度不变，逐维含义见采集 JSON 的
+  ``state_layout`` / ``state_dims``）。与动作空间无关（数采 / VLA 要的就是它）。
+- ``action``：``float64[action_dim]`` **本拍实际执行动作**（**同维同布局**：每臂「关节指令 +
+  夹爪指令」；尚无可信执行值时回退 qpos）——与 qpos 分开传输。
+- ``pose``：``float64[pose_dim]`` **实测末端位姿**（每臂 ``xyz + rpy``，单位米 / 弧度）——由机器人
+  用与位姿目标同一套运动学正解得出（``pose_dim = 0`` = 本机不提供位姿，不占位姿区）。
+- ``pose_target``：``float64[pose_target_dim]`` **目标位姿** = ``FK(关节段目标)``——底层位姿目标，
+  与 ``pose`` 同一套 FK、同一拍；增量动作（``pose_delta``）的解算结果因此对上位可见
+  （``settle`` 判到位拿它当参考），「目标 − 实测」即 MIT 稳态误差；该区不存在时维度为 0，
+  存在时维度必须与 ``pose_dim`` 相同。
 - ``images``：``uint8[N][H][W][3]`` **raw RGB**（N 张相机帧连续排布）。
 
 一致性：无锁、单写者单读者。写者先写数据区、最后更新 header 动态字段
-（``timestamp`` / ``running`` / ``capturing`` / ``frame_seq``）；读者用
-``frame_seq`` 乒乓校验，读到撕裂帧（写入中途）时返回 None 丢弃。
+（``timestamp`` / ``running`` / ``capturing`` / ``frame_seq``）；``frame_seq`` 使用 seqlock 语义
+（奇数 = 写入中，偶数 = 稳定帧），读者只接受前后相同的偶数序号，撕裂帧返回 None 丢弃。
 
 > 本模块是 Edge adapter（``ObsShmReader``）与 SDK 进程（``ObsShmWriter``）共享的
 > **共享内存布局契约**——SDK 侧可直接复用本模块保证布局与 adapter 读取逻辑统一。
@@ -62,25 +66,43 @@ OBS_SHM_HEADER = np.dtype(
         ("qpos_offset", "<i8"),
         ("action_dim", "<i8"),
         ("action_offset", "<i8"),
+        ("pose_dim", "<i8"),
+        ("pose_offset", "<i8"),
+        ("pose_target_dim", "<i8"),
+        ("pose_target_offset", "<i8"),
         ("image_data_offset", "<i8"),
         ("image_data_size", "<i8"),
         ("running", "<i8"),
         ("capturing", "<i8"),
-        # v3 扩展字段必须追加在 v2 header 末尾，不能插入中间：这样新 reader 读取旧 v2 writer
-        # 时旧字段 offset 保持不变；旧 reader 读取新 v2 writer 时也会忽略尾部扩展。
-        ("pose_dim", "<i8"),
-        ("pose_offset", "<i8"),
     ]
 )
 
 _OBS_SHM_MAGIC = 0x4D4F544F4E474F  # "MOTONGO"
-_OBS_SHM_VERSION = 2  # 2：qpos + action + images（无位姿区）
-_OBS_SHM_VERSION_POSE = 3  # 3：在 action 后新增位姿区（pose_dim > 0 时使用）
+# 6：区域 = qpos（状态向量：每臂「值 + 夹爪」）+ action（同维同布局的实际执行向量）+ pose（实测位姿）+
+#    pose_target（目标位姿）+ images；v2（qpos+action+images）/ v3（位姿区在 action 后）/ v4（无
+#    目标位姿区）/ v5（夹爪单独成区）均已废弃。
+_OBS_SHM_VERSION = 6
 
 
-def _layout(image_count: int, image_size: tuple[int, int], qpos_dim: int, action_dim: int, pose_dim: int = 0) -> dict:
-    """计算共享内存块布局（各数据区偏移 / 大小 / 总大小）；``pose_dim=0`` 时不占位姿区。"""
+def _layout(
+    image_count: int,
+    image_size: tuple[int, int],
+    qpos_dim: int,
+    action_dim: int,
+    pose_dim: int = 0,
+    pose_target_dim: int = 0,
+) -> dict:
+    """计算共享内存块布局（各数据区偏移 / 大小 / 总大小）；位姿维数为 0 时不占对应区。
+
+    区域顺序固定：``qpos | action | pose | pose_target | images``。
+    """
     w, h = image_size
+    if image_count < 0 or w <= 0 or h <= 0:
+        raise ValueError("image count must be non-negative and image dimensions must be positive")
+    if qpos_dim <= 0 or action_dim != qpos_dim:
+        raise ValueError("qpos/action dimensions must be positive and equal")
+    if pose_dim < 0 or pose_target_dim not in (0, pose_dim):
+        raise ValueError("pose target dimension must be zero or equal to the measured pose dimension")
     channels = 3
     header_size = OBS_SHM_HEADER.itemsize
     qpos_offset = header_size
@@ -89,13 +111,16 @@ def _layout(image_count: int, image_size: tuple[int, int], qpos_dim: int, action
     action_bytes = action_dim * np.dtype("<f8").itemsize
     pose_offset = action_offset + action_bytes
     pose_bytes = pose_dim * np.dtype("<f8").itemsize
-    image_data_offset = pose_offset + pose_bytes
+    pose_target_offset = pose_offset + pose_bytes
+    pose_target_bytes = pose_target_dim * np.dtype("<f8").itemsize
+    image_data_offset = pose_target_offset + pose_target_bytes
     image_data_size = image_count * h * w * channels
     return {
         "header_size": header_size,
         "qpos_offset": qpos_offset,
         "action_offset": action_offset,
         "pose_offset": pose_offset,
+        "pose_target_offset": pose_target_offset,
         "image_data_offset": image_data_offset,
         "image_data_size": image_data_size,
         "total_size": image_data_offset + image_data_size,
@@ -105,7 +130,9 @@ def _layout(image_count: int, image_size: tuple[int, int], qpos_dim: int, action
 class ObsShmWriter:
     """共享内存观测写者（SDK 进程侧）：创建共享内存块并持续写入最新观测帧。
 
-    - ``create`` 时初始化 header 几何字段；``write`` 每帧写 qpos + action + raw RGB 图像。
+    - ``create`` 时初始化 header 几何字段（含版本 = 6）；``write`` 每帧写
+      qpos（状态向量：每臂「值 + 夹爪」）+ action（同维同布局的实际执行向量）+ pose（实测位姿）+
+      pose_target（目标位姿）+ raw RGB 图像。
     - ``close()`` 释放本进程句柄；``unlink()`` 删除共享内存（由 SDK 进程退出时调用）。
     """
 
@@ -117,23 +144,34 @@ class ObsShmWriter:
         qpos_dim: int,
         action_dim: int,
         pose_dim: int = 0,
+        pose_target_dim: int = 0,
     ):
-        """``pose_dim > 0`` 时启用位姿区（布局版本 3）；缺省 0 = 布局与版本保持 v2。"""
+        """``qpos_dim`` / ``action_dim`` = 状态向量维数（每臂「值 + 夹爪」× 臂数，双臂 14）；
+        ``pose_dim`` 为 0 → 不占实测位姿区；``pose_target_dim`` 必须为 0 或等于 ``pose_dim``。"""
         self.name = name
         self.image_count = image_count
         self.image_size = tuple(image_size)  # (width, height)
         self.qpos_dim = qpos_dim
         self.action_dim = action_dim
         self.pose_dim = int(pose_dim)
-        self._layout = _layout(image_count, self.image_size, qpos_dim, action_dim, self.pose_dim)
+        self.pose_target_dim = int(pose_target_dim)
+        self._layout = _layout(
+            image_count,
+            self.image_size,
+            qpos_dim,
+            action_dim,
+            self.pose_dim,
+            self.pose_target_dim,
+        )
 
         self._shm = shared_memory.SharedMemory(name=name, create=True, size=self._layout["total_size"])
         self._header = np.ndarray((), dtype=OBS_SHM_HEADER, buffer=self._shm.buf)
         h = self._header
         h["magic"] = _OBS_SHM_MAGIC
-        h["version"] = _OBS_SHM_VERSION_POSE if self.pose_dim > 0 else _OBS_SHM_VERSION
+        h["version"] = _OBS_SHM_VERSION
         h["frame_seq"] = 0
-        h["timestamp"] = 0.0
+        # 创建时即开始 freshness 计时：首帧前 writer 退出时，seq=0 reader 也能判陈旧并重连。
+        h["timestamp"] = time.time()
         h["image_count"] = image_count
         h["image_height"], h["image_width"], h["image_channels"] = self.image_size[1], self.image_size[0], 3
         h["qpos_dim"] = qpos_dim
@@ -142,6 +180,8 @@ class ObsShmWriter:
         h["action_offset"] = self._layout["action_offset"]
         h["pose_dim"] = self.pose_dim
         h["pose_offset"] = self._layout["pose_offset"]
+        h["pose_target_dim"] = self.pose_target_dim
+        h["pose_target_offset"] = self._layout["pose_target_offset"]
         h["image_data_offset"] = self._layout["image_data_offset"]
         h["image_data_size"] = self._layout["image_data_size"]
         h["running"] = 0
@@ -156,6 +196,13 @@ class ObsShmWriter:
             if self.pose_dim > 0
             else None
         )
+        self._pose_target = (
+            np.ndarray(
+                (self.pose_target_dim,), dtype="<f8", buffer=self._shm.buf, offset=self._layout["pose_target_offset"]
+            )
+            if self.pose_target_dim > 0
+            else None
+        )
         self._images = np.ndarray(
             (image_count, self.image_size[1], self.image_size[0], 3),
             dtype="<u1",
@@ -164,27 +211,66 @@ class ObsShmWriter:
         )
 
     def write(
-        self, qpos: np.ndarray, action: np.ndarray, images: list[np.ndarray], pose: np.ndarray | None = None
+        self,
+        qpos: np.ndarray,
+        action: np.ndarray,
+        images: list[np.ndarray],
+        pose: np.ndarray | None = None,
+        pose_target: np.ndarray | None = None,
     ) -> None:
-        """写入最新观测帧：先写数据区（qpos / action / pose / images），最后更新 header 动态字段。
+        """写入最新观测帧（qpos / action / pose / pose_target / images），最后更新 header 动态字段。
 
-        ``pose_dim > 0`` 时每帧必须提供 ``pose``，避免 qpos/action 已更新但 pose 沿用旧帧。
+        ``qpos`` / ``action`` = 状态 / 实际执行向量（每臂「值 + 夹爪」，同维）；
+        ``pose`` / ``pose_target`` 仅在构造时对应维数 > 0 时生效；``None`` 写 NaN，明确标记
+        本帧位姿无效，禁止静默复用上一帧值。
         """
-        pose_arr = None
+        qpos_values = np.asarray(qpos, dtype="<f8")
+        action_values = np.asarray(action, dtype="<f8")
+        if qpos_values.shape != (self.qpos_dim,):
+            raise ValueError(f"qpos shape {qpos_values.shape} != ({self.qpos_dim},)")
+        if action_values.shape != (self.action_dim,):
+            raise ValueError(f"action shape {action_values.shape} != ({self.action_dim},)")
+        if not np.all(np.isfinite(qpos_values)):
+            raise ValueError("qpos contains non-finite values")
+        if not np.all(np.isfinite(action_values)):
+            raise ValueError("action contains non-finite values")
+        pose_values = None if pose is None else np.asarray(pose, dtype="<f8")
+        if pose_values is not None and pose_values.shape != (self.pose_dim,):
+            raise ValueError(f"pose shape {pose_values.shape} != ({self.pose_dim},)")
+        if pose_values is not None and not np.all(np.isfinite(pose_values)):
+            raise ValueError("pose contains non-finite values")
+        pose_target_values = None if pose_target is None else np.asarray(pose_target, dtype="<f8")
+        if pose_target_values is not None and pose_target_values.shape != (self.pose_target_dim,):
+            raise ValueError(f"pose target shape {pose_target_values.shape} != ({self.pose_target_dim},)")
+        if pose_target_values is not None and not np.all(np.isfinite(pose_target_values)):
+            raise ValueError("pose target contains non-finite values")
+        if len(images) != self.image_count:
+            raise ValueError(f"image count {len(images)} != {self.image_count}")
+        expected_image_shape = (self.image_size[1], self.image_size[0], 3)
+        image_values = []
+        for image in images:
+            if not isinstance(image, np.ndarray):
+                raise ValueError("images must be numpy arrays")
+            if image.dtype != np.uint8:
+                raise ValueError(f"image dtype {image.dtype} != uint8")
+            if image.shape != expected_image_shape:
+                raise ValueError(f"image shape {image.shape} != {expected_image_shape}")
+            image_values.append(image)
+
+        # seqlock：奇数 = 写入中，偶数 = 稳定帧。异常写入保持奇数，下一次成功写会恢复。
+        previous = int(self._header["frame_seq"])
+        stable = previous if previous % 2 == 0 else previous + 1
+        self._header["frame_seq"] = stable + 1
+        self._qpos[:] = qpos_values
+        self._action[:] = action_values
         if self._pose is not None:
-            if pose is None:
-                raise ValueError("pose is required when pose_dim > 0")
-            pose_arr = np.asarray(pose, dtype="<f8")
-            if pose_arr.shape != (self.pose_dim,):
-                raise ValueError(f"pose shape {pose_arr.shape} != ({self.pose_dim},)")
-        self._qpos[:] = np.asarray(qpos, dtype="<f8")
-        self._action[:] = np.asarray(action, dtype="<f8")
-        if self._pose is not None:
-            self._pose[:] = pose_arr
-        for i, img in enumerate(images[: self.image_count]):
-            self._images[i] = np.asarray(img, dtype="<u1")
+            self._pose[:] = np.nan if pose_values is None else pose_values
+        if self._pose_target is not None:
+            self._pose_target[:] = np.nan if pose_target_values is None else pose_target_values
+        for i, values in enumerate(image_values):
+            self._images[i] = values
         self._header["timestamp"] = time.time()
-        self._header["frame_seq"] = self._header["frame_seq"] + 1
+        self._header["frame_seq"] = stable + 2
 
     def set_flags(self, running: bool | None = None, capturing: bool | None = None) -> None:
         """更新动态状态位（running / capturing），供 adapter 侧只读判断。"""
@@ -208,9 +294,9 @@ class ObsShmWriter:
 class ObsShmReader:
     """共享内存观测读者（adapter 侧）：attach 已存在的共享内存块并读取最新观测。
 
-    - 几何字段（图像数量 / 尺寸 / qpos 与 action 维度）与各数据区偏移从 header 读取（writer 已初始化）。
-    - ``read()`` 返回 ``{KEY_QPOS, "action", "images": [rgb, ...]}``（机器人提供位姿时额外含
-      ``"pose"``）；无帧 / 撕裂帧 / **陈旧帧**返回 None。
+    - 几何字段（图像数量 / 尺寸 / qpos 与 action 维度）与各数据区偏移从 header 读。
+    - ``read()`` 返回 ``{"qpos", "action", "images"}``（``pose_dim > 0`` 时额外含 ``"pose"``，
+      ``pose_target_dim > 0`` 时额外含 ``"pose_target"``）；无帧 / 撕裂帧 / **陈旧帧**返回 None。
     - ``running`` / ``capturing`` 属性：只读 SDK 侧状态位。
     - **陈旧检测**：写者每帧更新 header ``timestamp``；超过 ``STALE_AFTER`` 秒未更新即视为无帧，
       并按该节奏尝试重新 attach 同名新段（写者快速重启后旧段冻结的场景）。
@@ -242,40 +328,79 @@ class ObsShmReader:
             resource_tracker.unregister(shm._name, "shared_memory")
         except (AttributeError, KeyError):  # noqa: PERF203 已移除 / 无追踪（幂等）
             pass
-        header = np.ndarray((), dtype=OBS_SHM_HEADER, buffer=shm.buf)
+        try:
+            header = np.ndarray((), dtype=OBS_SHM_HEADER, buffer=shm.buf)
+        except (TypeError, ValueError) as exc:
+            shm.close()
+            raise ValueError(f"Invalid observation shared memory '{self.name}' (truncated header)") from exc
         if header["magic"] != _OBS_SHM_MAGIC:
             shm.close()
             raise ValueError(f"Invalid observation shared memory '{self.name}' (bad magic)")
         version = int(header["version"])
-        if version not in (_OBS_SHM_VERSION, _OBS_SHM_VERSION_POSE):
+        if version != _OBS_SHM_VERSION:
             shm.close()
             raise ValueError(
-                f"Observation shared memory '{self.name}' version {version} not in "
-                f"{(_OBS_SHM_VERSION, _OBS_SHM_VERSION_POSE)}："
-                "机器人进程与 edge adapter 的共享内存布局不一致，需同步升级"
+                f"Observation shared memory '{self.name}' version {version} != {_OBS_SHM_VERSION}："
+                "机器人进程与 edge adapter 的共享内存布局不一致，需同步升级（重启机器人进程）"
             )
+        try:
+            image_count = int(header["image_count"])
+            image_size = (int(header["image_width"]), int(header["image_height"]))  # (width, height)
+            qpos_dim = int(header["qpos_dim"])
+            action_dim = int(header["action_dim"])
+            pose_dim = int(header["pose_dim"])
+            pose_target_dim = int(header["pose_target_dim"])
+            layout = _layout(image_count, image_size, qpos_dim, action_dim, pose_dim, pose_target_dim)
+            geometry = {
+                "qpos_offset": layout["qpos_offset"],
+                "action_offset": layout["action_offset"],
+                "pose_offset": layout["pose_offset"],
+                "pose_target_offset": layout["pose_target_offset"],
+                "image_data_offset": layout["image_data_offset"],
+                "image_data_size": layout["image_data_size"],
+            }
+            if (
+                int(header["image_channels"]) != 3
+                or any(int(header[field]) != expected for field, expected in geometry.items())
+                or layout["total_size"] != shm.size
+            ):
+                raise ValueError("geometry does not match the fixed v6 layout")
+            qpos = np.ndarray((qpos_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["qpos_offset"]))
+            action = np.ndarray((action_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["action_offset"]))
+            pose = (
+                np.ndarray((pose_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["pose_offset"]))
+                if pose_dim > 0
+                else None
+            )
+            pose_target = (
+                np.ndarray((pose_target_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["pose_target_offset"]))
+                if pose_target_dim > 0
+                else None
+            )
+            images = np.ndarray(
+                (image_count, image_size[1], image_size[0], 3),
+                dtype="<u1",
+                buffer=shm.buf,
+                offset=int(header["image_data_offset"]),
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            shm.close()
+            raise ValueError(f"Invalid observation shared memory '{self.name}' (bad layout)") from exc
+
+        # 只有 header 与全部数据区视图均有效时，才原子提交 reader 的新映射。
         self._shm = shm
         self._header = header
-        self.image_count = int(header["image_count"])
-        self.image_size = (int(header["image_width"]), int(header["image_height"]))  # (width, height)
-        self.qpos_dim = int(header["qpos_dim"])
-        self.action_dim = int(header["action_dim"])
-        # 旧 v2 writer 没有尾部 pose 字段；新 dtype 会把后续数据映射到该位置，因此 v2
-        # 必须显式忽略扩展字段，不能把 qpos 数据误读成 pose_dim / pose_offset。
-        self.pose_dim = int(header["pose_dim"]) if version == _OBS_SHM_VERSION_POSE else 0
-        self._qpos = np.ndarray((self.qpos_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["qpos_offset"]))
-        self._action = np.ndarray((self.action_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["action_offset"]))
-        self._pose = (
-            np.ndarray((self.pose_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["pose_offset"]))
-            if self.pose_dim > 0
-            else None
-        )
-        self._images = np.ndarray(
-            (self.image_count, self.image_size[1], self.image_size[0], 3),
-            dtype="<u1",
-            buffer=shm.buf,
-            offset=int(header["image_data_offset"]),
-        )
+        self.image_count = image_count
+        self.image_size = image_size
+        self.qpos_dim = qpos_dim
+        self.action_dim = action_dim
+        self.pose_dim = pose_dim
+        self.pose_target_dim = pose_target_dim
+        self._qpos = qpos
+        self._action = action
+        self._pose = pose
+        self._pose_target = pose_target
+        self._images = images
 
     def _detach(self) -> None:
         """释放当前映射（不 unlink；共享内存归写者所有）；之后 ``read()`` 返回 None。"""
@@ -311,12 +436,15 @@ class ObsShmReader:
         return bool(self._header["capturing"]) if self._header is not None else False
 
     def read(self) -> dict | None:
-        """读取最新观测帧：``{"qpos", "action", "pose", "images"}``；无帧 / 撕裂 / 陈旧帧返回 None。
+        """读取最新观测帧：``{"qpos", "action", "pose", "pose_target", "images"}``；
+        无帧 / 撕裂 / 陈旧帧返回 None。
 
-        ``pose`` 仅在写者启用位姿区（``pose_dim > 0``）时出现（否则该键缺失）。
+        ``qpos`` = 状态向量（每臂「值 + 夹爪」）、``action`` = 同维同布局的实际执行向量；
+        ``pose``（实测位姿）仅在 ``pose_dim > 0`` 时出现；``pose_target``（目标位姿 =
+        ``FK(关节段目标)``）仅在 ``pose_target_dim > 0`` 时出现。
 
-        帧一致性用 frame_seq 乒乓校验：写者先写数据后递增 seq，若读前后 seq
-        不一致说明数据写入中途被读到，丢弃。陈旧判定见 ``STALE_AFTER``：写者已停机
+        帧一致性用 frame_seq seqlock 校验：奇数表示写入中；读者只接受前后相同的偶数 seq。
+        陈旧判定见 ``STALE_AFTER``：写者已停机
         （进程重启后本 reader 仍映射旧段）时返回 None 并尝试重新 attach，**不把冻结帧
         当实时帧喂给上层**。
         """
@@ -324,20 +452,26 @@ class ObsShmReader:
             self._reattach()
             return None
         seq0 = int(self._header["frame_seq"])
-        if seq0 == 0:
-            return None  # 写者尚未产出第一帧
         if time.time() - float(self._header["timestamp"]) > self.STALE_AFTER:
             self._reattach()  # 旧段冻结：尝试接同名新段，本帧视为无观测
             return None
+        if seq0 == 0:
+            return None  # 写者尚未产出第一帧
+        if seq0 % 2 != 0:
+            return None  # 写者正在覆盖数据区；持续为奇数时由上面的陈旧检测触发重连
         qpos = self._qpos.copy()
         action = self._action.copy()
         pose = self._pose.copy() if self._pose is not None else None
+        pose_target = self._pose_target.copy() if self._pose_target is not None else None
         images = [self._images[i].copy() for i in range(self.image_count)]
-        if int(self._header["frame_seq"]) != seq0:
+        seq1 = int(self._header["frame_seq"])
+        if seq1 != seq0 or seq1 % 2 != 0:
             return None  # 撕裂帧（写入中途），丢弃
         frame = {"qpos": qpos, "action": action, "images": images}
         if pose is not None:
             frame["pose"] = pose
+        if pose_target is not None:
+            frame["pose_target"] = pose_target
         return frame
 
     def close(self) -> None:

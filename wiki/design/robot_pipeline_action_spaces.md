@@ -76,6 +76,7 @@
 | `observations/qpos`         | **状态向量**：每臂「值 + 夹爪」交错（值当前 = 关节角，与动作空间无关）              | 7 / 臂 |
 | `action`                    | **实际执行向量**（同维同布局）：每臂「实际下发关节 + 夹爪」，无可信执行值时回退状态 | 7 / 臂 |
 | `observations/pose`         | 实测末端位姿（`xyz + rpy`，米 / 弧度，法兰系；**不交错**）——不提供位姿时无该键      | 6 / 臂 |
+| `observations/pose_target`  | 目标关节段的 FK（与实测 pose 同系、同拍）；未实现位姿动作的机器人无该键             | 6 / 臂 |
 | `observations/images/<cam>` | 相机帧（JPEG / raw，见运行时文档）                                                  | —      |
 | `timestamp`                 | 观测线程打点（见 [运行时](./robot_pipeline_runtime.md)）                            | 1      |
 
@@ -139,20 +140,23 @@
     （双臂 12 / 2，单臂 6 / 1）。配置键一律以**空间名**结尾（`init_joint` / `init_gripper`）——不再叫 `init_qpos`，
     免得被读成「当前空间的值」（`qpos` 这个名字留给**下发/观测的值参数**本身）。
 
-## 观测共享内存布局（v2 / v3）
+## 观测共享内存布局（v6）
 
-单块共享内存；`pose_dim > 0` 时区域顺序为 `header | qpos | action | pose | images`，否则 pose 区域
-长度为 0，保持 v2 布局。
+单块共享内存，区域顺序固定为
+`header | qpos | action | pose | pose_target | images`；位姿维度为 0 时对应区域长度为 0。
 
-| header 字段                                                     | 说明                                                         |
-| --------------------------------------------------------------- | ------------------------------------------------------------ |
-| `version`                                                       | `pose_dim = 0` 时为 **2**；`pose_dim > 0` 时为 **3**         |
-| `qpos_dim` / `qpos_offset`                                      | **状态向量**维度 / 偏移                                      |
-| `action_dim` / `action_offset`                                  | **实际执行向量**维度（与 `qpos_dim` 相同）/ 偏移             |
-| `pose_dim` / `pose_offset`                                      | 位姿维度（`6 × 臂数`）/ 偏移；`0` = 不提供位姿、不占对应区域 |
-| `image_*` / `running` / `capturing` / `timestamp` / `frame_seq` | 同前                                                         |
+| header 字段                                                     | 说明                                                                    |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `version`                                                       | 固定为 **6**；旧布局不兼容，版本不符时拒绝 attach                       |
+| `qpos_dim` / `qpos_offset`                                      | **状态向量**维度 / 偏移                                                 |
+| `action_dim` / `action_offset`                                  | **实际执行向量**维度（与 `qpos_dim` 相同）/ 偏移                        |
+| `pose_dim` / `pose_offset`                                      | 实测位姿维度（`6 × 臂数`）/ 偏移；`0` = 不占对应区域                    |
+| `pose_target_dim` / `pose_target_offset`                        | 目标位姿维度 / 偏移；未实现位姿目标时为 `0`，否则必须与 `pose_dim` 相同 |
+| `image_*` / `running` / `capturing` / `timestamp` / `frame_seq` | 图像布局、状态位、时间戳与 seqlock 序号                                 |
 
 -   读者发现布局版本不匹配时拒绝 attach，并按「陈旧布局」处理（机器人进程需重启）。
+-   `frame_seq` 使用 seqlock：奇数表示写入中，读者只接受前后相同的偶数序号；写入前先完成全部
+    形状校验，避免非法输入留下半帧。
 -   写者与读者共用本模块（`motrix_edge.adapter.shm_contract`），机器人侧直接复用，布局单点维护。
 
 ## Edge 侧兼容映射
@@ -163,8 +167,8 @@ Edge adapter 的能力广播、作用域裁剪、兼容入口与预览字段由
 
 ## 部署边界
 
-公开 `observations/qpos` / `action` 仍是每臂 7 维的交错向量。未提供位姿的机器人（如
-`single_piper`）继续发布 v2；本次为 `dual_piper` / `dual_alicia_piper` 启用 `POSE = 12` 后，其共享
-内存从 v2 切换到 v3 并启用 pose 区域。因此升级这些 robot server 时应先停 Edge reader，按
+公开 `observations/qpos` / `action` 仍是每臂 7 维的交错向量。所有机器人进程统一发布 v6；
+`dual_piper` 同时发布实测与目标位姿，`test_robot` / `dual_alicia_piper` 只发布实测 FK，
+`single_piper` 不占位姿区域。该布局不兼容旧 v2/v3，因此升级时应先停 Edge reader，按
 **机器人进程 → Edge** 的顺序重启；若上次进程异常退出，再按[运行时](./robot_pipeline_runtime.md)
 清理陈旧共享内存。

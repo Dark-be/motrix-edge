@@ -24,9 +24,9 @@ aiortc 标准信令（`POST /v1/webrtc/offer` 交换 SDP）：Edge 作为 Peer�
 
 ## 预览（GET /v1/preview）
 
-| 端点              | 说明                                                                                                                                                |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/preview` | 最新观测：状态（有会话取会话状态，无会话 → `init`）/ adapter 身份 / observation（qpos + action + **pose 末端位姿** + 摄像头名列表 + **arms 臂名**） |
+| 端点              | 说明                                                                                                                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/preview` | 最新观测：状态（有会话取会话状态，无会话 → `init`）/ adapter 身份 / observation（qpos + gripper + action + 实测 / 目标 pose + 摄像头名列表 + arms 臂名） |
 
 响应：
 
@@ -35,18 +35,21 @@ aiortc 标准信令（`POST /v1/webrtc/offer` 交换 SDP）：Edge 作为 Peer�
     "state": "ready",
     "adapter": { "name": "Test Robot", "type": "test_robot" },
     "observation": {
-        "qpos": [0.1, 0.2],
-        "action": [0.1, 0.2],
-        "pose": [0.3, 0.0, 0.2, 0.0, 1.57, 0.0],
-        "arms": ["left"],
-        "images": ["cam_head", "cam_left_wrist"]
+        "qpos": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2],
+        "gripper": [0.5, 0.6],
+        "action": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.5, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 0.6],
+        "pose": [0.3, 0.0, 0.2, 0.0, 1.57, 0.0, 0.3, 0.0, 0.2, 0.0, 1.57, 0.0],
+        "pose_target": null,
+        "arms": ["left", "right"],
+        "images": ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     }
 }
 ```
 
 -   **图像不内联**：HTTP JSON 不承载二进制，图像（jpeg）由 WebRTC 推流到前端，preview 只返回
-    摄像头名列表；qpos / action 为 `ndarray → list`。
--   受控操作：须持有有效租约（`X-Lease-Id`）；观测由节点级持续写入 **frame_manager（无需进入会话）**；无观测 → observation 为空。
+    摄像头名列表。底层交错状态向量在展示层拆成值段 `qpos` 与夹爪段 `gripper`；`action` 仍保留
+    完整公开布局。机器人不提供对应观测时 `pose` / `pose_target` 为 `null`。
+-   受控操作：须持有有效租约（`X-Lease-Id`）；观测由节点级持续写入 **frame_manager（无需进入会话）**；无观测 → observation 为空。适配器因状态 / 动作校验失败整帧丢弃（`observation_dropped`）时也按无观测处理，返回空 observation，不回显上一帧。
 
 ## WebRTC 推流
 

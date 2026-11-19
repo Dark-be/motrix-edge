@@ -29,7 +29,7 @@
 
 设计取舍：
   - **适配器独立运行**：适配器自身持续运行（常驻运行线程 / 硬件控制循环）推进运动并更新
-    最新观测缓存；``observe()`` **只读取缓存**（JPEG 图像 + qpos / action / 可选 pose），
+    最新观测缓存；``observe()`` **只读取缓存**（JPEG 图像 + qpos / action / 可选 pose / pose_target），
     不推进、不驱动适配器。
     ``rollout()`` 设置目标，由适配器运行循环限速靠近。
   - **观测图像为 JPEG**：观测缓存中的摄像头帧为 **JPEG 编码**（adapter 提供，如 640x480）；
@@ -37,7 +37,8 @@
   - **采集下沉、无回合控制**：数据采集（录制写盘）由适配器 / 机器人进程自维护——Edge
     进入采集会话后只读共享内存观测并展示，**不驱动回合**。adapter 只预留一个**采集状态**
     接口（``capture_status()``）返回运行位（进程是否正在采集）+ 元信息 + 数据目录 / 列表，
-    供 server 状态上报。观测键契约（KEY_QPOS / KEY_ACTION / CAMERA_PREFIX）在此单点定义。
+    供 server 状态上报。观测键契约（KEY_QPOS / KEY_ACTION / KEY_POSE / KEY_POSE_TARGET /
+    CAMERA_PREFIX）在此单点定义。
 """
 
 from __future__ import annotations
@@ -52,14 +53,18 @@ import numpy as np
 # ---- 观测键契约（standard_obs 字典的键名，与 ACT 采集格式一致）----------------
 # ``observations/qpos`` 是为数据集 / 模型兼容保留的**历史 wire key**，实际值是**状态向量**：
 # 每臂「**值 + 夹爪**」交错（值段当前是关节角；机器人整体切位姿时
-# 只改语义、维度不变——逐维含义见采集 JSON 的 ``state_space`` / ``state_dims``）。
+# 只改语义、维度不变——逐维含义见采集 JSON 的 ``state_layout`` / ``state_dims``）。
 KEY_QPOS = "observations/qpos"
-# ``action`` = **目标向量**：与状态**同维同布局**（每臂「关节目标 + 夹爪目标」；无指令时回退
+# ``action`` = **本拍实际执行向量**：与状态**同维同布局**（每臂「实际下发关节 + 夹爪」；无可信
+# 执行值时回退
 # ``KEY_QPOS`` 对应的状态向量）。
 KEY_ACTION = "action"
 # 末端位姿（每臂 6 维：xyz + rpy，物理顺序同 ``ARM_NAMES``；单位米 / 弧度）——位姿原语的输入；
 # 机器人不提供位姿时该键不出现（``POSE = 0``）。
 KEY_POSE = "observations/pose"
+# **目标位姿** = ``FK(关节段目标)``——底层位姿目标（与 ``KEY_POSE`` 同一套 FK、同一拍）。
+# 用途：让上位直接观察位姿动作的目标与稳态误差；机器人不提供时该键不出现。
+KEY_POSE_TARGET = "observations/pose_target"
 CAMERA_PREFIX = "observations/images/"
 
 # execute / rollout 的一维动作输入：CLI/HTTP 常用 list，policy 常用 ndarray。
@@ -155,7 +160,8 @@ class RobotCapabilities:
     ``pose_frame`` 声明位姿动作与观测共用的坐标系；无位姿能力时为 ``unknown``。
 
     观测**常驻**（与动作空间无关）：``observations/qpos`` = **状态向量**（每臂「值 + 夹爪」交错）、
-    ``action`` = **同维同布局**的目标向量；机器人提供时另含 ``observations/pose`` 实测末端位姿。
+    ``action`` = **同维同布局**的本拍实际执行向量；机器人提供时另含 ``observations/pose`` 实测
+    末端位姿与可选的 ``observations/pose_target`` 目标位姿。
     """
 
     robot_model_id: str = "unknown"
@@ -233,6 +239,8 @@ class RobotAdapter(ABC):
     DEFAULT_LAYOUT: str = ActionSpace.JOINT.value
     # 位姿观测维数与位姿动作能力相互独立：机器人可发布 FK 位姿，但不允许 pose 下发。
     POSE_DIM_PER_ARM: int = 0
+    # 是否同时发布目标位姿（FK(关节段目标)）；只提供实测 FK 的机器人保持 False。
+    HAS_POSE_TARGET: bool = False
     # ``pose`` 值所在的坐标系（如 "flange" / "tcp" / "fk"）：下发的位姿目标与读到的位姿
     # **必须同系**，否则 ``move_delta`` 这类「当前位姿 + 增量」会偏一个常量。
     POSE_FRAME: str = "unknown"
@@ -531,12 +539,37 @@ class RobotAdapter(ABC):
         """状态向量的**每臂宽度** = 值维数 + 夹爪维数（joint / pose 每臂 6 + 夹爪 1 = 7）。
 
         值段与夹爪**同属一条状态向量**（``observations/qpos``；``action`` 同维同布局）、按臂交错
-        展开（双臂 7 + 7 = 14、单臂 7）。逐维含义由机器人侧自描述（采集 JSON 的 ``state_space``
+        展开（双臂 7 + 7 = 14、单臂 7）。逐维含义由机器人侧自描述（采集 JSON 的 ``state_layout``
         / ``state_dims``）；edge 只按臂宽裁剪 / 拆分，不解释每位是什么。
         """
         return int(self.ACTION_DIM_PER_ARM.get(ActionSpace.JOINT.value, 0)) + int(
             self.ACTION_DIM_PER_ARM.get(ActionSpace.GRIPPER.value, 0)
         )
+
+    def split_state(self, vector) -> tuple[np.ndarray, np.ndarray]:
+        """公开状态向量 → ``(值段, 夹爪段)``，供预览等展示层使用。
+
+        有命名臂的 adapter 按每臂 ``[值..., gripper...]`` 交错布局拆分，且输入已经由
+        ``observe()`` 裁剪为启用臂；无臂概念的 adapter 按 ``[全部值 | 全部夹爪]`` 拆分。
+        非法维度直接报错，禁止展示层猜测布局。
+        """
+        values = np.asarray(vector, dtype=np.float64)
+        if values.ndim != 1:
+            raise ValueError(f"{self.type}: state vector must be flat 1-D (got shape {values.shape})")
+        value_dim = int(self.ACTION_DIM_PER_ARM.get(ActionSpace.JOINT.value, 0))
+        gripper_dim = int(self.ACTION_DIM_PER_ARM.get(ActionSpace.GRIPPER.value, 0))
+        if self.ARM_NAMES:
+            arm_count = len(self.enabled_arms)
+            block_dim = value_dim + gripper_dim
+            expected = arm_count * block_dim
+            if values.shape != (expected,):
+                raise ValueError(f"{self.type}: state vector dim {values.size} != {expected}")
+            blocks = values.reshape(arm_count, block_dim)
+            return blocks[:, :value_dim].reshape(-1), blocks[:, value_dim:].reshape(-1)
+        expected = value_dim + gripper_dim
+        if values.shape != (expected,):
+            raise ValueError(f"{self.type}: state vector dim {values.size} != {expected}")
+        return values[:value_dim].copy(), values[value_dim:].copy()
 
     def effective_pose_dim_per_arm(self) -> int:
         """**生效**的每臂位姿维数（0 = 本机/本适配器不提供位姿）。

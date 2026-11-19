@@ -62,7 +62,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from utils.data_handler import debug_print, file_log_enabled
 from utils.logging import uvicorn_log_config
 
-from motrix_edge.adapter.base import CAMERA_PREFIX, KEY_ACTION, KEY_POSE, KEY_QPOS
+from motrix_edge.adapter.base import (
+    CAMERA_PREFIX,
+    KEY_ACTION,
+    KEY_POSE,
+    KEY_POSE_TARGET,
+    KEY_QPOS,
+)
 from motrix_edge.adapter.http_contract import (
     DEFAULT_TELEOP_MODE,
     FIELD_ACTION_DIM,
@@ -162,6 +168,14 @@ def _robot_pose_dim(robot) -> int:
     return int(getattr(robot, "POSE", 0) or 0)
 
 
+def _robot_pose_target_dim(robot) -> int:
+    """目标位姿区宽度；只发布实测 FK、未实现位姿动作的机器人返回 0。"""
+    pose_target_dim = getattr(robot, "pose_target_dim", None)
+    if callable(pose_target_dim):
+        return int(pose_target_dim())
+    raise AttributeError("robot target pose dimension is not available")
+
+
 def _robot_image_names(robot) -> list[str]:
     names = list(getattr(robot, "IMAGE_NAMES", []) or [])
     if names:
@@ -177,6 +191,8 @@ def _robot_observation_keys(robot) -> list[str]:
     keys = [KEY_QPOS, KEY_ACTION]
     if _robot_pose_dim(robot) > 0:
         keys.append(KEY_POSE)
+    if _robot_pose_target_dim(robot) > 0:
+        keys.append(KEY_POSE_TARGET)
     return keys + [f"{CAMERA_PREFIX}{name}" for name in _robot_image_names(robot)]
 
 
@@ -244,7 +260,7 @@ class _ShmPublisher:
         """发布一帧观测（obs 来自 env 观测线程保留的副本，键已按契约）。
 
         写入 qpos（**状态向量**：每臂「值 + 夹爪」）+ action（**同维同布局**的本拍实际执行向量）+
-        pose（实测位姿）+ raw RGB 图像。
+        pose（实测位姿）+ pose_target（目标位姿）+ raw RGB 图像。
         """
         if obs is None or obs.get(KEY_QPOS) is None:
             return
@@ -256,23 +272,26 @@ class _ShmPublisher:
         }
         if obs.get(KEY_POSE) is not None:
             standard[KEY_POSE] = obs[KEY_POSE]  # 末端位姿（策略 / 预览的观测输入）
+        if obs.get(KEY_POSE_TARGET) is not None:
+            standard[KEY_POSE_TARGET] = obs[KEY_POSE_TARGET]
         for name in image_names:
             standard[f"{CAMERA_PREFIX}{name}"] = obs[f"{CAMERA_PREFIX}{name}"]
-        self.last_obs = standard
         if self._writer is None:
             self._writer = self._create_writer()
         self._writer.write(
             qpos=standard[KEY_QPOS],
             action=standard[KEY_ACTION],
             pose=standard.get(KEY_POSE),
+            pose_target=standard.get(KEY_POSE_TARGET),
             images=[standard[f"{CAMERA_PREFIX}{n}"] for n in image_names],
         )
+        self.last_obs = standard  # 只暴露已通过 writer 校验并完成 SHM 提交的帧
 
     def _create_writer(self) -> ObsShmWriter:
         """创建共享内存写者（上次进程残留 → attach 后 unlink 重建）。
 
         区域宽度：qpos / action = **状态向量维数**（每臂「值 + 夹爪」，双臂 14）；
-        pose = 每臂 6 × 臂数（不提供位姿 → 0）。
+        pose = 每臂 6 × 臂数；pose_target 仅在机器人支持位姿动作时同宽启用。
         """
         # 相机尺寸（假设各相机一致）；无相机机器人（IMAGES 为空）用占位尺寸，image_count=0 无图像数据
         image_size = next(iter(getattr(self.robot, "IMAGES", {}).values()), (640, 480))
@@ -287,6 +306,7 @@ class _ShmPublisher:
                 qpos_dim=qpos_dim,
                 action_dim=qpos_dim,
                 pose_dim=_robot_pose_dim(self.robot),
+                pose_target_dim=_robot_pose_target_dim(self.robot),
             )
 
         try:
@@ -535,7 +555,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 调试（非契约）
     @app.get("/observe")
     def observe_debug():
-        """调试用：最新观测状态向量（每臂「值 + 夹爪」）+ 位姿 + 实际执行向量 + 相机 JPEG(base64)。
+        """调试用：最新状态向量 + 实测 / 目标位姿 + 实际执行向量 + 相机 JPEG(base64)。
 
         Edge 侧实际经共享内存读观测（本端点为调试用）；逐维含义由机器人侧
         ``state_layout()`` 自描述。
@@ -551,6 +571,8 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         }
         if obs.get(KEY_POSE) is not None:
             out["pose"] = np.asarray(obs[KEY_POSE], dtype=np.float64).tolist()
+        if obs.get(KEY_POSE_TARGET) is not None:
+            out["pose_target"] = np.asarray(obs[KEY_POSE_TARGET], dtype=np.float64).tolist()
         out["action"] = np.asarray(obs[KEY_ACTION], dtype=np.float64).tolist()
         for name in _robot_image_names(robot):
             rgb = obs.get(f"{CAMERA_PREFIX}{name}")

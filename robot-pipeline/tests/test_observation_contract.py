@@ -15,13 +15,14 @@
 """BaseRobot 观测组装契约。"""
 
 import threading
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from env.base_env import BaseEnv
 from robot.base_robot import BaseRobot
 from robot.test_robot import TestRobot as VirtualTestRobot
-from server.contract_server import _robot_action_dims, _robot_observation_keys
+from server.contract_server import _robot_action_dims, _robot_observation_keys, _ShmPublisher, create_app
 
 
 def _commit_now(commit):
@@ -51,6 +52,18 @@ class _SevenJointRobot(_Robot):
 
     def get_observation_joint(self):
         return np.arange(self.JOINT, dtype=float)
+
+
+class _PoseTargetRobot(_Robot):
+    ACTION_SPACES = ("joint", "pose", "pose_delta", "gripper")
+
+    def _prepare_target(self, values, kind, *, scope=None, seed=None):
+        del kind, scope, seed
+        return np.asarray(values, dtype=float)
+
+    def get_target_pose(self, joints=None):
+        self.target_pose_joints = None if joints is None else np.asarray(joints).copy()
+        return np.arange(self.POSE, dtype=float) + 10.0
 
 
 class _SingleArmRobot(BaseRobot):
@@ -109,6 +122,71 @@ def test_build_observation_includes_timestamp_key():
     assert observation is not None
     assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+
+
+def test_pose_action_robot_publishes_target_pose_in_state_snapshot():
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+
+    state = robot.sample_state()
+
+    assert state[robot.KEY_POSE_TARGET].tolist() == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+    np.testing.assert_array_equal(robot.target_pose_joints, [1.0, 2.0])
+
+
+def test_pose_action_robot_uses_commanded_joints_for_target_pose():
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+    robot.set_target_action(np.array([3.0, 4.0, 0.5]))
+
+    state = robot.sample_state()
+
+    assert state[robot.KEY_POSE_TARGET].tolist() == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+    np.testing.assert_array_equal(robot.target_pose_joints, [3.0, 4.0])
+
+
+def test_shm_publisher_forwards_target_pose_from_robot_snapshot():
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+    written = {}
+    publisher = _ShmPublisher(robot)
+    publisher._writer = SimpleNamespace(write=lambda **values: written.update(values))
+
+    publisher.publish(robot.sample_state())
+
+    assert written["pose_target"].tolist() == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+
+
+def test_shm_publisher_keeps_last_successful_debug_frame_when_write_fails():
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+    publisher = _ShmPublisher(robot)
+    previous = {"sentinel": True}
+    publisher.last_obs = previous
+
+    def reject(**_values):
+        raise ValueError("bad payload")
+
+    publisher._writer = SimpleNamespace(write=reject)
+
+    with pytest.raises(ValueError, match="bad payload"):
+        publisher.publish(robot.sample_state())
+
+    assert publisher.last_obs is previous
+
+
+def test_observe_debug_exposes_target_pose(monkeypatch):
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+    env = SimpleNamespace(
+        robot=robot,
+        start=lambda: None,
+        stop=lambda: None,
+        health=lambda: {"ready": True},
+    )
+    writer = SimpleNamespace(write=lambda **_values: None)
+    monkeypatch.setattr(_ShmPublisher, "_create_writer", lambda _self: writer)
+    app = create_app(env)
+
+    env.on_frame(robot.sample_state())
+    observe = next(route.endpoint for route in app.routes if getattr(route, "path", None) == "/observe")
+
+    assert observe()["pose_target"] == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
 
 
 def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatch):
@@ -170,6 +248,24 @@ def test_discover_observation_keys_include_pose_when_published():
         robot.KEY_QPOS,
         robot.KEY_ACTION,
         robot.KEY_POSE,
+    ]
+
+
+def test_pose_observation_does_not_imply_pose_target():
+    """只发布实测 FK 的机器人不应因 POSE > 0 被错误广告为有目标位姿。"""
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+
+    assert _robot_observation_keys(robot) == ["observations/qpos", "action", "observations/pose"]
+
+
+def test_pose_actions_advertise_pose_target():
+    robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
+
+    assert _robot_observation_keys(robot) == [
+        "observations/qpos",
+        "action",
+        "observations/pose",
+        "observations/pose_target",
     ]
 
 
@@ -366,6 +462,18 @@ def test_failed_control_step_invalidates_cached_state(tmp_path, monkeypatch):
         env.step_control()
 
     assert robot.motion_state is None
+
+
+def test_env_records_state_layout_in_collector_metadata(tmp_path):
+    robot = _SingleArmRobot()
+
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+
+    assert env._collector._state_layout == robot.state_layout()
+    assert env._collector.meta["state_layout"] == "joint+gripper"
+    assert env._collector.meta["action_layout"] == "joint+gripper"
+    assert env._collector.meta["state_dims"] == robot.state_layout()["state_dims"]
+    assert env._collector.meta["action_dims"] == robot.state_layout()["action_dims"]
 
 
 def test_observe_during_successful_control_update_uses_previous_complete_snapshot(tmp_path, monkeypatch):

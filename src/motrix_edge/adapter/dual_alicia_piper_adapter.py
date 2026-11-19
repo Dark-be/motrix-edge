@@ -26,4 +26,5 @@ class DualAliciaPiperAdapter(DualPiperAdapter):
     NAME = "dual_alicia_piper"
     ADAPTER_TYPE = "dual_alicia_piper"
     ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.GRIPPER)
+    HAS_POSE_TARGET = False
     POSE_FRAME = "flange"

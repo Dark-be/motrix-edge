@@ -37,6 +37,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
     KEY_POSE,
+    KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
     AdapterCapability,
@@ -298,6 +299,7 @@ def test_capabilities_declares_action_dim_and_observation_keys():
         f"{CAMERA_PREFIX}cam_left_wrist",
         f"{CAMERA_PREFIX}cam_right_wrist",
     ]
+    assert KEY_POSE_TARGET not in caps.observation_keys
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
 
 
@@ -931,8 +933,10 @@ def test_fake_robot_reports_default_layout_dimension():
     adapter = FakeRobotAdapter()
 
     assert adapter.DEFAULT_LAYOUT == "joint+gripper"
+    assert adapter.HAS_POSE_TARGET is True
     assert adapter.capabilities.action_dim == 14
     assert adapter.capabilities.pose_dim == 12
+    assert KEY_POSE_TARGET in adapter.capabilities.observation_keys
 
 
 # ---- node：_probe_adapter 应用运行时 adapter 配置（命令 / 前端设置，非 edge.yml）----

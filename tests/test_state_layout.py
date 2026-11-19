@@ -549,12 +549,20 @@ def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
             del kind, scope, seed
             return np.asarray(values)
 
-    PoseOnlyRobot({"init_joint": [0.0]})
+    with pytest.raises(ValueError, match="must implement target FK"):
+        PoseOnlyRobot({"init_joint": [0.0]})
+
+    class CompletePoseRobot(PoseOnlyRobot):
+        def get_target_pose(self, joints=None):
+            del joints
+            return np.zeros(self.POSE)
+
+    CompletePoseRobot({"init_joint": [0.0]})
 
     class MissingDeltaTargetFkRobot(PoseOnlyRobot):
         ACTION_SPACES = ("joint", "pose_delta", "gripper")
 
-    with pytest.raises(ValueError, match="must implement target FK when declaring 'pose_delta'"):
+    with pytest.raises(ValueError, match="must implement target FK"):
         MissingDeltaTargetFkRobot({"init_joint": [0.0]})
 
 

@@ -2,9 +2,9 @@
 
 > **状态**：**设计定稿，代码未实现**——本仓库当前没有 `server/primitives.py`、`/v1/primitives`
 > 或单帧取图端点，本文通篇是**目标态**（分期见文末「分期」，未决项见文末「未决项」）。
-> 底层已经提供 `pose` / `pose_delta` 动作布局、`observations/pose`，以及 `/v1/preview` 的
-> `pose` / `arms`；原语层仍缺 `observations/pose_target`、夹爪实测值和 preview 对应字段，
-> 这些与原语端点一起实现，不能把目标值或关节向量中的夹爪目标冒充实测观测。
+> 底层已经提供 `pose` / `pose_delta` 动作布局、`observations/pose` /
+> `observations/pose_target`，以及 `/v1/preview` 的 `qpos` / `gripper` / `action` / 实测与目标
+> `pose` / `arms`；原语层仍未实现，本文只定义其目标接口与到位判定。
 
 ## 摘要
 
@@ -39,10 +39,11 @@ edge 不提供 `vla.*` 接口**）；本文只定义原语语义。
     `policy/llm` 一类的轨迹策略）；
 -   **不做 agent session**：原语挂在 node 级（像 `/v1/preview` 一样），只须持 Edge 租约——
     edge 不提供内建循环 / 记忆 / SSE 对话流，也不需要新会话类型；
--   **可直接复用的既有契约**：`observations/pose`（实测位姿）、`layout="pose"`（绝对目标）、
-    `layout="pose_delta"`（增量目标），以及 `/v1/preview` 的 `pose` / `arms`。原语实现仍需补齐
-    `observations/pose_target`（= `FK(关节段目标)`，到位判定必需）、夹爪实测值及 preview 的
-    `pose_target` / `gripper`；基座用的关节段目标继续取 **`action`** 键。
+-   **可直接复用的既有契约**：`observations/pose`（实测位姿）、
+    `observations/pose_target`（关节段目标的 FK）、`layout="pose"`（绝对目标）、
+    `layout="pose_delta"`（增量目标），以及 `/v1/preview` 的 `pose` / `pose_target` / `gripper` /
+    `arms`；`action` = **本拍实际执行向量**（非关节目标）——原语保持其余维时由机器人侧内部目标
+    （`target_action`）兜底，不把 `action` / 实测 qpos 当作关节目标。
 
 ## 拓扑
 
@@ -75,7 +76,7 @@ flowchart LR
 | POST | `/v1/primitives`            | **提交原语**：`{op, args, tol_pos?, tol_rot?, timeout?, wait?}` → `{primitive_id, state, error_m?, error_rad?, elapsed?}`；`wait=true`（缺省）**阻塞到终态**，`wait=false` 立即回执 |
 | GET  | `/v1/primitives/{id}`       | 查询终态 / 进度（`state` / `error_m` / `error_rad` / `elapsed` / `reason`）                                                                                                         |
 | POST | `/v1/primitives/{id}/abort` | 中止该原语（清目标、保持当前位姿），终态 `aborted`                                                                                                                                  |
-| GET  | `/v1/preview`               | 当前已有 `qpos` / `action` / `pose` / `arms` / 相机图像名 `images`；原语层补充 `pose_target` / `gripper`，与 [Edge Web Console](./motrix_edge_web_console.md) 状态行同一分类        |
+| GET  | `/v1/preview`               | 当前已有 `qpos` / `gripper` / `action` / `pose` / `pose_target` / `arms` / 相机图像名 `images`，与 [Edge Web Console](./motrix_edge_web_console.md) 状态行同一分类                  |
 | GET  | `/v1/preview/<cam>.jpg`     | **单帧 JPEG**（外部 agent 取图喂 LLM 用；图像不进 JSON）；端点**形态待定**，见「未决项」4                                                                                           |
 
 -   **受控操作**：全部须持 Edge 租约（与 `/v1/commands` / `/v1/preview` 同规则）；
@@ -85,15 +86,15 @@ flowchart LR
 
 ## 原语定义（单点声明，供 `GET /v1/primitives` 与校验器共用）
 
-| op           | args（缺省）                                                                               | 语义                                                                                                                                                                                              | 钳制                                      |
-| ------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `goto`       | `pos`[3]（绝对，米）、`rpy?`[3]、`arm?`、`tol_pos?` / `tol_rot?`（缺省见下）、`timeout?`=5 | 笛卡尔点到点：`adapter.rollout(target, layout="pose", arms=[arm])`，机器人侧 IK                                                                                                                   | 目标须在工作空间盒内；`rpy` 需机器人支持  |
-| `move_rel`   | `delta`[3]（米）、`arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                              | 相对位移（等价「往前伸一点」）：edge 只下发 `pose_delta` 位移增量，**基准由机器人侧取**（不在上位算绝对目标，理由见 [RPent 对接契约](./motrix_edge_rpent_bridge.md)「增量原语的基准与到位判定」） | 单次位移 ≤ `max_step`（缺省 0.05 m）      |
-| `rotate_rel` | `delta_rpy`[3]（弧度）、`arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                        | 相对姿态：同 `move_rel`——只下发 `pose_delta` 的姿态分量增量，**基准由机器人侧取**                                                                                                                 | 单次姿态增量 ≤ `max_rot`（缺省 0.35 rad） |
-| `gripper`    | `value` 0..1、`arm?`                                                                       | 夹爪开合（只改夹爪位，其余维**保持该臂关节段目标**——基座取 `action`（关节段目标）而非实测 qpos，理由同增量原语）                                                                                  | 值域 `[0, 1]`                             |
-| `recover`    | `arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                                                | 关节复位到该臂 home（`HOME["joint"]` 常量，不读实测关节角），**保持夹爪开合**（基座与 `gripper` 同规则：优先取 `action`（关节段目标）的夹爪维，实测兜底；不丢已夹持物）                           | —                                         |
-| `wait`       | `seconds`                                                                                  | 保持当前目标等待（不新下发）                                                                                                                                                                      | ≤ `max_wait`（缺省 10 s）                 |
-| `stop`       | —                                                                                          | 清目标、保持当前位姿（软停）。与 `abort` 的区别：`stop` 自身就是一个原语（外部主动「停在这里」），`abort` 针对**另一个**已提交的 `primitive_id` 中止（终态 `aborted`）                            | —                                         |
+| op           | args（缺省）                                                                               | 语义                                                                                                                                                                                                                 | 钳制                                      |
+| ------------ | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `goto`       | `pos`[3]（绝对，米）、`rpy?`[3]、`arm?`、`tol_pos?` / `tol_rot?`（缺省见下）、`timeout?`=5 | 笛卡尔点到点：`adapter.rollout(target, layout="pose", arms=[arm])`，机器人侧 IK                                                                                                                                      | 目标须在工作空间盒内；`rpy` 需机器人支持  |
+| `move_rel`   | `delta`[3]（米）、`arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                              | 相对位移（等价「往前伸一点」）：edge 只下发 `pose_delta` 位移增量，**基准由机器人侧取**（不在上位算绝对目标，理由见 [RPent 对接契约](./motrix_edge_rpent_bridge.md)「增量原语的基准与到位判定」）                    | 单次位移 ≤ `max_step`（缺省 0.05 m）      |
+| `rotate_rel` | `delta_rpy`[3]（弧度）、`arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                        | 相对姿态：同 `move_rel`——只下发 `pose_delta` 的姿态分量增量，**基准由机器人侧取**                                                                                                                                    | 单次姿态增量 ≤ `max_rot`（缺省 0.35 rad） |
+| `gripper`    | `value` 0..1、`arm?`                                                                       | 夹爪开合（只改夹爪位，其余维**保持该臂关节目标**——只下发 `layout="gripper"`（`arms=[arm]`），机器人侧在内部目标（`target_action`）上只覆盖夹爪段，不基于实测 qpos 或 `action`；`action` 是本拍实际执行向量，非目标） | 值域 `[0, 1]`                             |
+| `recover`    | `arm?`、`tol_pos?` / `tol_rot?`、`timeout?`                                                | 关节复位到该臂 home（`HOME["joint"]` 常量，不读实测关节角），**保持夹爪开合**（只下发 `layout="joint"` 到 home，夹爪由机器人侧内部目标（`target_action`）保持、实测兜底；不丢已夹持物）                              | —                                         |
+| `wait`       | `seconds`                                                                                  | 保持当前目标等待（不新下发）                                                                                                                                                                                         | ≤ `max_wait`（缺省 10 s）                 |
+| `stop`       | —                                                                                          | 清目标、保持当前位姿（软停）。与 `abort` 的区别：`stop` 自身就是一个原语（外部主动「停在这里」），`abort` 针对**另一个**已提交的 `primitive_id` 中止（终态 `aborted`）                                               | —                                         |
 
 -   参数非法 / 越界 → **400 拒绝**（不静默截断：截断会让外部 agent 的"心理模型"与实际执行脱节）；
 -   原语集**按能力协商**：机器人没有夹爪 → 清单里没有 `gripper`；无力控 → 不出现 `press`

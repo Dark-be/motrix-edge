@@ -27,6 +27,7 @@ from fake_robot import FakeRobotAdapter
 from fastapi.testclient import TestClient
 
 from motrix_edge.adapter.base import CaptureStatus
+from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.command import (
     CMD_CAPTURE_EPISODE_END,
     CMD_CAPTURE_EPISODE_START,
@@ -667,12 +668,14 @@ def test_preview_requires_lease():
 def test_preview_returns_latest_observation():
     """GET /v1/preview：返回 session state / adapter / observation（qpos / action + 摄像头名列表）。"""
     node = FakeNode()
+    node.adapter = FakeRobotAdapter()
     client = make_captures_client(node)
     lease = enter_captures(client, node)
-    # 注入最新观测（模拟 observe 循环写入 FrameManager）：qpos + 一路摄像头帧
+    # 注入最新观测（模拟 observe 循环写入 FrameManager）：无命名臂布局的 qpos + 一路摄像头帧
+    state = np.arange(14, dtype=np.float64)
     node.frame_manager.update(
         {
-            "observations/qpos": np.array([0.1, 0.2]),  # float64：float 转换精确
+            "observations/qpos": state,
             "observations/images/cam_head": np.full((8, 8, 3), 128, dtype=np.uint8),
         }
     )
@@ -682,7 +685,8 @@ def test_preview_returns_latest_observation():
     assert body["state"] == SessionState.READY
     assert body["adapter"]["name"] == "Test Robot"
     obs = body["observation"]
-    assert obs["qpos"] == [0.1, 0.2]
+    assert obs["qpos"] == [float(value) for value in state[:12]]
+    assert obs["gripper"] == [12.0, 13.0]
     # 图像不内联（HTTP JSON 不承载二进制）：只返回摄像头名列表，图像由 WebRTC 推流
     assert obs["images"] == ["cam_head"]
     # 异租约：preview → 403
@@ -690,6 +694,67 @@ def test_preview_returns_latest_observation():
     # 清理会话
     assert client.delete("/v1/captures", params={"lease_id": lease}).status_code == 200
     wait_node_state(node, NodeState.READY)
+
+
+def test_preview_splits_state_and_exposes_pose_target():
+    node = FakeNode()
+    node.adapter = DualPiperAdapter(name="Piper")
+    client = make_captures_client(node)
+    lease = enter_captures(client, node)
+    state = np.arange(14, dtype=np.float32)
+    node.frame_manager.update(
+        {
+            "observations/qpos": state,
+            "action": state + 100,
+            "observations/pose": np.arange(12, dtype=np.float32),
+            "observations/pose_target": np.arange(12, dtype=np.float32) + 10,
+        }
+    )
+
+    response = client.get("/v1/preview", headers={"X-Lease-Id": lease})
+
+    assert response.status_code == 200
+    observation = response.json()["observation"]
+    assert observation["qpos"] == [*map(float, range(6)), *map(float, range(7, 13))]
+    assert observation["gripper"] == [6.0, 13.0]
+    assert observation["action"] == [float(value) for value in state + 100]
+    assert observation["pose_target"] == [float(value) for value in np.arange(12) + 10]
+
+
+def test_preview_preserves_stale_layout_vector_without_guessing_gripper():
+    """运行时改臂后旧缓存仍可预览，布局不匹配时保留原向量且不猜夹爪边界。"""
+    node = FakeNode()
+    node.adapter = DualPiperAdapter(name="Piper")
+    node.adapter.configure(enabled_arms=["right"])
+    client = make_captures_client(node)
+    lease = enter_captures(client, node)
+    stale_dual_arm_state = np.arange(14, dtype=np.float32)
+    node.frame_manager.update({"observations/qpos": stale_dual_arm_state})
+
+    response = client.get("/v1/preview", headers={"X-Lease-Id": lease})
+
+    assert response.status_code == 200
+    observation = response.json()["observation"]
+    assert observation["qpos"] == [float(value) for value in stale_dual_arm_state]
+    assert observation["gripper"] is None
+
+
+def test_preview_hides_stale_frame_after_observation_dropped():
+    """整帧因状态 / 动作校验失败被丢弃后，preview 不把上一帧当作当前观测返回。"""
+    node = FakeNode()
+    node.adapter = DualPiperAdapter(name="Piper")
+    client = make_captures_client(node)
+    lease = enter_captures(client, node)
+    state = np.arange(14, dtype=np.float32)
+    node.frame_manager.update({"observations/qpos": state, "action": state + 1})
+    node.adapter._frame_dropped = True  # 模拟最近一次 observe() 整帧丢弃
+
+    response = client.get("/v1/preview", headers={"X-Lease-Id": lease})
+
+    assert response.status_code == 200
+    observation = response.json()["observation"]
+    assert observation["qpos"] is None
+    assert observation["action"] is None
 
 
 def wait_node_state(node, state, timeout=2.0):

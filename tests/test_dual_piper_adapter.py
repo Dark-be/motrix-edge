@@ -22,6 +22,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
     KEY_POSE,
+    KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
     AdapterCapability,
@@ -108,10 +109,26 @@ def test_identity_and_capabilities():
     assert caps.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
     assert caps.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
     assert caps.pose_frame == "flange"
-    # 观测键 = observe() 实际产出的键（状态向量 qpos + 目标向量 action + 位姿），相机键在后
+    # 观测键 = observe() 实际产出的键（状态向量 qpos + 实际执行向量 action + 位姿），相机键在后
     assert caps.observation_keys[:3] == [KEY_QPOS, KEY_ACTION, KEY_POSE]
+    assert KEY_POSE_TARGET in caps.observation_keys
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert all(caps.supports(cap) for cap in AdapterCapability)
+
+
+def test_split_state_uses_real_adapter_layout():
+    adapter = DualPiperAdapter(name="Piper")
+    state = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+
+    values, gripper = adapter.split_state(state)
+
+    np.testing.assert_array_equal(values, np.arange(12, dtype=np.float64))
+    np.testing.assert_allclose(gripper, _GRIPPER)
+
+    adapter.configure(enabled_arms=["right"])
+    values, gripper = adapter.split_state(state[7:])
+    np.testing.assert_array_equal(values, np.arange(6, 12, dtype=np.float64))
+    np.testing.assert_allclose(gripper, [_GRIPPER[1]])
 
 
 def test_robot_motion_reply_timeout_leaves_http_response_margin():
@@ -271,19 +288,66 @@ def test_observe_crops_qpos_and_action_to_enabled_right_arm(monkeypatch):
     np.testing.assert_array_equal(obs[KEY_ACTION], action[7:14])
 
 
-@pytest.mark.parametrize(("field", "width"), [("qpos", 7), ("action", 15), ("pose", 6)])
-def test_observe_rejects_arm_segment_width_mismatch(monkeypatch, field, width):
-    """有臂 adapter 不得把过短或带尾部的 SHM 向量伪装成合法裁剪结果。"""
+@pytest.mark.parametrize(("field", "width"), [("qpos", 7), ("action", 15)])
+def test_observe_drops_frame_with_arm_segment_width_mismatch(monkeypatch, field, width):
+    """状态向量过短或带尾部时丢弃整帧，不把异常形状伪装成合法裁剪结果。"""
     values = np.arange(width, dtype=np.float64)
-    kwargs = {field: values} if field != "pose" else {}
-    pose = values if field == "pose" else _VALID_DUAL_ARM_POSE
     monkeypatch.setattr(
         "motrix_edge.adapter.http_shm_adapter.ObsShmReader",
-        _pose_reader(pose, len(pose), **kwargs),
+        _pose_reader(_VALID_DUAL_ARM_POSE, len(_VALID_DUAL_ARM_POSE), **{field: values}),
     )
 
-    with pytest.raises(ValueError, match=r"arm-segment vector shape .* !="):
-        DualPiperAdapter().observe()
+    assert DualPiperAdapter().observe() is None
+
+
+def test_observe_drops_pose_with_arm_segment_width_mismatch(monkeypatch):
+    """可选位姿形状错误时只丢该键，状态与动作仍保持可用。"""
+    pose = np.arange(6, dtype=np.float64)
+    monkeypatch.setattr(
+        "motrix_edge.adapter.http_shm_adapter.ObsShmReader",
+        _pose_reader(pose, len(pose)),
+    )
+
+    obs = DualPiperAdapter().observe()
+
+    assert obs is not None and KEY_POSE not in obs
+    assert KEY_QPOS in obs and KEY_ACTION in obs
+
+
+@pytest.mark.parametrize(
+    ("frame_key", "observation_key", "value"),
+    [
+        ("pose", KEY_POSE, "not-a-pose"),
+        ("pose", KEY_POSE, np.zeros((2, 6), dtype=np.float64)),
+        ("pose_target", KEY_POSE_TARGET, [[0.0] * 6, [0.0] * 5]),
+    ],
+)
+def test_observe_drops_malformed_optional_pose_without_dropping_frame(monkeypatch, frame_key, observation_key, value):
+    """非数值、不规则或非一维位姿只丢对应可选键，不中断有效状态帧。"""
+    valid_state = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+
+    class _Reader:
+        def __init__(self, name):
+            pass
+
+        def read(self):
+            return {
+                "qpos": valid_state,
+                "action": valid_state,
+                "pose": _VALID_DUAL_ARM_POSE,
+                frame_key: value,
+                "images": [np.full((8, 8, 3), 40, dtype=np.uint8) for _ in range(3)],
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+
+    obs = DualPiperAdapter().observe()
+
+    assert obs is not None and observation_key not in obs
+    assert KEY_QPOS in obs and KEY_ACTION in obs
 
 
 def _pose_reader(pose, pose_dim, images=None, *, qpos=None, action=None):
@@ -307,6 +371,158 @@ def _pose_reader(pose, pose_dim, images=None, *, qpos=None, action=None):
             pass
 
     return _Reader
+
+
+@pytest.mark.parametrize("bad_key", ["qpos", "action"])
+def test_observe_drops_frame_with_non_finite_state(monkeypatch, bad_key):
+    values = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+    bad = values.copy()
+    bad[6] = np.nan
+    monkeypatch.setattr(
+        "motrix_edge.adapter.http_shm_adapter.ObsShmReader",
+        _pose_reader(np.zeros(12), 12, **{bad_key: bad}),
+    )
+
+    assert DualPiperAdapter().observe() is None
+
+
+def test_state_warning_is_suppressed_then_rearmed_after_recovery(monkeypatch):
+    valid = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+    bad = valid.copy()
+    bad[0] = np.nan
+    frames = [bad, bad, valid, bad]
+
+    class _Reader:
+        def __init__(self, name):
+            self._index = 0
+
+        def read(self):
+            qpos = frames[self._index]
+            self._index += 1
+            return {
+                "qpos": qpos,
+                "action": valid,
+                "pose": _VALID_DUAL_ARM_POSE,
+                "images": [np.full((8, 8, 3), 40, dtype=np.uint8) for _ in range(3)],
+            }
+
+        def close(self):
+            pass
+
+    messages = []
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    monkeypatch.setattr(
+        "motrix_edge.adapter.http_shm_adapter.debug_print",
+        lambda *args: messages.append(args),
+    )
+    adapter = DualPiperAdapter()
+
+    assert adapter.observe() is None
+    assert adapter.observation_dropped is True
+    assert adapter.observe() is None
+    assert adapter.observation_dropped is True
+    assert adapter.observe() is not None
+    assert adapter.observation_dropped is False  # 恢复有效帧后清除丢弃标记
+    assert adapter.observe() is None
+    assert adapter.observation_dropped is True
+    assert len(messages) == 2
+    assert all("observation frame dropped" in args[1] for args in messages)
+
+
+def test_observation_dropped_persists_through_missing_frame_until_valid(monkeypatch):
+    """丢帧标记保持到新的完整有效帧：中间的「无新帧」不能把旧帧重新暴露给预览。"""
+    valid = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+    bad = valid.copy()
+    bad[0] = np.nan
+
+    def _frame(qpos):
+        return {
+            "qpos": qpos,
+            "action": valid,
+            "pose": _VALID_DUAL_ARM_POSE,
+            "images": [np.full((8, 8, 3), 40, dtype=np.uint8) for _ in range(3)],
+        }
+
+    class _Reader:
+        def __init__(self, name):
+            self._frames = [_frame(bad), None, _frame(valid)]
+            self._index = 0
+
+        def read(self):
+            frame = self._frames[self._index]
+            self._index += 1
+            return frame
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.debug_print", lambda *args: None)
+    adapter = DualPiperAdapter()
+
+    assert adapter.observe() is None
+    assert adapter.observation_dropped is True  # 坏帧：整帧丢弃
+    assert adapter.observe() is None  # 无新帧（陈旧 / 撕裂）
+    assert adapter.observation_dropped is True  # 无新帧不清除丢帧标记（不重新暴露旧帧）
+    assert adapter.observe() is not None
+    assert adapter.observation_dropped is False  # 完整有效帧才清除
+
+
+def test_pose_warning_is_suppressed_then_rearmed_after_recovery(monkeypatch):
+    valid = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+    bad_target = _VALID_DUAL_ARM_POSE.copy()
+    bad_target[0] = np.nan
+    targets = [bad_target, bad_target, _VALID_DUAL_ARM_POSE, bad_target]
+
+    class _Reader:
+        def __init__(self, name):
+            self._index = 0
+
+        def read(self):
+            target = targets[self._index]
+            self._index += 1
+            return {
+                "qpos": valid,
+                "action": valid,
+                "pose": _VALID_DUAL_ARM_POSE,
+                "pose_target": target,
+                "images": [np.full((8, 8, 3), 40, dtype=np.uint8) for _ in range(3)],
+            }
+
+        def close(self):
+            pass
+
+    messages = []
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    monkeypatch.setattr(
+        "motrix_edge.adapter.http_shm_adapter.debug_print",
+        lambda *args: messages.append(args),
+    )
+    adapter = DualPiperAdapter()
+
+    assert all(adapter.observe() is not None for _ in targets)
+    assert len(messages) == 2
+    assert all(KEY_POSE_TARGET in args[1] for args in messages)
+
+
+@pytest.mark.parametrize("bad_key", ["qpos", "action"])
+def test_observe_rejects_oversized_state_without_truncating(monkeypatch, bad_key):
+    values = _state_vector(np.arange(12, dtype=np.float64), _GRIPPER)
+    oversized = np.append(values, 99.0)
+    monkeypatch.setattr(
+        "motrix_edge.adapter.http_shm_adapter.ObsShmReader",
+        _pose_reader(np.zeros(12), 12, **{bad_key: oversized}),
+    )
+
+    assert DualPiperAdapter().observe() is None
+
+
+def test_observe_drops_pose_with_wrong_units(monkeypatch):
+    bad = np.array([123456, -78901, 5000, 0, 0, 0, 1, 2, 3, 0, 0, 0], dtype=float)
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _pose_reader(bad, 12))
+    obs = DualPiperAdapter().observe()
+
+    assert obs is not None and KEY_POSE not in obs
 
 
 def test_pose_dim_is_declared_not_probed(monkeypatch):
@@ -374,6 +590,14 @@ def test_dual_alicia_rejects_cartesian_layouts_before_http(operation, layout):
         getattr(adapter, operation)(np.zeros(12), layout=layout)
 
     assert http.posts == []
+
+
+def test_dual_alicia_capabilities_do_not_advertise_pose_target():
+    """Alicia 仅发布实测 FK；能力键必须与不含目标位姿区的 SHM 布局一致。"""
+    keys = DualAliciaPiperAdapter().capabilities.observation_keys
+
+    assert KEY_POSE in keys
+    assert KEY_POSE_TARGET not in keys
 
 
 def test_gripper_layout_is_forwarded():
