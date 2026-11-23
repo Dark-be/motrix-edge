@@ -30,6 +30,7 @@ from utils.data_handler import debug_print  # noqa: E402
 from robot.base_robot import BaseRobot
 from robot.controller.alicia_teach_controller import AliciaTeachController  # noqa: E402
 from robot.controller.piper_controller import PiperController  # noqa: E402
+from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.sensor.cv2_sensor import Cv2Sensor  # noqa: E402
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
@@ -64,6 +65,8 @@ class DualAliciaPiperRobot(BaseRobot):
         super().__init__(robot_config)
         self.ports = self._required_devices("ports", self.PORT_ROLES)
         self.camera_devices = self._required_devices("cameras", self.IMAGE_NAMES)
+        # 在 master/slave 建连前解析两臂档案，避免配置错误造成部分硬件已连接。
+        self.mit_profiles_by_arm = resolve_mit_profiles(self.robot_config, self.ARM_NAMES)
         # ---- 控制器 / 传感器接入位（硬件 SDK 仅在机器人端；接入时实例化）----
         # 参照原 src/robot/alicia_piper_teleop_robot.py：
         #   left/right_master = AliciaTeachController（主手，遥操作输入）
@@ -91,8 +94,11 @@ class DualAliciaPiperRobot(BaseRobot):
         """
         self.controllers["left_master"].connect(port=self.ports["left_master"])
         self.controllers["right_master"].connect(port=self.ports["right_master"])
-        self.controllers["left_arm"].connect(port=self.ports["left"])
-        self.controllers["right_arm"].connect(port=self.ports["right"])
+        for arm in self.ARM_NAMES:
+            self._controller_for_arm(arm).connect(
+                port=self.ports[arm],
+                mit_profile=self.mit_profiles_by_arm[arm],
+            )
         debug_print(self.name, "Setup controllers done", "INFO")
         self.sensors["cam_head"].connect(device=self.camera_devices["cam_head"], pixel_format="jpg")
         self.sensors["cam_left_wrist"].connect(device=self.camera_devices["cam_left_wrist"], pixel_format="jpg")

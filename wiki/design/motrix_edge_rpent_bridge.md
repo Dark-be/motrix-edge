@@ -288,8 +288,9 @@ robots/motrix_edge/
 一致（不能带 `.png` 或路径），否则 `dump_state` 找不到图。
 
 **MIT 力矩控制的容差标定**（真机必读）：底层 `set_joint` 只给 MIT 的 `p_des`，`kp` / `kd` / `t_ff`
-全用缺省值（`t_ff = 0` 即**无重力前馈**），控制器又只有 P/D → **存在稳态误差**，「设定什么关节就是
-什么关节」并不成立。故 `settle` 的容差必须按现场实测标定，否则 `reached` 永远不成立、每个写原语都会
+取自启动时选定的 MIT 档案（见 [MIT 参数档案](./robot_pipeline_mit_profiles.md)）；内置 `default` 只有
+P/D、`t_ff = 0`（**无重力前馈**）→ **存在稳态误差**，「设定什么关节就是什么关节」并不成立。改用自定义
+档案会改变误差量级，故 `settle` 的容差必须按现场实测标定，否则 `reached` 永远不成立、每个写原语都会
 走满 `stall_s` / `timeout_s`（agent 侧看到「全是 stalled / timeout」）：
 
 -   **标定**：下发一个目标、等它停稳，看回执 `final_err_m` / `final_err_rad`（或 `final_err`）的平台值

@@ -109,8 +109,10 @@ flowchart LR
     0.4 rad（≈23°，有意放大以盖住 MIT 静态误差；标定与收紧见
     [RPent 对接契约](./motrix_edge_rpent_bridge.md)「MIT 力矩控制的容差标定」）。两边取值若不同源，
     同一个动作会出现「`/v1/primitives` 报 `timeout`、`/call` 报 `reached`」的打架。
--   容差**不得小于稳态误差量级**：MIT 力矩控制下无重力前馈、控制器只有 P/D → 关节停在
+-   容差**不得小于稳态误差量级**：内置 `default` 档案下 MIT 力矩控制无重力前馈、只有 P/D → 关节停在
     `τ_gravity / kp` 附近；容差太小则 `arrived` 永远判不出来，每个原语都走满 `stall_s` / `timeout`。
+    自定义档案（见 [MIT 参数档案](./robot_pipeline_mit_profiles.md)）会改变这一误差量级，容差须按现场
+    实测重新标定。
 -   `timeout` 是 edge 判终态的**执行超时**（与客户端 HTTP 等待无关）：缺省只覆盖短距微调，
     长行程 / 慢原语须显式加时（同 facade `settle` 的加时约定）。
 

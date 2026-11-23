@@ -56,13 +56,13 @@ def dual_alicia_module(piper_modules):
     previous = {name: sys.modules.get(name) for name in module_names}
 
     alicia = ModuleType(module_names[0])
-    alicia.AliciaTeachController = type("AliciaTeachController", (), {})
+    alicia.AliciaTeachController = type("AliciaTeachController", (), {"__init__": lambda self, name=None: None})
     cv2_sensor = ModuleType(module_names[1])
-    cv2_sensor.Cv2Sensor = type("Cv2Sensor", (), {})
+    cv2_sensor.Cv2Sensor = type("Cv2Sensor", (), {"__init__": lambda self, name=None: None})
     realsense = ModuleType(module_names[2])
-    realsense.RealsenseSensor = type("RealsenseSensor", (), {})
+    realsense.RealsenseSensor = type("RealsenseSensor", (), {"__init__": lambda self, name=None: None})
     v4l2 = ModuleType(module_names[3])
-    v4l2.V4l2Sensor = type("V4l2Sensor", (), {"PIXEL_FORMAT_JPG": "jpg"})
+    v4l2.V4l2Sensor = type("V4l2Sensor", (), {"__init__": lambda self, name=None: None, "PIXEL_FORMAT_JPG": "jpg"})
     sys.modules.update(dict(zip(module_names, (alicia, cv2_sensor, realsense, v4l2), strict=True)))
     try:
         sys.modules.pop("robot.dual_alicia_piper_robot", None)
@@ -88,6 +88,25 @@ class _JointRobot:
 
     def move_j(self, joint):
         self.commands.append(joint)
+
+
+class _MitRobot:
+    OPTIONS = SimpleNamespace(EFFECTOR=SimpleNamespace(AGX_GRIPPER="gripper"))
+
+    def __init__(self):
+        self.commands = []
+
+    def set_joint_limits_enabled(self, enabled):
+        self.joint_limits_enabled = enabled
+
+    def init_effector(self, kind):
+        return kind
+
+    def connect(self, *, start_read_thread):
+        self.start_read_thread = start_read_thread
+
+    def move_mit(self, **command):
+        self.commands.append(command)
 
 
 class _RecordingController:
@@ -186,6 +205,134 @@ def test_piper_set_joint_returns_the_clipped_sdk_command(piper_modules):
 
     np.testing.assert_allclose(actual, limits[:, 1])
     np.testing.assert_allclose(robot.commands, [limits[:, 1]])
+
+
+def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    profile_module = importlib.import_module("robot.controller.piper_mit_profiles")
+    selected = profile_module.resolve_mit_profiles(
+        {
+            "mit": {
+                "profile": "capture",
+                "profiles": {
+                    "capture": [
+                        {"vel_ref": 0.1 * (i + 1), "kp": i + 1, "kd": 0.5 + i, "t_ref": 0.01 * (i + 1)}
+                        for i in range(6)
+                    ]
+                },
+            }
+        },
+        ("follower",),
+    )["follower"]
+    robot = _MitRobot()
+    monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
+    controller = controller_module.PiperController("test")
+
+    controller.connect(role="test", mit_profile=selected)
+    controller.set_joint(np.zeros(6))
+
+    assert controller.mit_profile.name == "capture"
+    # 四个字段全部进入 move_mit：只断言 kp 会漏掉 v_des / kd / t_ff 回落。
+    assert [command["v_des"] for command in robot.commands] == [0.1 * (i + 1) for i in range(6)]
+    assert [command["kp"] for command in robot.commands] == [float(i + 1) for i in range(6)]
+    assert [command["kd"] for command in robot.commands] == [0.5 + i for i in range(6)]
+    assert [command["t_ff"] for command in robot.commands] == [0.01 * (i + 1) for i in range(6)]
+
+
+class _RecordingConnect:
+    def __init__(self):
+        self.calls = []
+
+    def connect(self, **kwargs):
+        self.calls.append(kwargs)
+
+
+def _dual_piper_config(robot_module, mit):
+    return {
+        "init_joint": [0.0] * 12,
+        "init_gripper": [1.0, 1.0],
+        "ports": {"left_master": "m_left", "right_master": "m_right", "left": "left", "right": "right"},
+        "cameras": {name: f"sn-{name}" for name in robot_module.DualPiperRobot.IMAGE_NAMES},
+        "mit": mit,
+    }
+
+
+def test_dual_piper_resolves_and_forwards_per_arm_mit_profiles(piper_modules):
+    _, robot_module = piper_modules
+    profile_module = importlib.import_module("robot.controller.piper_mit_profiles")
+    config = _dual_piper_config(
+        robot_module,
+        {
+            "profile": {"left": "compliant", "right": "default"},
+            "profiles": {"compliant": [{"vel_ref": 0.0, "kp": 2.0, "kd": 0.5, "t_ref": 0.0}] * 6},
+        },
+    )
+    robot = robot_module.DualPiperRobot(config)
+
+    assert robot.mit_profiles_by_arm["left"].name == "compliant"
+    assert robot.mit_profiles_by_arm["right"] is profile_module.DEFAULT_MIT_PROFILE
+
+    # connect 的最后一跳：漏传 mit_profile 会让双臂静默回落 default，这里直接断言实际转发值。
+    robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
+    robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
+    robot.connect()
+
+    assert robot.controllers["left_arm"].calls[0]["mit_profile"].name == "compliant"
+    assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "default"
+
+
+def test_dual_piper_rejects_incomplete_arm_mapping_before_connecting(piper_modules):
+    _, robot_module = piper_modules
+    config = _dual_piper_config(robot_module, {"profile": {"left": "default"}})
+
+    with pytest.raises(ValueError, match="must match"):
+        robot_module.DualPiperRobot(config)
+
+
+def test_single_piper_forwards_resolved_mit_profile_to_follower(single_piper_module):
+    robot = single_piper_module.SinglePiperRobot(
+        {
+            "ports": {"leader": "can0", "follower": "can1"},
+            "mit": {
+                "profile": "compliant",
+                "profiles": {"compliant": [{"vel_ref": 0.0, "kp": 2.0, "kd": 0.5, "t_ref": 0.0}] * 6},
+            },
+        }
+    )
+
+    assert robot.mit_profiles_by_arm["follower"].name == "compliant"
+
+    robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
+    robot.connect()
+
+    # 漏传 mit_profile 时控制器会静默回落 default，故断言实际转发值。
+    assert robot.controllers["follower"].calls[0]["mit_profile"].name == "compliant"
+    assert "mit_profile" not in robot.controllers["leader"].calls[0]
+
+
+def test_dual_alicia_resolves_and_forwards_per_arm_mit_profiles(dual_alicia_module):
+    robot = dual_alicia_module.DualAliciaPiperRobot(
+        {
+            "init_joint": [0.0] * 12,
+            "init_gripper": [1.0, 1.0],
+            "ports": {"left_master": "m_left", "right_master": "m_right", "left": "left", "right": "right"},
+            "cameras": {name: f"dev-{name}" for name in dual_alicia_module.DualAliciaPiperRobot.IMAGE_NAMES},
+            "mit": {
+                "profile": {"left": "default", "right": "compliant"},
+                "profiles": {"compliant": [{"vel_ref": 0.0, "kp": 2.0, "kd": 0.5, "t_ref": 0.0}] * 6},
+            },
+        }
+    )
+
+    assert robot.mit_profiles_by_arm["left"].name == "default"
+    assert robot.mit_profiles_by_arm["right"].name == "compliant"
+
+    robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
+    robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
+    robot.connect()
+
+    assert robot.controllers["left_arm"].calls[0]["mit_profile"].name == "default"
+    assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "compliant"
 
 
 def test_piper_set_joint_rejects_unsupported_mode_without_sdk_call(piper_modules):

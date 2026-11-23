@@ -27,6 +27,7 @@
 -   [robot-pipeline 运行时（env / robot 双线程）](./robot_pipeline_runtime.md)
 -   [robot-pipeline 位姿动作（求解器）](./robot_pipeline_cartesian.md)
 -   [robot-pipeline 动作空间与观测契约（joint / pose / pose_delta / gripper）](./robot_pipeline_action_spaces.md)
+-   [robot-pipeline MIT 参数档案（robot.mit）](./robot_pipeline_mit_profiles.md)
 -   [robot-pipeline 下发契约收敛（layout + arms）](./robot_pipeline_action_layouts.md)
 -   [robot-pipeline 遥操作（绝对映射 / 增量接管）](./robot_pipeline_teleop.md)
 

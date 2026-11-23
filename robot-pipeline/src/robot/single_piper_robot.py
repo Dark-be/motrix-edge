@@ -30,6 +30,7 @@ from utils.data_handler import debug_print  # noqa: E402
 
 from robot.base_robot import BaseRobot
 from robot.controller.piper_controller import PiperController  # noqa: E402
+from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 
 
 class SinglePiperRobot(BaseRobot):
@@ -69,6 +70,8 @@ class SinglePiperRobot(BaseRobot):
         self.ports = self._required_devices("ports", self.PORT_ROLES)
         self.leader_firmware = str(self.robot_config.get("leader_firmware", "v188"))
         self.follower_firmware = str(self.robot_config.get("follower_firmware", "v188"))
+        # 在接触任一硬件前解析完整配置；错误 profile 不会留下半连接状态。
+        self.mit_profiles_by_arm = resolve_mit_profiles(self.robot_config, ("follower",))
         self.controllers: dict = {
             "leader": PiperController("leader"),  # Leader 主臂，只读取
             "follower": PiperController("follower"),  # Follower 从臂，执行
@@ -78,7 +81,10 @@ class SinglePiperRobot(BaseRobot):
         """连接：Leader 主臂（role=leader）+ Follower 从臂（role=follower，执行）。"""
         self.controllers["leader"].connect(port=self.ports["leader"], role="leader", firmware=self.leader_firmware)
         self.controllers["follower"].connect(
-            port=self.ports["follower"], role="follower", firmware=self.follower_firmware
+            port=self.ports["follower"],
+            role="follower",
+            firmware=self.follower_firmware,
+            mit_profile=self.mit_profiles_by_arm["follower"],
         )
         debug_print(self.name, "Setup controllers done", "INFO")
         self.ready = True

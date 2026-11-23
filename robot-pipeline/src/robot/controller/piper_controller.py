@@ -22,23 +22,11 @@ from utils.data_handler import debug_print, set_log_level
 from robot.kinematics import IkResult, PiperKinematics, pose6_to_pose7, pose7_to_pose6, solve_ik
 
 from .arm_controller import ArmController
+from .piper_mit_profiles import DEFAULT_MIT_PROFILE, MitProfile
 
 # 单个共享 MotrixSim MJCF 模型：位姿→关节解算、关节→位姿正解和下发前裁切共用它。
 # SceneData 按线程隔离，因此双臂的观察线程与控制线程不会共享可变仿真状态。
 _KINEMATICS = PiperKinematics()
-
-# MIT 位置环缺省参数：**只有 P/D**（``kp`` / ``kd``），``t_ref = 0`` = **无力矩前馈**、
-# ``vel_ref = 0`` ——即不补重力 / 科氏 / 摩擦，也不做力控；所以关节会停在
-# ``τ_gravity / kp`` 附近的平衡点（“设定什么关节就是什么关节”并不成立）。上位任何
-# 「到位」判定（edge 的 ``settle`` / RPent 的 ``reached``）都得按**实测稳态误差**设容差。
-MIT_CTRL_CFG = [
-    {"vel_ref": 0.0, "kp": 6.0, "kd": 0.8, "t_ref": 0.0},
-    {"vel_ref": 0.0, "kp": 4.0, "kd": 1.0, "t_ref": 0.0},
-    {"vel_ref": 0.0, "kp": 6.0, "kd": 0.9, "t_ref": 0.0},
-    {"vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0},
-    {"vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0},
-    {"vel_ref": 0.0, "kp": 2.0, "kd": 0.4, "t_ref": 0.0},
-]
 
 
 def _require_robot(method):
@@ -62,7 +50,7 @@ class PiperController(ArmController):
     对外只有三类：
 
     - ``get_joint`` / ``set_joint``：唯一的一条关节通路（``set_joint`` 只给 MIT 的 ``p_des``，
-      ``kp`` / ``kd`` / ``t_ff`` 用 ``MIT_CTRL_CFG`` 缺省值）；
+      ``kp`` / ``kd`` / ``t_ff`` 来自启动时选定的 MIT profile）；
     - ``get_gripper`` / ``set_gripper``：夹爪；
     - ``joint_to_pose(q)`` / ``pose_to_joint(pose, seed)``：**静态**运动学转换——robot 层把
       ``pose`` 目标解成关节角后，与 ``joint`` 目标走同一条控制通路（解算不进控制拍）。
@@ -75,7 +63,7 @@ class PiperController(ArmController):
     ``set_position()`` 继续把米 / 弧度位姿交给 ``move_p()``。它们供既有调用方与现场标定使用；
     新运行时位姿观测 / 目标则用上述同源 FK / IK，不通过 ``move_p`` 下发。
 
-    **无力矩前馈**：``MIT_CTRL_CFG`` 只有 P/D（``t_ref = 0``、``vel_ref = 0``），不补重力 /
+    **缺省无力矩前馈**：``default`` profile 只有 P/D（``t_ref = 0``、``vel_ref = 0``），不补重力 /
     科氏 / 摩擦，也不做力控——位姿 / 关节目标都会停在 ``τ_gravity / kp`` 附近的平衡点，
     上位「到位」判定（edge 的 ``settle`` / RPent 的 ``reached``）必须按实测稳态误差设容差。
     """
@@ -86,12 +74,21 @@ class PiperController(ArmController):
         self.gripper = None
         self.port: str = "can0"
         self.ctrl_mode: str = "mit"  # 下发通路：``mit``（缺省，力矩环）或 ``joint``（SDK 位置速度模式）
+        self.mit_profile: MitProfile = DEFAULT_MIT_PROFILE
         self.role: str = "follower"  # 角色，支持 "leader" 或 "follower"
         self._limit_warned: tuple[int, ...] | None = None  # 限位告警去重（同一组超限关节只打一条）
 
-    def connect(self, port: str = "can0", ctrl_mode: str = "mit", role: str = "follower", firmware: str = PiperFW.V188):
+    def connect(
+        self,
+        port: str = "can0",
+        ctrl_mode: str = "mit",
+        role: str = "follower",
+        firmware: str = PiperFW.V188,
+        mit_profile: MitProfile = DEFAULT_MIT_PROFILE,
+    ):
         self.port = port
         self.ctrl_mode = ctrl_mode
+        self.mit_profile = mit_profile
 
         cfg = create_agx_arm_config(robot=ArmModel.PIPER, firmeware_version=firmware, channel=port)
         self.robot = AgxArmFactory.create_arm(cfg)
@@ -288,13 +285,14 @@ class PiperController(ArmController):
 
         if self.ctrl_mode == "mit":
             for i in range(6):
+                params = self.mit_profile.joints[i]
                 self.robot.move_mit(
                     joint_index=i + 1,
                     p_des=joint[i],
-                    v_des=MIT_CTRL_CFG[i]["vel_ref"],
-                    kp=MIT_CTRL_CFG[i]["kp"],
-                    kd=MIT_CTRL_CFG[i]["kd"],
-                    t_ff=MIT_CTRL_CFG[i]["t_ref"] if torque_ff is None else float(torque_ff[i]),
+                    v_des=params.vel_ref,
+                    kp=params.kp,
+                    kd=params.kd,
+                    t_ff=params.t_ref if torque_ff is None else float(torque_ff[i]),
                 )
 
         elif self.ctrl_mode == "joint":

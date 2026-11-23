@@ -165,7 +165,29 @@ host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` 
     `robot.type` 即按此自动匹配。
 
 机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `step_rad` / `init_joint` /
-`init_gripper` / `cartesian`）。
+`init_gripper` / `cartesian` / `mit`）。Piper 执行臂的 MIT 参数统一放在 `robot.mit`：`profile` 可写一个档案名，
+也可按执行臂名精确选择（双臂为 `left` / `right`，单臂为 `follower`）；`profiles` 定义自定义档案。每个档案必须依次提供六个
+关节的 `vel_ref` / `kp` / `kd` / `t_ref`，数值须有限且 `kp` / `kd` 非负。配置在机器人构造时一次
+解析，任何拼写、缺臂或危险参数都会在连接 SDK 前失败。内置 `default`（与历史参数相同、不可被
+`profiles` 覆盖），配置无需重复抄写；自定义示例：
+
+```yaml
+robot:
+    mit:
+        profile: { left: compliant, right: default }
+        profiles:
+            compliant:
+                - { vel_ref: 0.0, kp: 2.0, kd: 0.5, t_ref: 0.0 }
+                - { vel_ref: 0.0, kp: 2.0, kd: 0.5, t_ref: 0.0 }
+                - { vel_ref: 0.0, kp: 2.0, kd: 0.5, t_ref: 0.0 }
+                - { vel_ref: 0.0, kp: 1.5, kd: 0.4, t_ref: 0.0 }
+                - { vel_ref: 0.0, kp: 1.5, kd: 0.4, t_ref: 0.0 }
+                - { vel_ref: 0.0, kp: 1.0, kd: 0.3, t_ref: 0.0 }
+```
+
+解析结果保留档案名与六关节最终值（`MitProfile.name` / `MitProfile.joints`）；`MitProfile.params()`
+是留给后续采集元信息的字典视图，本功能暂不写 episode 元信息。
+
 **硬件接线参数**也在此段描述（现场接线不同时只改这里，无需改代码）：
 
 ```yaml
