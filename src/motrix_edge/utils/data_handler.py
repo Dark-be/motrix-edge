@@ -14,6 +14,7 @@
 
 import datetime
 import os
+import sys
 
 import numpy as np
 
@@ -31,6 +32,37 @@ ENV_LOG_FILE = "MOTRIX_EDGE_LOG_FILE"
 DEFAULT_LOG_LEVEL = "INFO"
 LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 _LOG_LEVEL: str = DEFAULT_LOG_LEVEL
+
+# 终端着色（只在 tty）：重定向 / 管道 / 日志采集里带 ANSI 转义会把内容弄脏（grep / diff / 看板都受影响）。
+_COLORS = {"DEBUG": "\033[94m", "INFO": "\033[92m", "WARNING": "\033[93m", "ERROR": "\033[91m"}
+_ENDC = "\033[0m"
+
+
+def stdout_is_tty() -> bool:
+    """``sys.stdout`` 是否终端：**唯一判据**（着色 / 启动卡片共用）。
+
+    fd 1 被关闭启动（``motrix-edge run 1>&-`` / 无控制台的服务进程）时 CPython 把 ``sys.stdout``
+    置为 ``None``——按非终端处理（``print`` 此时是静默 no-op，文件日志照写）。
+    """
+    return sys.stdout is not None and sys.stdout.isatty()
+
+
+def _colorize(text: str, level: str) -> str:
+    """按级别给终端文本上色；**非终端（含 ``sys.stdout is None``）原样返回**。"""
+    if not stdout_is_tty():
+        return text
+    return f"{_COLORS.get(level.upper(), '')}{text}{_ENDC}"
+
+
+def escape_control(value: str) -> str:
+    """外部可控文本（配置路径 / host / discover 自报名）→ 单行安全文本。
+
+    可能含换行（会撕开「一行」契约、伪造日志行）或 ANSI 控制序列（非终端输出里混进转义符，
+    破坏 grep / 看板）。控制字符一律转成可见转义（``\n`` → ``\\n``、ESC → ``\\x1b``），
+    可打印字符（含 CJK）原样保留。启动卡片 / 摘要与节点状态日志共用本口径。
+    """
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in value)
+
 
 # 展示用数值精度（日志 / HTTP 回执 / 网页）：真机动作、qpos 等浮点一律保留 3 位小数，
 # 避免出现 ``-0.06196591258049011`` 这种无意义的长尾数（人看、日志和前端都变清爽）。
@@ -96,24 +128,20 @@ def round_floats(value, ndigits=DISPLAY_FLOAT_DIGITS):
     return value
 
 
-def debug_print(name, info, level="INFO", end="\n", flush=True):
+def debug_print(name, info, level="INFO", end="\n", flush=True, force=False):
+    """按级别过滤后输出并（可选）写日志文件。
+
+    ``force=True`` 跳过**控制台**级别过滤（用于启动概览这类属于「程序输出」而非日志的记录）；
+    文件写入条件不变（INFO 及以上 + 文件日志开关）。
+    """
     if level.upper() not in LOG_LEVELS:
         debug_print("DEBUG_PRINT", f"level setting error : {level}", "ERROR")
         return
-    if LOG_LEVELS[level.upper()] < LOG_LEVELS.get(_LOG_LEVEL, 20):
+    if not force and LOG_LEVELS[level.upper()] < LOG_LEVELS.get(_LOG_LEVEL, 20):
         return
 
-    colors = {
-        "DEBUG": "\033[94m",  # blue
-        "INFO": "\033[92m",  # green
-        "WARNING": "\033[93m",  # yellow
-        "ERROR": "\033[91m",  # red
-        "ENDC": "\033[0m",
-    }
-    color = colors.get(level.upper(), "")
-    endc = colors["ENDC"]
     msg = f"[{level}][{name}] {info}"
-    print(f"{color}{msg}{endc}", end=end, flush=flush)
+    print(_colorize(msg, level), end=end, flush=flush)
 
     # 写入日志文件（INFO 及以上；MOTRIX_EDGE_LOG_FILE=0 关闭文件写入）
     if LOG_LEVELS[level.upper()] >= 20 and file_log_enabled():
@@ -123,4 +151,4 @@ def debug_print(name, info, level="INFO", end="\n", flush=True):
             with open(log_file_path, "a", encoding="utf-8") as f:
                 f.write(f"[{timestamp}]{msg}\n")
         except Exception as e:
-            print(f"\033[91m[ERROR][DEBUG_PRINT] Failed to write log to file: {e}\033[0m")
+            print(_colorize(f"[ERROR][DEBUG_PRINT] Failed to write log to file: {e}", "ERROR"), end=end, flush=flush)

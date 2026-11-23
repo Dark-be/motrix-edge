@@ -88,10 +88,43 @@
 运行拓扑：`run` = node 主线程持续运行 `EdgeNode`（CLI 键盘线程经注册表解析行命令 → `push` 到
 共享 `CommandBus`）+ web 作为独立线程跑 FastAPI。
 
+**启动概览（可观测启动）**：`run` 启动时打印一份「实际生效上下文」，规则单点在
+`utils/banner.py`（字段契约 `StartupOverview`）：
+
+-   **终端**（`stdout` 是 tty）：打印卡片——根目录 / 配置 / 日志 / 日志级别 / 服务地址 / 机器人
+    探测目标，按**显示宽度**（CJK 全角 = 2 列）对齐；布局锚点（缩进 / 标签列 / 分隔线）只用
+    宽度无歧义的字符（分隔线是 ASCII `-`），因此在「ambiguous 算 1 列」和「算 2 列」两类中文
+    终端下都不会折行；
+-   **非终端**（systemd / `nohup` / 管道 / `docker logs`）**或**开启文件日志：改打（补打）一行
+    `key=value` 摘要，走 `debug_print(..., force=True)` —— 摘要是**程序输出**，不受 `INFO_LEVEL`
+    过滤（`INFO_LEVEL: ERROR` 时也要有启动地址），便于 grep / 归档；
+-   uvicorn 的启动 / 关停 INFO **一律**降为 WARNING（`uvicorn_log_config(quiet_startup=True)`）：
+    卡片或摘要已给出服务地址，非终端的**启动期输出**只有那一行摘要（节点进入运行后的 IDLE / 主循环
+    日志照常按 `INFO_LEVEL` 输出，不属于启动概览）；端口占用等 WARNING 以上照常输出。
+    `debug_print` 只在终端上色，重定向 / 管道不带 ANSI；`stdin` 不是终端（含 fd 0 关闭时
+    `sys.stdin is None`）时不启动 CLI 输入线程；`stdout` 关闭（`sys.stdout is None`）同样按非
+    终端处理（走摘要、不着色，uvicorn 的着色判定也显式传入同一个 `stdout_is_tty()`）。
+-   `server` 段 / `server.host` / `server.port` 经 `utils/ports.coerce_section|coerce_host|coerce_port`
+    校验：只有「缺失 / `null` / 空串」算未配置（host 回落 `0.0.0.0`、port 回落 8000）；其它类型
+    （`server: false`、`host: 0`、浮点 / 布尔端口等）启动期直接 `error: ...` 退出，**不静默降级**
+    成 `0.0.0.0` 或截断值。`port: 0` 也会被拒（uvicorn 由内核分配临时端口，而卡片 / 摘要在绑定前
+    生成，给不出可连接地址）。
+-   卡片 / 摘要里的外部配置值（`root` / `config` / 服务与探测地址）经 `escape_control` 转义控制
+    字符（换行 / ANSI 等），保证摘要恒为一行、非终端输出不含控制序列；`node.py` 的状态日志
+    （IDLE 的探测 host、READY 的 discover 自报 name）同样转义，避免伪造日志行 / 污染看板。
+
+机器人探测目标（`adapter` 段 host / port）由 `motrix_edge.adapter.resolve_discover_target` **单点**
+推导：探测、IDLE 状态日志与启动概览共用；host / port 与 `server` 段同一口径——只有「缺失 / `null` /
+空串」算未配置，其它类型启动期干净退出（段非映射 → `error: adapter 必须是映射`；host 非字符串 →
+`error: adapter.host 必须是字符串`）。
+节点内不抛崩：端口非法时**只**把端口回落缺省（host 仍取 `resolve_discover_host` 的配置值，不被端口
+错误连坐），host 本身非法则连 host 一起回落缺省，两种情况都只告警一次。
+
 **文件日志开关**：环境变量 `MOTRIX_EDGE_LOG_FILE=1` 开启文件日志（**缺省关闭**，防长期运行塞满
 磁盘）——同时控制 `debug_print` 的 `logs/log_*.txt` 与 uvicorn 的 `logs/uvicorn.log`（access
 只写文件）；关闭时只静默 HTTP access（不写文件、不刷终端），uvicorn 启动 / 错误日志仍写终端
-（端口占用 bind 失败、uvicorn 内部异常排障可见），终端 `print` 不受影响。
+（WARNING 以上：端口占用 bind 失败、uvicorn 内部异常排障可见；启动 / 关停 INFO 已按上文「启动概览」
+一律降为 WARNING），终端 `print` 不受影响。
 
 ## 相关文档
 

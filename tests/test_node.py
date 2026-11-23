@@ -1235,3 +1235,124 @@ def test_infer_config_command_parsing():
     cmd = registry.parse_argv(shlex.split("infer model set /tmp/model"))
     assert cmd.name == CMD_INFER_MODEL_SET
     assert cmd.params == {"path": "/tmp/model"}
+
+
+# ---------------------------------------------------------------------------
+# 探测目标（_adapter_target）—— 探测 / IDLE 日志 / 启动概览共用同一推导点
+# ---------------------------------------------------------------------------
+
+
+def test_adapter_target_uses_config_and_defaults():
+    """``adapter`` 段的 host/port 生效；缺省回落 adapter 包常量。"""
+    node = EdgeNode({"adapter": {"host": "10.0.0.5", "port": 9000}})
+    assert node._adapter_target() == ("10.0.0.5", 9000)
+
+    node = EdgeNode({})
+    assert node._adapter_target() == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+
+
+def test_adapter_target_treats_port_zero_as_invalid(monkeypatch):
+    """``adapter.port: 0`` 是非法远端端口 → 与其它非法值同样回退缺省端口（不再当内核分配）。"""
+    monkeypatch.setattr("motrix_edge.node.debug_print", lambda *a, **k: None)
+    node = EdgeNode({"adapter": {"host": "10.0.0.5", "port": 0}})
+
+    assert node._adapter_target() == ("10.0.0.5", DEFAULT_DISCOVER_PORT)
+
+
+def test_adapter_target_invalid_port_falls_back_and_warns_once(monkeypatch):
+    """非法端口不让日志回调把启动带崩：**只**回落端口、host 保留配置值，且只告警一次。"""
+    messages = []
+    monkeypatch.setattr(
+        "motrix_edge.node.debug_print",
+        lambda name, info, level="INFO", **kw: messages.append((level, info)),
+    )
+    node = EdgeNode({"adapter": {"host": "10.0.0.5", "port": "abc"}})
+
+    # host 合法时不能被端口错误连坐（回归：曾整体回落 DEFAULT_DISCOVER_HOST:8090）
+    assert node._adapter_target() == ("10.0.0.5", DEFAULT_DISCOVER_PORT)
+    assert node._adapter_target() == ("10.0.0.5", DEFAULT_DISCOVER_PORT)
+    assert len(messages) == 1  # 第二次不重复告警
+    assert messages[0][0] == "ERROR" and "adapter.port" in messages[0][1]
+    assert "10.0.0.5" in messages[0][1]  # 告警写明实际回落目标
+
+
+def test_adapter_target_invalid_port_without_host_uses_default_host(monkeypatch):
+    """没配 host 时端口非法 → host 取缺省（不因端口错误变成别的值）。"""
+    monkeypatch.setattr("motrix_edge.node.debug_print", lambda *a, **k: None)
+    node = EdgeNode({"adapter": {"port": "abc"}})
+
+    assert node._adapter_target() == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+
+
+def test_log_state_never_raises_with_invalid_adapter_port(monkeypatch):
+    """状态日志是 lifecycle 回调：非法端口也必须只回落，不能把 transition 抛崩。"""
+    monkeypatch.setattr("motrix_edge.node.debug_print", lambda *a, **k: None)
+    node = EdgeNode({"adapter": {"port": "abc"}})
+    node.initialize()  # INIT → IDLE：回调里读探测目标
+    assert node.state == NodeState.IDLE
+
+
+def test_idle_rejection_log_uses_unified_state_format(monkeypatch):
+    """IDLE 拒绝命令的日志与状态进入日志同格式（``IDLE · ...``），不再出现旧的 ``IDLE:``。"""
+    messages = []
+    monkeypatch.setattr(
+        "motrix_edge.node.debug_print",
+        lambda name, info, level="INFO", **kw: messages.append((level, info)),
+    )
+    node = EdgeNode({})
+    node.initialize()  # INIT → IDLE（状态进入日志）
+    replies = []
+    node._dispatch(Command(CMD_SESSION_RUN, params={"session": "infer"}, reply_to=replies.append))
+
+    assert replies[-1].status == "rejected"
+    idle_lines = [info for _, info in messages if info.startswith("IDLE")]
+    assert len(idle_lines) == 2, idle_lines  # 状态进入 + 命令拒绝
+    assert all(" · " in line and not line.startswith("IDLE:") for line in idle_lines)
+
+
+def test_state_logs_escape_control_chars_in_external_values(monkeypatch):
+    """状态日志里的配置 host / discover 自报 name 含换行或 ANSI 时必须转义（不伪造日志行）。"""
+    messages = []
+    monkeypatch.setattr(
+        "motrix_edge.node.debug_print",
+        lambda name, info, level="INFO", **kw: messages.append(info),
+    )
+    node = EdgeNode({"adapter": {"host": "10.0.0.5\n\x1b[31m", "port": 9000}})
+    node.initialize()  # INIT → IDLE（日志里插值 host）
+    node.adapter_name = "Robot\nFAKE"
+    node.adapter_type = "type\x1b"
+    node.lifecycle.transition(NodeState.READY)
+
+    joined = "\n".join(messages)
+    assert "\x1b" not in joined
+    idle = next(line for line in messages if line.startswith("IDLE"))
+    ready = next(line for line in messages if line.startswith("READY"))
+    assert "http://10.0.0.5\\n\\x1b[31m:9000" in idle
+    assert "Robot\\nFAKE" in ready and "type\\x1b" in ready
+
+
+def test_adapter_target_invalid_host_falls_back_to_defaults(monkeypatch):
+    """``adapter.host`` 本身非法（如 ``0``）→ 连 host 一起回落缺省并只告警一次（不抛崩）。"""
+    messages = []
+    monkeypatch.setattr(
+        "motrix_edge.node.debug_print",
+        lambda name, info, level="INFO", **kw: messages.append((level, info)),
+    )
+    node = EdgeNode({"adapter": {"host": 0, "port": 9000}})
+
+    assert node._adapter_target() == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+    assert len(messages) == 1 and messages[0][0] == "ERROR"
+
+
+def test_idle_log_uses_bracketed_ipv6_target(monkeypatch):
+    """IDLE 日志里的探测目标与 ``http_url`` 同格式：IPv6 必须 ``http://[::1]:8090``。"""
+    messages = []
+    monkeypatch.setattr(
+        "motrix_edge.node.debug_print",
+        lambda name, info, level="INFO", **kw: messages.append(info),
+    )
+    node = EdgeNode({"adapter": {"host": "::1", "port": 8090}})
+    node.initialize()
+
+    idle = next(line for line in messages if line.startswith("IDLE"))
+    assert "http://[::1]:8090" in idle

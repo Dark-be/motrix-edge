@@ -78,7 +78,8 @@ from motrix_edge.policy import validate_policy_type
 from motrix_edge.session import get_session
 from motrix_edge.session.base import RunResult
 from motrix_edge.utils.capture_meta import CaptureMetaStore
-from motrix_edge.utils.data_handler import debug_print, round_floats
+from motrix_edge.utils.data_handler import debug_print, escape_control, round_floats
+from motrix_edge.utils.ports import http_url
 
 
 def _noop_command_source():
@@ -193,6 +194,7 @@ class EdgeNode:
         self.adapter = None
         self.adapter_name = None  # 绑定 adapter 的展示名称（discover 赋予 name）
         self.adapter_type = None  # 绑定 adapter 的类型（entry point 名，用于实例化）
+        self._adapter_target_warned = False  # 探测目标回落的告警只打一次（周期探测不刷屏）
         # 周期任务参数（_tick）：探测间隔 / 失联检查间隔 / 采集状态刷新间隔 / 观测间隔（秒）
         self.probe_interval = probe_interval
         self.alive_check_interval = alive_check_interval
@@ -231,17 +233,27 @@ class EdgeNode:
         return self._capture_status
 
     def _log_state(self, state):
-        """状态进入日志（NodeLifecycle.on_enter 钩子，消息在进入时求值）。"""
+        """状态进入日志（NodeLifecycle.on_enter 钩子，消息在进入时求值）。
+
+        统一格式 ``<状态> · <一句话>``：状态在前便于扫读，“下一步做什么”只给可操作的（IDLE 给探测目标、
+        ERROR 给恢复命令）。
+        """
         if state == NodeState.INIT:
-            debug_print("EdgeNode", "INIT: 节点初始化中（构造后默认状态）。", "INFO")
+            debug_print("EdgeNode", "INIT · 节点初始化中（构造后默认状态）", "INFO")
         elif state == NodeState.IDLE:
-            debug_print("EdgeNode", "IDLE: 无 adapter，正在探测机器人进程...", "INFO")
+            host, port = self._adapter_target()
+            debug_print("EdgeNode", f"IDLE · 等待机器人进程（探测 {escape_control(http_url(host, port))}）", "INFO")
         elif state == NodeState.READY:
-            debug_print("EdgeNode", f"READY: adapter 就绪（{self.adapter_type or self.adapter_name}）。", "INFO")
+            debug_print(
+                "EdgeNode",
+                f"READY · 已绑定 {escape_control(str(self.adapter_name or '-'))}"
+                f"（{escape_control(str(self.adapter_type or '-'))}）",
+                "INFO",
+            )
         elif state == NodeState.ACTIVE:
-            debug_print("EdgeNode", f"ACTIVE: 任务执行中（{self.session_type}）。", "INFO")
+            debug_print("EdgeNode", f"ACTIVE · {self.session_type or '-'} 会话执行中", "INFO")
         else:
-            debug_print("EdgeNode", "ERROR: 硬件故障或通信异常，等待恢复(rr)。", "ERROR")
+            debug_print("EdgeNode", "ERROR · 硬件 / 通信异常，恢复：node reset", "ERROR")
 
     # ------------------------------------------------------------------
     # 主控制循环（完整持续的控制流程，直到 Ctrl-C）
@@ -252,8 +264,7 @@ class EdgeNode:
         INIT 仅存在于初始化阶段（构造后默认状态）；进入 IDLE 后不再回 INIT（状态机
         单向转移）。重复调用（已离开 INIT）为 no-op。
         """
-        debug_print("EdgeNode", "初始化完成，进入 IDLE 开始探测机器人进程...", "INFO")
-        self.lifecycle.transition(NodeState.IDLE)
+        self.lifecycle.transition(NodeState.IDLE)  # 状态入日志在 _log_state（不在两处各说一遍）
         return self.state
 
     def run(self):
@@ -472,7 +483,7 @@ class EdgeNode:
         返回是否已回执（False 由 _dispatch 兜底回执「not applicable」）。
         """
         if cmd.name in (CMD_SESSION_RUN, CMD_ROBOT_RESET):
-            debug_print("EdgeNode", "IDLE: 机器人进程未就绪，等待探测到 adapter 后再启动会话。", "WARNING")
+            debug_print("EdgeNode", "IDLE · 机器人进程未就绪，等待探测到 adapter 后再启动会话", "WARNING")
             self._reply(
                 cmd,
                 CommandResult(status="rejected", error="robot process not ready", code=ErrorCode.CONFLICT),
@@ -804,6 +815,37 @@ class EdgeNode:
         result = self._task_result if self._task_result is not None else RunResult.FINISHED
         self._handle_result(result)
 
+    def _adapter_target(self) -> tuple[str, int]:
+        """机器人进程的探测目标 ``(host, port)``：推导单点在 :func:`resolve_discover_target`。
+
+        探测（:meth:`_probe_adapter`）与状态日志（``IDLE · 等待机器人进程``）共用。**不抛异常**：
+        日志回调 / 周期探测里抛会被生命周期或主循环放大成启动崩溃——端口非法时**只**把端口回落
+        缺省（host 仍取配置值，见 :func:`resolve_discover_host`）；host 本身非法则连 host 一起回落
+        缺省。两种情况都只告警一次。
+        """
+        from motrix_edge.adapter import (
+            DEFAULT_DISCOVER_HOST,
+            DEFAULT_DISCOVER_PORT,
+            resolve_discover_host,
+            resolve_discover_target,
+        )
+
+        try:
+            return resolve_discover_target(self.base_cfg)
+        except ValueError as exc:
+            try:
+                host = resolve_discover_host(self.base_cfg)
+            except ValueError:  # host 本身非法（不是端口）→ 连 host 一起回落缺省
+                host = DEFAULT_DISCOVER_HOST
+            if not self._adapter_target_warned:
+                self._adapter_target_warned = True
+                debug_print(
+                    "EdgeNode",
+                    f"{exc}；端口按缺省 {DEFAULT_DISCOVER_PORT}、host 用 {escape_control(host)} 探测",
+                    "ERROR",
+                )
+            return host, DEFAULT_DISCOVER_PORT
+
     def _probe_adapter(self) -> None:
         """IDLE 下周期 discover 机器人进程：找到 → 实例化并绑定 → READY。
 
@@ -814,12 +856,10 @@ class EdgeNode:
         if now - self._last_probe < self.probe_interval:
             return
         self._last_probe = now
-        from motrix_edge.adapter import DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT, discover_adapter
+        from motrix_edge.adapter import discover_adapter
 
-        # 解析 adapter 段（host/port）→ discover_adapter 一步完成「发现 + 实例化」
-        adapter_cfg = self.base_cfg.get("adapter") or {}
-        host = adapter_cfg.get("host", DEFAULT_DISCOVER_HOST)
-        port = adapter_cfg.get("port", DEFAULT_DISCOVER_PORT)
+        # 探测目标（host/port）与状态日志共用 ``_adapter_target``：缺省值不在这里再写一遍
+        host, port = self._adapter_target()
         adapter = discover_adapter(host=host, port=port)  # 返回 None 或实例化后的 adapter
         if adapter is None:
             return

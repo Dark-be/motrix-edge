@@ -27,9 +27,13 @@ import pytest
 from fake_robot import FakeRobotAdapter
 
 from motrix_edge.adapter import (
+    DEFAULT_DISCOVER_HOST,
+    DEFAULT_DISCOVER_PORT,
     adapter_details,
     discover_adapter,
     get_adapter,
+    resolve_discover_host,
+    resolve_discover_target,
     robot_adapters,
 )
 from motrix_edge.adapter import test_adapter as test_adapter_mod
@@ -86,7 +90,7 @@ def make_discovered(**overrides) -> DiscoveredRobot:
     return DiscoveredRobot(**base)
 
 
-def _patch_discover_client(monkeypatch, payload=None, error=None):
+def _patch_discover_client(monkeypatch, payload=None, error=None, seen=None):
     """把 discover_adapter 里的 ``httpx.Client`` 替换为桩（返回 canned 响应或抛错）。"""
 
     class _Resp:
@@ -103,6 +107,8 @@ def _patch_discover_client(monkeypatch, payload=None, error=None):
         def __init__(self, *a, **k):
             self._payload = payload
             self._error = error
+            if seen is not None:
+                seen.update(k)
 
         def __enter__(self):
             return self
@@ -1076,3 +1082,76 @@ def test_adapter_config_current_without_adapter_is_rejected():
     assert replies[0].status == "rejected"
     assert replies[0].code == ErrorCode.CONFLICT
     assert "not bound" in replies[0].error
+
+
+# ---- resolve_discover_target（探测目标的唯一推导点）--------------------------------
+
+
+def test_resolve_discover_target_defaults_and_overrides():
+    """缺省 / 空值回落 ``DEFAULT_DISCOVER_*``；配置值生效（含字符串端口）。"""
+    assert resolve_discover_target(None) == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+    assert resolve_discover_target({}) == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+    assert resolve_discover_target({"adapter": {}}) == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)
+    assert resolve_discover_target({"adapter": ""}) == (DEFAULT_DISCOVER_HOST, DEFAULT_DISCOVER_PORT)  # 空段同 null
+    assert resolve_discover_target({"adapter": {"host": "", "port": ""}}) == (
+        DEFAULT_DISCOVER_HOST,
+        DEFAULT_DISCOVER_PORT,
+    )
+    assert resolve_discover_target({"adapter": {"host": "10.0.0.5", "port": "9000"}}) == ("10.0.0.5", 9000)
+    assert resolve_discover_target({"adapter": {"port": 65535}}) == (DEFAULT_DISCOVER_HOST, 65535)  # 上界合法
+
+
+def test_resolve_discover_target_rejects_port_zero():
+    """``port: 0`` 不是「内核分配」：这是 HTTP 客户端的目标端口，0 只会连 TCP 0。"""
+    with pytest.raises(ValueError, match=r"1\.\.65535"):
+        resolve_discover_target({"adapter": {"port": 0}})
+
+
+@pytest.mark.parametrize("bad_port", ["abc", "8090.9", 8090.9, True, 0, -1, 70000])
+def test_resolve_discover_target_rejects_invalid_port(bad_port):
+    """浮点 / 布尔 / 越界 / 非数字都不静默截断：``ValueError`` 且消息点名配置键（启动期干净退出）。
+
+    回归：``int(raw_port)`` 会把 ``8090.9`` 截成 ``8090``、把 ``True`` 当 ``1``，让错误配置悄悄
+    指向另一个探测目标。
+    """
+    with pytest.raises(ValueError, match="adapter.port"):
+        resolve_discover_target({"adapter": {"port": bad_port}})
+
+
+# ---- resolve_discover_host（端口非法时回退只丢端口，host 单点推导）----------------
+
+
+def test_resolve_discover_host_defaults_and_overrides():
+    """``adapter.host`` 缺省 / 空串回落常量；配置值原样返回（与端口校验解耦）。"""
+    assert resolve_discover_host(None) == DEFAULT_DISCOVER_HOST
+    assert resolve_discover_host({"adapter": {"host": ""}}) == DEFAULT_DISCOVER_HOST
+    assert resolve_discover_host({"adapter": {"host": "10.0.0.5", "port": "abc"}}) == "10.0.0.5"
+
+
+def test_discover_adapter_brackets_ipv6_host(monkeypatch):
+    """IPv6 host → 实际请求的 base_url 也必须是 ``http://[::1]:port``（与概览展示同一推导点）。"""
+    seen = {}
+    _patch_discover_client(monkeypatch, payload={"status": "accepted", "robot": _ROBOT_DICT}, seen=seen)
+
+    discover_adapter(host="::1", port=8090)
+
+    assert seen["base_url"] == "http://[::1]:8090"
+
+
+@pytest.mark.parametrize("bad_host", [0, False, 8080])
+def test_resolve_discover_host_rejects_non_string_host(bad_host):
+    """``adapter.host: 0 / false`` 不是「未配置」：抛错，不静默探测 127.0.0.1。"""
+    with pytest.raises(ValueError, match=r"adapter\.host"):
+        resolve_discover_host({"adapter": {"host": bad_host}})
+
+
+@pytest.mark.parametrize("bad_section", [False, 0, []])
+def test_resolve_discover_target_rejects_non_mapping_adapter_section(bad_section):
+    with pytest.raises(ValueError, match="adapter 必须是映射"):
+        resolve_discover_target({"adapter": bad_section})
+
+
+def test_resolve_discover_target_rejects_non_mapping_config():
+    """配置根部不是映射（编程错误 / 传错参数）→ ``ValueError``，而不是 AttributeError traceback。"""
+    with pytest.raises(ValueError, match="config 必须是映射"):
+        resolve_discover_target(["not", "a", "dict"])

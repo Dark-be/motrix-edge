@@ -26,7 +26,7 @@ from uvicorn.config import LOGGING_CONFIG
 from motrix_edge.utils.data_handler import file_log_enabled
 
 
-def uvicorn_log_config(log_file: str, file_enabled: bool | None = None) -> dict:
+def uvicorn_log_config(log_file: str, file_enabled: bool | None = None, quiet_startup: bool = False) -> dict:
     """构建 uvicorn 日志配置（经 ``uvicorn.Config(log_config=...)`` 生效）。
 
     ``file_enabled`` 缺省读 ``MOTRIX_EDGE_LOG_FILE``（与 ``debug_print`` 同一开关，**缺省关闭**）：
@@ -37,8 +37,14 @@ def uvicorn_log_config(log_file: str, file_enabled: bool | None = None) -> dict:
       （防长期运行刷屏 / 塞满磁盘）；uvicorn 启动 / 错误日志仍走默认终端 handler
       （不写文件）——端口占用 bind 失败、uvicorn 内部异常在终端可见，排障不丢现场。
 
+    ``quiet_startup``（启动概览——卡片或那一行摘要——已给出服务地址时置位；当前唯一生产调用
+    点恒为 ``True``）：把 uvicorn 的**启动 / 关停 INFO** 降到 WARNING——“Started server
+    process” / “Uvicorn running on …” 与概览里的地址重复；WARNING 以上的排障信息（如端口被
+    占用）照常输出。
+
     注意：不能手动 ``logger.addHandler`` —— uvicorn 启动 ``configure_logging()``
-    会 ``dictConfig`` 覆盖已有 handler；必须经 ``log_config`` 传入。
+    会 ``dictConfig`` 覆盖已有 handler；必须经 ``log_config`` 传入。同理 ``uvicorn.Config``
+    的 ``log_level`` 也会覆盖这里的级别，调用方的取值单点是 :func:`uvicorn_log_level`。
     """
     if file_enabled is None:
         file_enabled = file_log_enabled()
@@ -48,7 +54,7 @@ def uvicorn_log_config(log_file: str, file_enabled: bool | None = None) -> dict:
         # uvicorn（启动 / 错误）保留默认终端 handler，不写文件。
         cfg["handlers"]["null"] = {"class": "logging.NullHandler"}
         cfg["loggers"]["uvicorn.access"]["handlers"] = ["null"]
-        return cfg
+        return _apply_startup_level(cfg, quiet_startup)
     # 纯文本文件 formatter（默认 formatter 带 ANSI 颜色，不适合文件）
     cfg["formatters"]["file"] = {
         "format": "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -68,7 +74,26 @@ def uvicorn_log_config(log_file: str, file_enabled: bool | None = None) -> dict:
     handlers = cfg["loggers"]["uvicorn"]["handlers"]
     if "file" not in handlers:
         handlers.append("file")
+    return _apply_startup_level(cfg, quiet_startup)
+
+
+def _apply_startup_level(cfg: dict, quiet_startup: bool) -> dict:
+    """``quiet_startup`` → 把 uvicorn 的启动 / 关停 INFO 降到 WARNING（服务地址已由启动卡片给出）。"""
+    if quiet_startup:
+        cfg["loggers"]["uvicorn.error"]["level"] = "WARNING"
     return cfg
 
 
-__all__ = ["file_log_enabled", "uvicorn_log_config"]
+def uvicorn_log_level(quiet_startup: bool = False) -> str | None:
+    """``uvicorn.Config(log_level=...)`` 的取值（与 :func:`uvicorn_log_config` 配套）。
+
+    uvicorn 的 ``Config.configure_logging()`` 会在 ``dictConfig`` **之后**无条件用
+    ``Config.log_level`` 覆盖 ``uvicorn.error`` / ``uvicorn.access`` / ``uvicorn.asgi`` 的级别
+    （见 ``uvicorn/config.py``）——所以静默启动必须传 ``None``（不做覆盖），级别才由
+    ``log_config`` 决定；仍传 ``"info"`` 会把 ``quiet_startup`` 静默掉。传 ``None`` 时 access
+    级别仍取 ``log_config`` 的 INFO，文件 access 日志不受影响。
+    """
+    return None if quiet_startup else "info"
+
+
+__all__ = ["file_log_enabled", "uvicorn_log_config", "uvicorn_log_level"]
