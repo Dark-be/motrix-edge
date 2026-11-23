@@ -36,18 +36,20 @@
     [采集元信息选项（capture meta）](./motrix_edge_capture_meta.md)。
 -   `load_config(name)`：外界文件存在 → 读取；否则若 `name ∈ DEFAULT_CONFIG_FILES`
     （`("edge.yml", "capture.yml")`）读包内默认；均缺失 → `{}`（兜底不抛错）。
+    **robot-pipeline 侧刻意整体更严（错误前置）**——差异细节与单点出处在
+    [机器人机型配置与机器档案](./robot_pipeline_machine_profile.md)，本文只描述 edge 侧行为。
 -   `run --config <path>`：指定任意 yaml 路径（如 `/etc/motrix-edge/edge.yaml`）；
     **路径不存在 → `SystemExit("error: File ... does not exist.")`**（干净报错，不回显 traceback）。
 
-路径助手（两个项目各自的 `config/__init__.py` 使用同一语义）：
+路径助手（两个项目各自的 `config/__init__.py` 使用同一语义；`load_config` 的严格程度差异见上）：
 
-| 函数 / 常量                  | 说明                                                    |
-| ---------------------------- | ------------------------------------------------------- |
-| `get_root_dir()`             | 环境变量指定的根；未设置时回落到 `<cwd>/<project-name>` |
-| `get_config_dir()`           | `<root>/config`                                         |
-| `config_path(name)`          | `<root>/config/<name>`                                  |
-| `writable_config_path(name)` | 与 `config_path(name)` 相同，供明确需要写配置的组件使用 |
-| `get_log_dir()`              | `<root>/logs`                                           |
+| 函数 / 常量                  | 说明                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `get_root_dir()`             | 环境变量指定的根；未设置时回落到 `<cwd>/<project-name>`                                                        |
+| `get_config_dir()`           | `<root>/config`                                                                                                |
+| `config_path(name)`          | `<root>/config/<name>`                                                                                         |
+| `writable_config_path(name)` | 仅 **edge** 侧：与 `config_path(name)` 相同，供写配置的组件（`capture_meta`）用；robot-pipeline 侧没有这个别名 |
+| `get_log_dir()`              | `<root>/logs`                                                                                                  |
 
 配置段：
 

@@ -53,6 +53,7 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from collector import get_collector
+from collector.mcap_collector import DEFAULT_SAVE_DIR
 from utils.data_handler import debug_print
 
 from motrix_edge.adapter.http_contract import MOTION_REPLY_TIMEOUT
@@ -93,6 +94,11 @@ class _MotionReceipt:
     cancelled: bool = False
 
 
+#: 采集器配置的**逐键默认值**（`collector` 段缺失 / 只写了部分键时补齐）。落盘目录引用 collector 侧的
+#: `DEFAULT_SAVE_DIR`：清单与实际落盘若各写一份 `./data`，改一处就会出现「清单报的目录不是数据去向」。
+_COLLECTOR_DEFAULTS = {"type": "act_mcap", "save_dir": DEFAULT_SAVE_DIR, "image_format": "jpeg"}
+
+
 class BaseEnv:
     HZ = 30.0  # 运动控制频率（Hz，可修改；改小/大即调整限速节奏）
     OBS_HZ = 10.0  # 观测频率（Hz，可修改）= **真实取观测**的节奏（取帧 / 发布 / 落盘）
@@ -120,10 +126,11 @@ class BaseEnv:
 
         # 采集：capturing=True 时观测拍记录观测；False 时保存为一条 episode
         # collector 类型由 capture_config 里的 `type` 决定（当前支持 act_mcap，默认 mcap）
+        # 默认值按**键**补，不能整段 `or`：机器档案只写 `collector.save_dir` 时（内容契约允许），
+        # 合并出来的段没有 `type`，整段替换会把它当成「没配」丢掉用户写的 save_dir、或让
+        # get_collector 报 `Unknown collector type 'None'`。
         self.capturing = False
-        self._collector = get_collector(
-            capture_config or {"type": "act_mcap", "save_dir": "./data", "image_format": "jpeg"}
-        )
+        self._collector = get_collector({**_COLLECTOR_DEFAULTS, **(capture_config or {})})
         # 注入机器人身份：collector 写 JSON 元信息时附带 robot_name / robot_type
         set_robot_meta = getattr(self._collector, "set_robot_meta", None)
         if set_robot_meta is not None:

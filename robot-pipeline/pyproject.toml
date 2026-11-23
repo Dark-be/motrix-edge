@@ -52,6 +52,10 @@ include-package-data = true
 # 使用标准 src/ 布局：让 `import robot` / `import task_env` 指向 src 下的同名目录
 package-dir = { "" = "src" }
 
+[tool.setuptools.package-data]
+# 配置随包分发：yml 是各机型的示例配置（现场值放 <根>/config）
+config = ["*.yml"]
+
 [tool.setuptools.packages.find]
 # 仅在 src/ 下发现包
 where = ["src"]

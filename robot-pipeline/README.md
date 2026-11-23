@@ -23,7 +23,7 @@ scripts/
   can_muti_activate.sh    # USB 物理口 → CAN 名绑定（用法见「CAN 总线配置」）
 src/                      # robot-pipeline 包（src 布局，包名 config/env/robot/server/...）
   config/                 # robot server 配置 + 加载逻辑
-    __init__.py           # 运行目录解析与配置加载（现场配置优先，包内默认兜底）
+    __init__.py           # 运行目录解析与配置加载（现场配置优先，包内示例兜底）
     *.yml                 # test_robot / dual_piper / dual_alicia_piper / single_piper
   env/                    # BaseEnv：控制线程（30Hz 限速步进）/ 观测线程（取帧发布）/ 命令队列 / 采集控制
   robot/                  # BaseRobot + 具体机器人 + controller / sensor
@@ -101,24 +101,29 @@ collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 | `dual_alicia_piper_robot` | `robot.dual_alicia_piper_robot.DualAliciaPiperRobot` | 双臂：Alicia 主手 + Piper 从手遥操作 |
 | `single_piper_robot`      | `robot.single_piper_robot.SinglePiperRobot`          | 单臂 Leader+Follower 遥操作          |
 
-每个 robot server 一份配置（`src/config/*.yml`，作为 package data 随包提供），顶层键为
-`INFO_LEVEL`（日志级别 DEBUG / INFO / ERROR，robot server 启动时读）、`server`（监听
-host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` / `ports` / `cameras`）、
-`collector`：
+`src/config/*.yml` 是**随包分发的示例**（只读、不含现场值），实际运行配置在 `<根>/config/`
+（见 [机器档案](#机器档案每台机器一份)）。顶层键为 `INFO_LEVEL`（日志级别 DEBUG / INFO / WARNING /
+ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`（name / type / step_rad /
+`init_joint` / `init_gripper` / `ports` / `cameras`）、`collector`：
 
 -   `test_robot.yml` —— `robot.type: test_robot`（默认，虚拟机器人无硬件）
 -   `dual_piper.yml` —— `robot.type: dual_piper_robot`
 -   `dual_alicia_piper.yml` —— `robot.type: dual_alicia_piper_robot`
 -   `single_piper.yml` —— `robot.type: single_piper_robot`
 
-配置和日志共用运行根目录。`MOTRIX_ROBOT_PIPELINE_DIR` 指定根目录，未设置时使用
-`<cwd>/motrix-robot-pipeline`；现场配置放 `<root>/config`，日志放 `<root>/logs`。加载配置时现场
-同名文件优先，不存在则读取包内默认 `*.yml`，且不会自动复制文件。
+配置和日志共用运行根目录。加载配置时现场同名文件优先，不存在则读包内示例，且不会自动复制文件。
+
+| 环境变量                        | 作用                                       | 缺省                          |
+| ------------------------------- | ------------------------------------------ | ----------------------------- |
+| `MOTRIX_ROBOT_PIPELINE_DIR`     | 运行根（`config/` 与 `logs/` 都在它下面）  | `<cwd>/motrix-robot-pipeline` |
+| `MOTRIX_ROBOT_PIPELINE_CFG`     | 默认机型配置名（server / `start.sh` 共用） | `test_robot.yml`              |
+| `MOTRIX_ROBOT_PIPELINE_MACHINE` | 机器档案名（一般不用设，见下节）           | 目录里唯一的那份档案          |
 
 日志与环境变量（与 motrix_edge **共用同一套变量名**，同一份仓库根 `.env`；实现各自独立）：
 
--   **日志级别**：只读该机型 yml 的 `INFO_LEVEL`（`DEBUG` / `INFO` / `WARNING` / `ERROR`），不写 →
-    代码缺省 `INFO`；**没有环境变量开关**（多一个开关就会静默盖掉 yml）；启动时经
+-   **日志级别**：只读该机型 yml 的 `INFO_LEVEL`（`DEBUG` / `INFO` / `WARNING` / `ERROR`），不写或写了
+    不认识的字符串 → 代码缺省 `INFO`；**值必须是字符串**（写成 `5` / `true` 会在启动时报带键名的
+    `ValueError`，不会静默降级）；**没有环境变量开关**（多一个开关就会静默盖掉 yml）；启动时经
     `set_log_level()` 解析一次，**不写 `os.environ`**；
 -   **文件日志开关**：`MOTRIX_EDGE_LOG_FILE`（缺省关闭）；开启后写 `<根>/logs/`
     （`<根> = $MOTRIX_ROBOT_PIPELINE_DIR`，未设 → `<cwd>/motrix-robot-pipeline/`），与 edge 的
@@ -133,6 +138,17 @@ host/port）、`robot`（name / type / step_rad / `init_joint` / `init_gripper` 
 `robot.name` 是**进程展示名**（可选，覆盖机器人类常量 `NAME`），也是 `/v1/discover` 上报给 Edge
 的名字（控制台 / 状态接口显示的就是它）；不写则用机型默认名 `NAME`。同型号多台机器按机器命名
 （如 `dual_piper_pc16`），便于控制台区分与采集元信息（mcap 同名 JSON 里的 `robot_name`）。
+
+## 机器档案（每台机器一份）
+
+同型号多台机器（不同 USB 口 / 序列号 / 数据目录）**共用一份机型配置**，差异只写在各自的机器档案里。
+规则（目录布局、档案名与后缀、取值优先级、内容契约、缺档语义、启动清单字段）唯一存放在
+[机器档案设计](../wiki/design/robot_pipeline_machine_profile.md)；这里只写怎么用：
+
+-   **不用起名字**：一个部署根就是一台机器，目录里只有一份档案时自动叠加（部署工具默认写 `default.yml`，名字随意）。
+-   **有多份档案时必须指定**（`--machine <名>` 或 `MOTRIX_ROBOT_PIPELINE_MACHINE`），否则报错并列候选。
+-   档案是一份普通 YAML，只写「这台机器不同」的键，可直接手写（示例见设计文档「机器档案的内容契约」）。
+-   档案里可以预先写 `can.bindings`，但 CAN 激活脚本目前仍用它自己那份映射表（见[「CAN 总线配置」](#can-总线配置)）。
 
 ## 接入机器人
 
@@ -233,21 +249,32 @@ sudo bash scripts/can_muti_activate.sh           # ③ 绑定：down → 设波�
 ## 启动机器人服务
 
 单一入口 `src/server/robot_server.py`，**按配置自动匹配**机器人（无需为每种机器人写
-env/server）。配置名即 `src/config/` 下的文件名（`.yml` 后缀可省，默认 `test_robot.yml`）。
+env/server）。配置名 = `<根>/config/` 下的机型 yml 文件名（不存在时用 `src/config/` 的包内示例；
+`.yml` 后缀可省，默认 `test_robot.yml`）。
 
 ```bash
 # 方式一：启动脚本（交互菜单选配置，dual_piper 排首位；直接指定配置名则跳过菜单）
 bash scripts/start.sh
 bash scripts/start.sh dual_piper.yml --host 0.0.0.0 --port 8090
+bash scripts/start.sh --config dual_piper --host 0.0.0.0 --port 8090   # 与上一行等价
 
-# 方式二：直接运行（--config / --host / --port 均可覆盖）
+# 方式二：直接运行（--config / --machine / --host / --port 均可覆盖）
 uv run python src/server/robot_server.py --config test_robot.yml --host 0.0.0.0 --port 8090
+uv run python src/server/robot_server.py --config dual_piper.yml --machine pc16
 
-# 方式三：uvicorn（app 默认按 $ROBOT_SERVER_CFG 或 test_robot.yml 构建）
-ROBOT_SERVER_CFG=dual_piper.yml uv run uvicorn server.robot_server:app --host 0.0.0.0 --port 8090
+# 方式三：uvicorn（app 惰性构建，按 $MOTRIX_ROBOT_PIPELINE_CFG 或 test_robot.yml 构建）
+MOTRIX_ROBOT_PIPELINE_CFG=dual_piper.yml uv run uvicorn server.robot_server:app --host 0.0.0.0 --port 8090
 ```
 
-监听地址默认取配置 `server.host` / `server.port`，命令行参数可覆盖。
+配置名 `dual_piper` 与 `dual_piper.yml` 等价；名字写错（`.yaml` / 带路径 / 以 `-` 开头 / **命令行显式
+空值**）会直接报错（`start.sh` 退出码 2、server 抛 `ValueError`；环境变量为空串按「未设置」处理）。取值
+顺序与缺档语义见 [机器档案设计](../wiki/design/robot_pipeline_machine_profile.md)「取值链与优先级」。
+
+`start.sh` 的退出码分两段：**预检**阶段（还没起服务）`2` = 用法错误（名字非法 / 重复或缺失 `--config` /
+显式空值 / **交互菜单里按 Ctrl-D 取消**），`1` = 配置在「现场 ∪ 包内」都找不到；预检通过后脚本
+`exec` 成服务进程，**之后**调用方拿到的是 `uv` / server 自己的退出状态（`0` = 服务正常结束，
+server 启动失败时可能是 `1` 或 traceback 对应的码）——此时退出码不再表示「配置找不到」。
+监听地址默认取配置 `server.host` / `server.port`，命令行 `--host` / `--port` 可覆盖。
 
 ## HTTP 指令契约（/v1）
 
@@ -290,7 +317,7 @@ robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 collector:
     type: act_mcap # 采集器类型：act_mcap（当前唯一；act_hdf5 已移除）
     save_dir: ./data/test_robot # 采集数据保存目录
-    image_format: jpeg # 图像编码：jpeg | raw
+    image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
 ```
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为

@@ -103,6 +103,11 @@ uint32 nanosec
 """
 
 # ROS2 datatype 名
+#: MCAP 落盘的图像编码（**恒为** JPEG）：`collector.image_format` 只是输入侧的兼容字段，不控制输出。
+OUTPUT_IMAGE_FORMAT = "jpeg"
+#: `collector.save_dir` 缺省落盘目录（**单点定义**：启动清单、采集器与 `BaseEnv` 的默认值都引用它）。
+DEFAULT_SAVE_DIR = "./data"
+
 TYPE_FLOAT64_MULTI_ARRAY = "std_msgs/msg/Float64MultiArray"
 TYPE_COMPRESSED_IMAGE = "sensor_msgs/msg/CompressedImage"
 
@@ -112,10 +117,35 @@ TOPIC_ACTION = "action"
 TOPIC_IMAGE_PREFIX = "observations/images/"
 
 
+def resolve_save_dir(collector_config: dict | None) -> Path:
+    """``collector.save_dir`` 的落盘目录：缺键 / ``null`` / 空串（含全空白）→ ``./data``，其余类型报错。
+
+    启动清单（``robot_server._collector_note``）与 :class:`ActMcapCollector` 都走这一个函数，同一份
+    ``collector`` 段两侧结论一致。只把**明确的空值**当「没配」：``false`` / ``0`` / ``[]`` 之类是写错的
+    配置，静默回落到 ``./data`` 会让采到的数据落到意料之外的地方——宁可启动时就报一个带键名的错。
+
+    与 ``BaseEnv`` 补齐采集配置的方式（按**键**补缺省，见 ``_COLLECTOR_DEFAULTS``）有一处**有意**差异：
+    falsy 非 ``None`` 的段那边会被当成「没配」照常跑，这里直接报错。清单先于 ``get_env`` 执行，所以
+    这批形态在启动阶段就被拒，走不到采集器。
+    """
+    if collector_config is None:
+        return Path(DEFAULT_SAVE_DIR)
+    if not isinstance(collector_config, dict):
+        # 非 mapping（yml 把 collector 写成列表 / 标量 / ``false``）不能直接 ``.get``：那样只会抛
+        # ``AttributeError: 'list' object has no attribute 'get'``，丢掉键名上下文
+        raise ValueError(f"collector 段必须是映射（键 / 值对），实际是 {type(collector_config).__name__}")
+    raw = collector_config.get("save_dir", DEFAULT_SAVE_DIR)
+    if raw is None:
+        return Path(DEFAULT_SAVE_DIR)
+    if not isinstance(raw, str):
+        raise ValueError(f"collector.save_dir 必须是路径字符串：{raw!r}")
+    return Path(raw) if raw.strip() else Path(DEFAULT_SAVE_DIR)  # 全空白也算没配（否则会建空名字目录）
+
+
 class ActMcapCollector:
     def __init__(self, collector_config: dict):
         self.name = "ActMcapCollector"
-        self._save_dir = Path(collector_config.get("save_dir", "./data"))
+        self._save_dir = resolve_save_dir(collector_config)
         self._save_dir.mkdir(parents=True, exist_ok=True)
         # 输入侧兼容 image_format；MCAP 输出恒为 JPEG（CompressedImage format='jpeg'）
         self._image_format = collector_config.get("image_format", "jpeg")
@@ -254,7 +284,7 @@ class ActMcapCollector:
                             "stamp": {"sec": sec, "nanosec": nanosec},
                             "frame_id": "",
                         },
-                        "format": "jpeg",
+                        "format": OUTPUT_IMAGE_FORMAT,
                         "data": self._image_to_jpeg(val),
                     },
                     log_time=ts_ns,

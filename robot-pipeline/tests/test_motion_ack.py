@@ -53,6 +53,21 @@ def _env(tmp_path):
     return BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
 
 
+@pytest.mark.parametrize("capture_config", [{"save_dir": "{tmp}"}, {"save_dir": "{tmp}", "type": "act_mcap"}])
+def test_partial_collector_section_keeps_defaults(tmp_path, capture_config):
+    """只写部分键（机器档案只覆盖 `collector.save_dir` 的形态）→ 其余键按默认补齐，不报 Unknown type。
+
+    整段替换默认值会把「有 save_dir、没 type」当成完整配置交给 get_collector，
+    于是「只调数据目录」的差异档案会让原本能启动的机型直接失败。
+    """
+    cfg = {k: (str(tmp_path) if v == "{tmp}" else v) for k, v in capture_config.items()}
+    env = BaseEnv(_Robot({"init_joint": [0.0], "init_gripper": [0.0]}), cfg)
+
+    assert env._collector.name == "ActMcapCollector"
+    assert env._collector._save_dir == tmp_path
+    assert env._collector._image_format == "jpeg"
+
+
 def test_execute_receipt_is_published_after_guarded_commit(tmp_path):
     env = _env(tmp_path)
     errors = []

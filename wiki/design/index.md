@@ -25,6 +25,7 @@
 -   [Edge 级租约（lease）](./motrix_edge_lease.md)
 -   [Edge Web Console（前端）](./motrix_edge_web_console.md)
 -   [robot-pipeline 运行时（env / robot 双线程）](./robot_pipeline_runtime.md)
+-   [robot-pipeline 机器档案（每台机器一份配置）](./robot_pipeline_machine_profile.md)
 -   [robot-pipeline 位姿动作（求解器）](./robot_pipeline_cartesian.md)
 -   [robot-pipeline 动作空间与观测契约（joint / pose / pose_delta / gripper）](./robot_pipeline_action_spaces.md)
 -   [robot-pipeline MIT 参数档案（robot.mit）](./robot_pipeline_mit_profiles.md)
