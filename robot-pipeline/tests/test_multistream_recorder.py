@@ -677,6 +677,30 @@ def test_legacy_state_only_collector_keeps_collect_fallback(tmp_path):
 
 def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
     collector = ActMcapCollector({"save_dir": str(tmp_path), "jpeg_quality": 90})
+    control = {
+        "left": {
+            "mode": "mit+gravity",
+            "ctrl_mode": "mit",
+            "role": "follower",
+            "gravity": {
+                "active": True,
+                "alpha": 1.0,
+                "limit_nm": 16.0,
+                "params": "gravity/piper_6dof.json",
+                "placeholder": False,
+            },
+            "mit_profile": "default",
+            "mit_params": [
+                {"vel_ref": 0.0, "kp": 6.0, "kd": 0.8, "t_ref": 0.0},
+                {"vel_ref": 0.0, "kp": 4.0, "kd": 1.0, "t_ref": 0.0},
+                {"vel_ref": 0.0, "kp": 6.0, "kd": 0.9, "t_ref": 0.0},
+                {"vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0},
+                {"vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0},
+                {"vel_ref": 0.0, "kp": 2.0, "kd": 0.4, "t_ref": 0.0},
+            ],
+        }
+    }
+    collector.set_control_layout({"arms": control})
     camera_names = ("cam_head", "cam_left_wrist", "cam_right_wrist")
     recorder = MultiStreamRecorder(
         collector,
@@ -704,6 +728,7 @@ def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
     assert summary["accepted"] == {"state": 1, **{f"image:{name}": 1 for name in camera_names}}
     metadata = json.loads(json_files[0].read_text(encoding="utf-8"))
     assert metadata["recording"]["dropped"] == {}
+    assert metadata["control"] == control
     messages = list(read_ros2_messages(mcap_files[0]))
     state_messages = {
         message.channel.topic: message

@@ -38,11 +38,14 @@ robot:
 `resolve_mit_profiles()` 产出「执行臂 → `MitProfile`」；`MitProfile` 保留档案名与六关节最终值。
 控制器在 `set_joint()` 的 `mit` 通路逐关节读取这些值，作为 `move_mit` 的 `v_des` / 增益 / `t_ff`。
 
-解析结果同时是采集元信息的候选来源（`MitProfile.params()` 提供字典视图），但落盘不在本设计内，
-由采集元信息工作单独接入。
+`MitProfile.params()` 提供六关节字典视图；执行控制器的 `control_detail` 直接复用它，并通过
+`BaseRobot.control_layout()` 写入 episode 的 `control.<执行臂>.mit_params`。档案名同步写入
+`mit_profile`，因此后续修改 YAML 或内置默认值不会改变历史 episode 的控制含义。
 
 ## 与「缺省无力矩前馈」的关系
 
-`default` 只有 P/D（`t_ref = 0`、`vel_ref = 0`），不补重力 / 科氏 / 摩擦，也不做力控——关节会停在
+`default` 自身只有 P/D（`t_ref = 0`、`vel_ref = 0`），不提供固定力矩前馈，也不做力控。仅当重力
+参数未装载、使用全零占位参数或运行时异常降级为 `t_ff = 0` 时，关节才会停在
 `τ_gravity / kp` 附近的平衡点，上位「到位」判定（edge 的 `settle` / RPent 的 `reached`）须按实测
-稳态误差设容差。自定义档案改变增益后，该平衡点随之改变，容差需按现场实测重新标定。
+稳态误差设容差。自定义档案改变增益后，该平衡点随之改变；正常启用的逐帧重力前馈行为见
+[Piper MIT 重力前馈](./robot_pipeline_impedance.md)。

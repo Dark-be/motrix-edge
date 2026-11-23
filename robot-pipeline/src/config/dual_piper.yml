@@ -26,6 +26,14 @@ robot:
     cam_head: "" # 头部 RealSense 序列号：**现场填写**（留空 → 启动报错）
     cam_left_wrist: "" # 左腕 RealSense 序列号：**现场填写**（留空 → 启动报错）
     cam_right_wrist: "" # 右腕 RealSense 序列号：**现场填写**（留空 → 启动报错）
+  # 重力前馈（可选；见 wiki/design/robot_pipeline_impedance.md）：t_ff = α·τ̂_g(实测 q)
+  # 只装在执行臂（left / right）；同型号 Piper 可先共用随包参数。换机械臂类型 / 运动学模型或负载后
+  # 必须重标；对精度有更高要求时，再用 arms.left/right.params 写逐臂标定结果。
+  gravity:
+    enabled: true
+    alpha: 1.0 # 前馈比例（0 = 不补偿）；首跑建议逐档验收
+    t_ff_limit: 16.0 # 单关节前馈上限（N·m）：固件硬限幅 ±16，这里只能收紧
+    params: gravity/piper_6dof.json # 缺省参数（随包那份；换机械臂类型、运动学模型或负载后必须重标）
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

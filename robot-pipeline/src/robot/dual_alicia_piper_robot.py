@@ -31,6 +31,7 @@ from robot.base_robot import BaseRobot
 from robot.controller.alicia_teach_controller import AliciaTeachController  # noqa: E402
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
+from robot.dynamics.gravity import validate_gravity_config
 from robot.sensor.cv2_sensor import Cv2Sensor  # noqa: E402
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
@@ -67,6 +68,7 @@ class DualAliciaPiperRobot(BaseRobot):
         self.camera_devices = self._required_devices("cameras", self.IMAGE_NAMES)
         # 在 master/slave 建连前解析两臂档案，避免配置错误造成部分硬件已连接。
         self.mit_profiles_by_arm = resolve_mit_profiles(self.robot_config, self.ARM_NAMES)
+        validate_gravity_config(self.robot_config.get("gravity"), self.ARM_NAMES)
         # ---- 控制器 / 传感器接入位（硬件 SDK 仅在机器人端；接入时实例化）----
         # 参照原 src/robot/alicia_piper_teleop_robot.py：
         #   left/right_master = AliciaTeachController（主手，遥操作输入）
@@ -92,30 +94,35 @@ class DualAliciaPiperRobot(BaseRobot):
         （``robot.ports`` / ``robot.cameras``，**必填**，构造时已校验）。硬件 SDK 仅在机器人
         端安装。
         """
-        self.controllers["left_master"].connect(port=self.ports["left_master"])
-        self.controllers["right_master"].connect(port=self.ports["right_master"])
-        for arm in self.ARM_NAMES:
-            self._controller_for_arm(arm).connect(
-                port=self.ports[arm],
-                mit_profile=self.mit_profiles_by_arm[arm],
-            )
-        debug_print(self.name, "Setup controllers done", "INFO")
-        self.sensors["cam_head"].connect(device=self.camera_devices["cam_head"], pixel_format="jpg")
-        self.sensors["cam_left_wrist"].connect(device=self.camera_devices["cam_left_wrist"], pixel_format="jpg")
-        self.sensors["cam_right_wrist"].connect(device=self.camera_devices["cam_right_wrist"], pixel_format="jpg")
-        debug_print(self.name, "Setup sensors done", "INFO")
-        self.ready = True
+        try:
+            self.controllers["left_master"].connect(port=self.ports["left_master"])
+            self.controllers["right_master"].connect(port=self.ports["right_master"])
+            # 重力前馈只装在**执行**臂（Piper 从手）：Alicia 主手只读，不会被 set_joint 下发
+            gravity = self.robot_config.get("gravity")
+            for arm in self.ARM_NAMES:
+                self._controller_for_arm(arm).connect(
+                    port=self.ports[arm],
+                    gravity=gravity,
+                    mit_profile=self.mit_profiles_by_arm[arm],
+                )
+            debug_print(self.name, "Setup controllers done", "INFO")
+            self.sensors["cam_head"].connect(device=self.camera_devices["cam_head"], pixel_format="jpg")
+            self.sensors["cam_left_wrist"].connect(device=self.camera_devices["cam_left_wrist"], pixel_format="jpg")
+            self.sensors["cam_right_wrist"].connect(device=self.camera_devices["cam_right_wrist"], pixel_format="jpg")
+            debug_print(self.name, "Setup sensors done", "INFO")
+            self.ready = True
+        except BaseException:
+            try:
+                self.disconnect()
+            except Exception as cleanup_error:  # noqa: BLE001 保留原始连接异常
+                debug_print(self.name, f"Connect rollback failed: {cleanup_error}", "ERROR")
+            raise
 
     def disconnect(self):
         """断开 master/slave 控制器与相机（幂等，重复调用安全）。"""
 
         self.ready = False
-        for name, ctrl in self.controllers.items():
-            ctrl.disconnect()
-            debug_print(self.name, f"Disconnect controller {name} done", "INFO")
-        for name, sensor in self.sensors.items():
-            sensor.disconnect()
-            debug_print(self.name, f"Disconnect sensor {name} done", "INFO")
+        self._disconnect_components(("controller", self.controllers), ("sensor", self.sensors))
 
     def get_observation_joint(self) -> np.ndarray:
         """当前帧**关节角**（扁平 ``JOINT`` 维 = 每臂 6）——从 slave 从臂控制器取。

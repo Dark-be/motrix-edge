@@ -70,6 +70,18 @@ from robot.kinematics import wrap_angles
 CommitGuard = Callable[[Callable[[], None]], None]
 
 
+def step_toward(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
+    """逐元素限速插值：每拍最多向目标推进 ``max_step``。"""
+    current = np.asarray(current, dtype=np.float64)
+    target = np.asarray(target, dtype=np.float64)
+    if current.shape != target.shape or not all(np.all(np.isfinite(value)) for value in (current, target)):
+        raise ValueError("step_toward requires matching finite vectors")
+    if not np.isfinite(max_step) or max_step <= 0:
+        raise ValueError("max_step must be finite and positive")
+    delta = target - current
+    return np.where(np.abs(delta) <= max_step, target, current + np.clip(delta, -max_step, max_step))
+
+
 class CartesianActionError(ValueError):
     """位姿动作不可用，或无法在保持既有目标不变的前提下完成解算。"""
 
@@ -146,6 +158,8 @@ class BaseRobot:
         self.name = str(self.robot_config.get("name") or self.NAME).strip() or self.NAME
         # 每帧最大关节增量（rad）：限速插值步长，可经配置 step_rad 修改
         self.step_rad = float(self.robot_config.get("step_rad", 0.1))
+        if not np.isfinite(self.step_rad) or self.step_rad <= 0:
+            raise ValueError(f"{self.name}: robot.step_rad must be finite and positive")
         self.ready = False
         self.last_error = None
 
@@ -517,6 +531,26 @@ class BaseRobot:
     def layout_name(cls, segments) -> str:
         """段序列对应的规范 layout 名。"""
         return cls.LAYOUT_SEPARATOR.join(kind for kind, _ in segments)
+
+    def control_layout(self) -> dict:
+        """各**执行控制器**的控制配置：``{"arms": {<控制器名>: {...}}}``。
+
+        ``arms`` 写进采集 JSON 与 ``/v1/capture/status`` 的 ``meta.control``——
+        下游据此判断这一段数据是「MIT 纯位置环」（``mit``）「MIT + 重力前馈」（``mit+gravity``）
+        还是「joint 通路」（``joint``，该通路**不下发 t_ff**，故重力前馈不生效）。
+
+        **主手不记录**：只有能提供 ``control_detail`` 且 ``role == "follower"`` 的控制器入表
+        （leader 主手与没有控制通路的 AliciaTeachController / TestArmController 一律跳过）。
+        没有可记录的执行控制器（如 ``test_robot``）时 ``arms`` 为空。
+        """
+        arms: dict = {}
+        for name, ctrl in (getattr(self, "controllers", {}) or {}).items():
+            if hasattr(ctrl, "robot") and ctrl.robot is None:
+                continue  # Piper 尚未连接，构造期的缺省 role 不能当成已生效的执行角色
+            detail = getattr(ctrl, "control_detail", None)
+            if isinstance(detail, dict) and detail.get("role") == "follower":
+                arms[str(getattr(ctrl, "name", name))] = detail
+        return {"arms": arms}
 
     def plan_layout(self, action, layout: str | None = None, arms: list[str] | None = None) -> LayoutPlan:
         """只读校验 layout、臂作用域和动作块。"""
@@ -913,7 +947,7 @@ class BaseRobot:
         if self.target_action is None:
             return
         next_action = control_state.copy()
-        next_action[: self.JOINT] = self._step_toward(
+        next_action[: self.JOINT] = step_toward(
             control_state[: self.JOINT], self.target_action[: self.JOINT], self.step_rad
         )
         next_action[self.JOINT :] = self.target_action[self.JOINT :]  # 夹爪直接跟随（不插值）
@@ -1111,12 +1145,19 @@ class BaseRobot:
         """断开硬件 / 释放资源（子类实现）。"""
         pass
 
-    # ---- 通用限位插值 ------------------------------------------------------------------
-    @staticmethod
-    def _step_toward(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
-        """限位插值：每步最多向目标靠近 max_step，防止关节数据跳变。"""
-        current = np.asarray(current, dtype=np.float64)
-        target = np.asarray(target, dtype=np.float64)
-        delta = target - current
-        step = np.clip(delta, -max_step, max_step)
-        return np.where(np.abs(delta) <= max_step, target, current + step)
+    def _disconnect_components(self, *groups: tuple[str, dict]) -> None:
+        """逐个断开硬件组件；单个失败不跳过其余清理，最后再报告首个错误。"""
+        first_error: tuple[str, str, Exception] | None = None
+        for kind, components in groups:
+            for name, component in components.items():
+                try:
+                    component.disconnect()
+                except Exception as exc:  # noqa: BLE001 硬件清理必须 best-effort 继续处理其余组件
+                    if first_error is None:
+                        first_error = (kind, name, exc)
+                    debug_print(self.name, f"Disconnect {kind} {name} failed: {exc}", "ERROR")
+                else:
+                    debug_print(self.name, f"Disconnect {kind} {name} done", "INFO")
+        if first_error is not None:
+            kind, name, error = first_error
+            raise RuntimeError(f"{self.name}: failed to disconnect {kind} {name}") from error

@@ -19,6 +19,7 @@ FK、雅可比和 IK 都来自同一份由 AgileX 官方 URDF 转换的 MJCF；�
 
 from __future__ import annotations
 
+import hashlib
 import sysconfig
 import threading
 from pathlib import Path
@@ -26,6 +27,8 @@ from pathlib import Path
 import motrixsim
 import numpy as np
 from motrixsim import ik
+
+from .transforms import make_transform
 
 _MODEL_RELATIVE_PATH = Path("assets/robots/piper/mjcf/arm/piper.xml")
 _SOURCE_MODEL_PATH = Path(__file__).resolve().parents[3] / _MODEL_RELATIVE_PATH
@@ -74,6 +77,7 @@ class PiperKinematics:
         self.joint_limits = limits.copy()
         self.joint_limits.setflags(write=False)
         self._model = motrixsim.load_model(str(PIPER_MODEL_PATH))
+        self.model_sha256 = hashlib.sha256(PIPER_MODEL_PATH.read_bytes()).hexdigest()
         self._chain = ik.IkChain(self._model, end_link="link6")
         if self._chain.num_dof_pos != self.DOF:
             raise RuntimeError(f"Piper MJCF must expose {self.DOF} DoF, got {self._chain.num_dof_pos}")
@@ -96,6 +100,22 @@ class PiperKinematics:
         data.set_dof_pos(values, self._model)
         self._model.forward_kinematic(data)
         return data
+
+    def prefix_transforms(self, q: np.ndarray) -> list[np.ndarray]:
+        """``[I, T_base_link1, ..., T_base_link6]``（4×4，全部由 MJCF 正解生成）。
+
+        重力回归器按「连杆 k 的坐标系 = 第 k+1 个变换」取位姿，与 :meth:`jacobian` 同一帧约定。
+        """
+        data = self._set_state(q)
+        poses = np.asarray(self._model.get_link_poses(data), dtype=np.float64)
+        rotations = np.asarray(self._model.get_link_rotation_mats(data), dtype=np.float64)
+        if poses.shape != (self.DOF, 7) or rotations.shape != (self.DOF, 3, 3):
+            raise RuntimeError(
+                f"Piper MJCF link transforms have unexpected shapes: poses={poses.shape}, rotations={rotations.shape}"
+            )
+        return [np.eye(4, dtype=np.float64)] + [
+            make_transform(rotations[index], poses[index, :3]) for index in range(self.DOF)
+        ]
 
     def pose(self, q: np.ndarray) -> np.ndarray:
         """MotrixSim 原生 Pose7：``[x, y, z, qx, qy, qz, qw]``。"""

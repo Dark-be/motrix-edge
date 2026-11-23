@@ -130,6 +130,14 @@ def test_select_rejects_unknown_or_invalid_episode(tmp_path):
 def test_scan_extracts_structured_metadata_fields(tmp_path):
     """schema 驱动的结构化元信息解析：已知字段归一化类型。"""
     dimensions = [{"index": 0, "arm": "left", "kind": "joint", "name": "j1"}]
+    control = {
+        "left": {
+            "mode": "mit+gravity",
+            "ctrl_mode": "mit",
+            "role": "follower",
+            "gravity": {"active": True, "alpha": 1.0, "limit_nm": 16.0},
+        }
+    }
     (tmp_path / "episode_0.mcap").write_bytes(b"mcap")
     (tmp_path / "episode_0.json").write_text(
         json.dumps(
@@ -141,6 +149,7 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
                 "state_dims": dimensions,
                 "action_layout": "joint+gripper",
                 "action_dims": dimensions,
+                "control": control,
                 "operator": "李四",
                 "task_name": "桌面前移",
                 "frames": 110,
@@ -164,6 +173,7 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
     assert meta["state_dims"] == dimensions
     assert meta["action_layout"] == "joint+gripper"
     assert meta["action_dims"] == dimensions
+    assert meta["control"] == control
     assert meta["operator"] == "李四"
     assert meta["task_name"] == "桌面前移"
     assert meta["frames"] == 110
@@ -186,6 +196,7 @@ def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
             {
                 "frames": "not-an-int",  # 类型不符 → None
                 "state_dims": {"index": 0},  # schema 要求 list → None
+                "control": [],  # schema 要求 object → None
                 "future_field": {"nested": 1},  # schema 未识别 → metadata_unknown
             }
         ),
@@ -197,6 +208,7 @@ def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
     assert episode["status"] == "ready"  # 类型不符不判 invalid
     assert episode["meta"]["frames"] is None
     assert episode["meta"]["state_dims"] is None
+    assert episode["meta"]["control"] is None
     assert episode["meta"]["duration"] is None  # 缺失字段补 None
     assert episode["metadata_unknown"] == {"future_field": {"nested": 1}}
 

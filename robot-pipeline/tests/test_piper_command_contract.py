@@ -105,6 +105,15 @@ class _MitRobot:
     def connect(self, *, start_read_thread):
         self.start_read_thread = start_read_thread
 
+    def get_joint_angles(self):
+        return SimpleNamespace(msg=np.arange(6, dtype=np.float64))
+
+    def set_follower_mode(self):
+        self.follower_mode = True
+
+    def enable(self):
+        return True
+
     def move_mit(self, **command):
         self.commands.append(command)
 
@@ -207,6 +216,87 @@ def test_piper_set_joint_returns_the_clipped_sdk_command(piper_modules):
     np.testing.assert_allclose(robot.commands, [limits[:, 1]])
 
 
+def test_piper_rejects_internal_non_finite_feedforward_before_sdk_call(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    robot = _MitRobot()
+    controller.robot = robot
+    controller.gravity = SimpleNamespace(active=True)
+    monkeypatch.setattr(controller, "_gravity_torque_ff", lambda: np.full(6, np.nan))
+
+    with pytest.raises(ValueError, match="non-finite torque"):
+        controller.set_joint(np.zeros(6))
+
+    assert robot.commands == []
+
+
+def test_inactive_gravity_keeps_mit_profile_torque_reference(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    controller.robot = _MitRobot()
+    controller.gravity = SimpleNamespace(active=False)
+    controller.mit_profile = SimpleNamespace(
+        joints=[SimpleNamespace(vel_ref=0.0, kp=10.0, kd=1.0, t_ref=0.1 * (index + 1)) for index in range(6)]
+    )
+
+    controller.set_joint(np.zeros(6))
+
+    np.testing.assert_allclose([command["t_ff"] for command in controller.robot.commands], np.arange(1, 7) * 0.1)
+
+
+@pytest.mark.parametrize(("key", "value"), [("alpha", float("nan")), ("alpha", -1.0), ("t_ff_limit", float("nan"))])
+def test_piper_rejects_invalid_gravity_config(piper_modules, key, value):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match="有限"):
+        controller.enable_gravity_compensation({key: value})
+
+
+@pytest.mark.parametrize(("key", "value"), [("alpha", "bad"), ("t_ff_limit", "bad")])
+def test_piper_gravity_number_errors_name_the_invalid_key(piper_modules, key, value):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match=rf"robot\.gravity\.{key} "):
+        controller.enable_gravity_compensation({key: value})
+
+
+@pytest.mark.parametrize("value", [False, 0, [], ""])
+def test_piper_rejects_invalid_gravity_params_type(piper_modules, value):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match=r"robot\.gravity\.params"):
+        controller.enable_gravity_compensation({"params": value})
+
+
+def test_piper_rejects_invalid_selected_gravity_params_path(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match=r"robot\.gravity\.params"):
+        controller.enable_gravity_compensation({"params": {"test": False, "default": "gravity/piper_6dof.json"}})
+
+
+@pytest.mark.parametrize("params", ["../gravity.json", "/tmp/gravity.json"])
+def test_piper_rejects_gravity_params_outside_config_dir(piper_modules, params):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match=r"robot\.gravity\.params 路径不合法"):
+        controller.enable_gravity_compensation({"params": params})
+
+
+def test_control_detail_reuses_resolved_mit_profile_snapshot(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    expected = [{"source": "profile"}]
+    controller.mit_profile = SimpleNamespace(name="capture", params=lambda: expected)
+
+    assert controller.control_detail["mit_params"] is expected
+
+
 def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
     controller_module, _ = piper_modules
     profile_module = importlib.import_module("robot.controller.piper_mit_profiles")
@@ -227,11 +317,16 @@ def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
     robot = _MitRobot()
     monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
     controller = controller_module.PiperController("test")
+    controller._gravity_warned = "stale gravity warning"
+    controller._motor_state_error = "stale motor-state warning"
 
-    controller.connect(role="test", mit_profile=selected)
+    # 旧公开契约的第 5 个位置参数是 mit_profile；新增 gravity 不能占掉这个位置。
+    controller.connect("can0", "mit", "follower", controller_module.PiperFW.V188, selected)
     controller.set_joint(np.zeros(6))
 
     assert controller.mit_profile.name == "capture"
+    assert controller._gravity_warned is None
+    assert controller._motor_state_error is None
     # 四个字段全部进入 move_mit：只断言 kp 会漏掉 v_des / kd / t_ff 回落。
     assert [command["v_des"] for command in robot.commands] == [0.1 * (i + 1) for i in range(6)]
     assert [command["kp"] for command in robot.commands] == [float(i + 1) for i in range(6)]
@@ -239,12 +334,216 @@ def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
     assert [command["t_ff"] for command in robot.commands] == [0.01 * (i + 1) for i in range(6)]
 
 
+def test_piper_rejects_invalid_gravity_config_before_creating_sdk_arm(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    created = []
+    monkeypatch.setattr(
+        controller_module.AgxArmFactory,
+        "create_arm",
+        lambda config: created.append(config),
+        raising=False,
+    )
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(ValueError, match="有限"):
+        controller.connect(role="follower", gravity={"alpha": float("nan")})
+
+    assert created == []
+    assert controller.robot is None
+
+
+def test_piper_rejects_invalid_control_mode_before_creating_sdk_arm(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    created = []
+    monkeypatch.setattr(
+        controller_module.AgxArmFactory,
+        "create_arm",
+        lambda config: created.append(config),
+        raising=False,
+    )
+
+    with pytest.raises(ValueError, match="expected mit or joint"):
+        controller_module.PiperController("test").connect(ctrl_mode="unsupported")
+
+    assert created == []
+
+
+def test_piper_connect_failure_rolls_back_sdk_connection(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+
+    class FailingModeRobot(_MitRobot):
+        def __init__(self):
+            super().__init__()
+            self.disconnect_calls = 0
+
+        def set_follower_mode(self):
+            raise RuntimeError("mode switch failed")
+
+        def disconnect(self):
+            self.disconnect_calls += 1
+
+    robot = FailingModeRobot()
+    monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
+    controller = controller_module.PiperController("test")
+
+    with pytest.raises(RuntimeError, match="mode switch failed"):
+        controller.connect(role="follower")
+
+    assert robot.disconnect_calls == 1
+    assert controller.robot is None
+    assert controller.gripper is None
+
+
+def test_piper_disconnect_failure_preserves_handle_for_retry(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+
+    class FlakyDisconnectRobot:
+        def __init__(self):
+            self.disconnect_calls = 0
+
+        def disconnect(self):
+            self.disconnect_calls += 1
+            if self.disconnect_calls == 1:
+                raise RuntimeError("disconnect failed")
+
+    messages = []
+    monkeypatch.setattr(controller_module, "debug_print", lambda *args: messages.append(args))
+    robot = FlakyDisconnectRobot()
+    controller = controller_module.PiperController("test")
+    controller.robot = robot
+    controller.gripper = object()
+
+    with pytest.raises(RuntimeError, match="disconnect failed"):
+        controller.disconnect()
+
+    assert controller.robot is robot
+    assert controller.gripper is not None
+    assert not any("Disconnected from Piper" in str(message) for message in messages)
+
+    controller.disconnect()
+    assert robot.disconnect_calls == 2
+    assert controller.robot is None
+    assert controller.gripper is None
+    assert sum("Disconnected from Piper" in str(message) for message in messages) == 1
+
+
+def test_piper_observer_connect_does_not_configure_or_enable_motion(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    robot = _MitRobot()
+    monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
+
+    controller = controller_module.PiperController("observer")
+    controller.connect(role="observer")
+
+    assert controller.role == "observer"
+    assert robot.start_read_thread is True
+    assert not hasattr(robot, "joint_limits_enabled")
+    assert controller.gripper is None
+    np.testing.assert_array_equal(controller.get_joint(), np.arange(6))
+    with pytest.raises(RuntimeError, match="read-only"):
+        controller.set_joint(np.zeros(6))
+
+    for switch in (controller.set_leader_mode, controller.set_follower_mode):
+        with pytest.raises(RuntimeError, match="cannot switch hardware roles"):
+            switch()
+    for write in (controller.move_leader_to_home, controller.restore_leader_drag_mode, controller.set_speed_percent):
+        with pytest.raises(RuntimeError, match="observer connection is read-only"):
+            write()
+    assert not hasattr(robot, "leader_mode")
+    assert not hasattr(robot, "follower_mode")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        lambda controller: controller.set_joint(np.zeros(6)),
+        lambda controller: controller.set_pose(np.zeros(6)),
+        lambda controller: controller.set_gripper(0.5),
+    ],
+)
+def test_piper_leader_connection_rejects_follower_motion_commands(piper_modules, command):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("leader")
+    controller.robot = _MitRobot()
+    controller.gripper = _GripperRobot()
+    controller.role = "leader"
+
+    with pytest.raises(RuntimeError, match="leader connection is read-only"):
+        command(controller)
+
+    assert controller.robot.commands == []
+    assert controller.gripper.commands == []
+
+
+def test_motor_state_snapshot_reports_values_and_controller_read_interval(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+
+    class CachedMotorRobot:
+        def get_motor_states(self, index):
+            return SimpleNamespace(
+                msg=SimpleNamespace(position=index, velocity=[index * 2], torque=np.array([index * 3]))
+            )
+
+    times = iter((10.0, 10.006))
+    monkeypatch.setattr(controller_module.time, "monotonic", lambda: next(times))
+    controller = controller_module.PiperController("test")
+    controller.robot = CachedMotorRobot()
+
+    snapshot = controller.get_motor_state_snapshot()
+
+    assert snapshot is not None
+    np.testing.assert_array_equal(snapshot.q, np.arange(1, 7))
+    np.testing.assert_array_equal(snapshot.vel, np.arange(1, 7) * 2)
+    np.testing.assert_array_equal(snapshot.tau, np.arange(1, 7) * 3)
+    assert snapshot.read_started_s == 10.0
+    assert snapshot.read_finished_s == 10.006
+    assert snapshot.read_duration_s == pytest.approx(0.006)
+
+
+def test_motor_state_snapshot_turns_sdk_exception_into_missing_sample(piper_modules):
+    controller_module, _ = piper_modules
+
+    class BrokenRobot:
+        def get_motor_states(self, index):
+            raise RuntimeError("CAN cache unavailable")
+
+    controller = controller_module.PiperController("test")
+    controller.robot = BrokenRobot()
+
+    assert controller.get_motor_state_snapshot() is None
+
+
+def test_follower_joint_observation_keeps_sdk_batch_read_path(piper_modules):
+    controller_module, _ = piper_modules
+
+    class JointRobot:
+        def __init__(self):
+            self.motor_reads = 0
+
+        def get_joint_angles(self):
+            return SimpleNamespace(msg=np.arange(6, dtype=np.float64))
+
+        def get_motor_states(self, index):
+            self.motor_reads += 1
+            raise AssertionError("ordinary joint observation must not use per-motor reads")
+
+    controller = controller_module.PiperController("test")
+    controller.robot = JointRobot()
+
+    np.testing.assert_array_equal(controller.get_joint(), np.arange(6))
+    assert controller.robot.motor_reads == 0
+
+
 class _RecordingConnect:
     def __init__(self):
         self.calls = []
+        self.disconnect_calls = 0
 
     def connect(self, **kwargs):
         self.calls.append(kwargs)
+
+    def disconnect(self):
+        self.disconnect_calls += 1
 
 
 def _dual_piper_config(robot_module, mit):
@@ -308,6 +607,31 @@ def test_single_piper_forwards_resolved_mit_profile_to_follower(single_piper_mod
     # 漏传 mit_profile 时控制器会静默回落 default，故断言实际转发值。
     assert robot.controllers["follower"].calls[0]["mit_profile"].name == "compliant"
     assert "mit_profile" not in robot.controllers["leader"].calls[0]
+
+
+def test_single_piper_connect_failure_rolls_back_all_controllers(single_piper_module):
+    class FailingConnect(_RecordingConnect):
+        def connect(self, **kwargs):
+            super().connect(**kwargs)
+            raise RuntimeError("follower connect failed")
+
+    class FailingDisconnect(_RecordingConnect):
+        def disconnect(self):
+            super().disconnect()
+            raise RuntimeError("leader disconnect failed")
+
+    robot = single_piper_module.SinglePiperRobot({"ports": {"leader": "can0", "follower": "can1"}})
+    leader = FailingDisconnect()
+    follower = FailingConnect()
+    robot.controllers = {"leader": leader, "follower": follower}
+
+    # 清理自身失败不能覆盖原始连接错误，也不能阻止其余组件断开。
+    with pytest.raises(RuntimeError, match="follower connect failed"):
+        robot.connect()
+
+    assert leader.disconnect_calls == 1
+    assert follower.disconnect_calls == 1
+    assert robot.ready is False
 
 
 def test_dual_alicia_resolves_and_forwards_per_arm_mit_profiles(dual_alicia_module):
@@ -541,3 +865,44 @@ def test_dual_alicia_routes_slave_commands_and_master_target(dual_alicia_module)
     np.testing.assert_array_equal(action[12:], [12, 13])
     np.testing.assert_array_equal(joints, np.arange(robot.JOINT))
     np.testing.assert_array_equal(gripper, [0.25, 0.75])
+
+
+# ---- 重力前馈装载（运动学必须提供 model_sha256 / prefix_transforms）-----------------------------
+
+
+def test_enable_gravity_compensation_loads_shipped_params(piper_modules, tmp_path, monkeypatch):
+    """默认配置应能装载，且回归器依赖的运动学指纹与逐连杆位姿契约都可用。"""
+    controller_module, _ = piper_modules
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))  # 无本地副本 → 读包内随包参数
+    controller = controller_module.PiperController("test")
+
+    assert controller.enable_gravity_compensation({}) is True
+    assert controller.gravity is not None and controller.gravity.active
+    assert controller.control_detail["gravity"]["params"] == "gravity/piper_6dof.json"
+    np.testing.assert_allclose(controller.gravity.torque(np.zeros(6)), controller.gravity.model.torque(np.zeros(6)))
+    assert controller.control_mode == "mit+gravity"
+
+
+def test_enable_gravity_compensation_degrades_on_missing_params(piper_modules, tmp_path, monkeypatch):
+    """参数不可用 → 返回 False 且不留下半装状态（``t_ff`` 回落纯位置环），控制照跑。"""
+    controller_module, _ = piper_modules
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
+    controller = controller_module.PiperController("test")
+
+    assert controller.enable_gravity_compensation({"params": "gravity/does_not_exist.json"}) is False
+    assert controller.gravity is None
+    assert controller.control_mode == "mit"
+
+
+def test_enable_gravity_compensation_honours_per_arm_override(piper_modules, tmp_path, monkeypatch):
+    """``arms.<控制器名>.params`` 覆盖缺省路径；``enabled: false`` 直接不装（连参数都不读）。"""
+    controller_module, _ = piper_modules
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
+    controller = controller_module.PiperController("test")
+
+    assert controller.enable_gravity_compensation({"enabled": False}) is False
+    assert controller.gravity is None
+
+    section = {"params": "gravity/does_not_exist.json", "arms": {"test": {"params": "gravity/piper_6dof.json"}}}
+    assert controller.enable_gravity_compensation(section) is True
+    assert controller.gravity.active

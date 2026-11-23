@@ -60,7 +60,7 @@ class UploadSession:
     _SELECTABLE_STATES = {"ready", "pending", "failed"}
 
     # ---- 元信息 schema：JSON 描述文件的已知字段 → (类型, 描述) -----------------
-    # 类型：str / int / float / list；类型不符或缺省 → meta 中该字段为 None（不判 invalid）。
+    # 类型：str / int / float / list / dict；类型不符或缺省 → meta 中该字段为 None（不判 invalid）。
     # 新增已知字段只需在此加一行。
     METADATA_SCHEMA: dict[str, tuple[str, str]] = {
         "relative_path": ("str", "相对路径"),
@@ -70,6 +70,7 @@ class UploadSession:
         "state_dims": ("list", "状态向量逐维含义"),
         "action_layout": ("str", "实际执行向量布局"),
         "action_dims": ("list", "实际执行向量逐维含义"),
+        "control": ("dict", "逐执行臂控制配置"),
         "operator": ("str", "采集员"),
         "task_name": ("str", "任务名称"),
         "frames": ("int", "帧数"),
@@ -439,7 +440,7 @@ class UploadSession:
     def _extract_metadata(cls, content: dict | None) -> tuple[dict, dict]:
         """按 schema 提取结构化字段并归一化类型；未知字段保留在 metadata_unknown。
 
-        - ``meta``：已知字段（类型归一化：int / float / str / list）；JSON 缺失或类型不符的
+        - ``meta``：已知字段（类型归一化：int / float / str / list / dict）；JSON 缺失或类型不符的
           schema 字段补 ``None``（可空，不判 invalid），前端可稳定遍历。
         - ``metadata_unknown``：schema 未识别的原始字段（向前兼容新数据）。
         """
@@ -453,6 +454,9 @@ class UploadSession:
                 unknown[key] = value
                 continue
             kind = spec[0]
+            if value is None:
+                meta[key] = None
+                continue
             try:
                 if kind == "int":
                     meta[key] = int(value)
@@ -460,6 +464,8 @@ class UploadSession:
                     meta[key] = float(value)
                 elif kind == "list":
                     meta[key] = value if isinstance(value, list) else None
+                elif kind == "dict":
+                    meta[key] = value if isinstance(value, dict) else None
                 else:
                     meta[key] = str(value)
             except (TypeError, ValueError):

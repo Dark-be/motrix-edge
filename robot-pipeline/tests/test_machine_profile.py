@@ -513,3 +513,34 @@ def test_machine_name_rejects_yaml_suffix_and_bare_suffix(config, ext_dir):
         config.machine_path("pc16.yaml")
     with pytest.raises(ValueError, match="没有名字"):
         config.explicit_machine(".yml")
+
+
+# ---- 非 yml 数据文件（重力参数）：现场副本优先，否则包内兜底 -----------------------
+
+
+def test_resolve_config_file_prefers_local_copy(config, ext_dir):
+    """``<根>/config/<name>`` 存在就用它——现场标的参数必须盖住包内那份。"""
+    params = ext_dir / "gravity" / "piper_6dof.json"
+    params.parent.mkdir()
+    params.write_text("{}", encoding="utf-8")
+    assert config.resolve_config_file("gravity/piper_6dof.json") == params
+
+
+def test_resolve_config_file_falls_back_to_packaged(config, ext_dir):
+    """没有现场副本 → 包内同名资源（源码 / 普通包安装下一定在文件系统里）。"""
+    packaged = config.resolve_config_file("gravity/piper_6dof.json")
+    assert packaged.is_file()
+    assert packaged.parent.name == "gravity"
+
+
+@pytest.mark.parametrize("bad", ["/etc/passwd", "../../etc/passwd", "gravity/../../x.json"])
+def test_resolve_config_file_rejects_escaping_names(config, ext_dir, bad):
+    """绝对路径 / ``..`` 直接拒绝：否则能读写配置目录（乃至包目录）之外的文件。"""
+    with pytest.raises(ValueError, match="配置文件名不合法"):
+        config.resolve_config_file(bad)
+
+
+def test_resolve_config_file_reports_missing_file(config, ext_dir):
+    """两侧都没有 → FileNotFoundError（调用方据此降级），报文里给出**两个**找过的位置。"""
+    with pytest.raises(FileNotFoundError, match="gravity/nope.json"):
+        config.resolve_config_file("gravity/nope.json")

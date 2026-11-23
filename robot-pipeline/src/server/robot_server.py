@@ -46,6 +46,7 @@ from config import (  # noqa: E402
 )
 from env import get_env  # noqa: E402
 from robot import ROBOT_REGISTRY  # noqa: E402
+from robot.dynamics.gravity import DEFAULT_ALPHA, T_FF_LIMIT_NM, resolve_arm_config  # noqa: E402
 from server.contract_server import create_app, serve  # noqa: E402
 from utils.data_handler import debug_print, set_log_level  # noqa: E402
 
@@ -76,7 +77,7 @@ def _robot_note(robot_cfg: dict | None, present: bool = True) -> str:
     """启动清单的机器人行：``<type>（<类名>）`` + 配置里出现的接线摘要（没有的项不写）。
 
     ``robot`` 段 / 段内值写错时抛**带键名**的 ValueError：段写成非映射（``robot: [1, 2]``）、
-    ``type`` 非字符串、``ports`` / ``cameras`` 非映射（含 ``[]`` / ``0`` 这类 falsy 非 ``None``）都算。
+    ``type`` 非字符串、``ports`` / ``cameras`` / ``gravity`` 非映射（含 ``[]`` / ``0`` 这类 falsy 非 ``None``）都算。
     与 :func:`collector.mcap_collector.resolve_save_dir` 对 ``collector`` 段的加固同口径——清单先于
     ``get_env`` 执行，报错必须指得出是哪一段写错了，而不是裸 ``'list' object has no attribute 'get'``。
 
@@ -99,12 +100,37 @@ def _robot_note(robot_cfg: dict | None, present: bool = True) -> str:
         value = robot_cfg.get(key)
         if value is not None and not isinstance(value, dict):
             raise ValueError(f"robot.{key} 必须是映射（角色 / 相机名 → 设备名），实际是 {type(value).__name__}")
+    gravity = robot_cfg.get("gravity")
+    if gravity is not None and not isinstance(gravity, dict):
+        raise ValueError(
+            f"robot.gravity 必须是映射（enabled / alpha / t_ff_limit / params），实际是 {type(gravity).__name__}"
+        )
     ports = robot_cfg.get("ports") or {}
     cameras = robot_cfg.get("cameras") or {}
     if ports:
         bits.append(f"ports {len(ports)} 路")
     if cameras:
         bits.append(f"cameras {len(cameras)} 路")
+    if gravity is not None:
+        enabled = gravity.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"robot.gravity.enabled 必须是布尔值，实际是 {type(enabled).__name__}")
+        arms = gravity.get("arms")
+        if arms is not None and not isinstance(arms, dict):
+            raise ValueError(f"robot.gravity.arms 必须是映射，实际是 {type(arms).__name__}")
+        # 启动清单只能确定公共段：臂拓扑属于惰性加载的机器人类，server 不为了展示而导入
+        # 硬件 SDK。数值复用实际装载侧的解析器，避免清单把字符串等非法值当成已生效参数打印。
+        common = resolve_arm_config({key: value for key, value in gravity.items() if key not in {"arms", "params"}}, "")
+        override_count = len(arms or {})
+        if common["enabled"]:
+            alpha = common.get("alpha", DEFAULT_ALPHA)
+            limit = common.get("t_ff_limit", T_FF_LIMIT_NM)
+            label = "gravity common" if override_count else "gravity"
+            bits.append(f"{label} α={alpha} / t_ff_limit={limit} N·m")
+        elif override_count:
+            bits.append("gravity common disabled")
+        if override_count:
+            bits.append(f"gravity arms overrides {override_count}")
     return " | ".join(bits)
 
 

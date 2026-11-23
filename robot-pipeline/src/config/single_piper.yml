@@ -21,6 +21,14 @@ robot:
     follower: can_left # Follower 从臂
   leader_firmware: v188 # Leader 主臂固件版本（default / v188 / v189；按实际固件调整）
   follower_firmware: v188 # Follower 从臂固件版本
+  # 重力前馈（可选；见 wiki/design/robot_pipeline_impedance.md）：t_ff = α·τ̂_g(实测 q)
+  # 随包参数已标定（秩不足，采样域内可用）；换机械臂类型、运动学模型或负载后必须重标；
+  # 标定完用 scripts/fit_gravity.py --install 写到运行根 <根>/config/gravity/，本地副本优先于此文件。
+  gravity:
+    enabled: true # 只装在执行臂（Follower）；主臂只读，不装载
+    alpha: 1.0 # 前馈比例（0 = 不补偿）；首跑建议用 verify_gravity.py --hold --alpha 0.2 → 1.0 逐档验收
+    t_ff_limit: 16.0 # 单关节前馈上限（N·m）：固件硬限幅 ±16，这里只能收紧
+    params: gravity/piper_6dof.json # 同型号 Piper 可共享；需要独立标定时用 arms.<臂名>.params 覆盖
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

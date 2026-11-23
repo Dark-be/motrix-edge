@@ -265,10 +265,33 @@ def test_robot_note_lists_wiring(server):
             "type": "dual_piper_robot",
             "ports": {"left": "left", "right": "right", "left_master": "m_left", "right_master": "m_right"},
             "cameras": {"cam_head": "1", "cam_left_wrist": "2", "cam_right_wrist": "3"},
+            "gravity": {"enabled": True, "alpha": 1.0, "t_ff_limit": 16.0},
         }
     )
 
-    assert note == "dual_piper_robot（DualPiperRobot） | ports 4 路 | cameras 3 路"
+    assert note == (
+        "dual_piper_robot（DualPiperRobot） | ports 4 路 | cameras 3 路 | gravity α=1.0 / t_ff_limit=16.0 N·m"
+    )
+
+
+def test_robot_note_uses_gravity_defaults_when_section_is_present(server):
+    assert server._robot_note({"type": "test_robot", "gravity": {}}) == (
+        "test_robot（TestRobot） | gravity α=1.0 / t_ff_limit=16.0 N·m"
+    )
+
+
+def test_robot_note_marks_arm_overrides_without_importing_robot_class(server):
+    note = server._robot_note(
+        {
+            "type": "dual_piper_robot",
+            "gravity": {
+                "enabled": False,
+                "arms": {"left": {"enabled": True, "alpha": 0.5}},
+            },
+        }
+    )
+
+    assert note == ("dual_piper_robot（DualPiperRobot） | gravity common disabled | gravity arms overrides 1")
 
 
 @pytest.mark.parametrize(
@@ -281,6 +304,10 @@ def test_robot_note_lists_wiring(server):
         # falsy 非 None 也算写错（`or {}` 会把它静默换成默认，类型错就查不出来了）
         ({"type": "test_robot", "ports": []}, "robot.ports 必须是映射"),
         ({"type": "test_robot", "cameras": 0}, "robot.cameras 必须是映射"),
+        ({"type": "test_robot", "gravity": {"enabled": "false"}}, "robot.gravity.enabled 必须是布尔值"),
+        ({"type": "test_robot", "gravity": {"alpha": "0.5"}}, "robot.gravity.alpha 必须是数字"),
+        ({"type": "test_robot", "gravity": {"t_ff_limit": True}}, "robot.gravity.t_ff_limit 必须是数字"),
+        ({"type": "test_robot", "gravity": {"arms": []}}, "robot.gravity.arms 必须是映射"),
         ({"type": 0}, "robot.type 必须是字符串"),
         ({"type": []}, "robot.type 必须是字符串"),
     ],
@@ -335,7 +362,7 @@ def test_robot_note_rejects_non_mapping_section(server, bad):
 
 
 def test_robot_note_omits_absent_wiring(server):
-    """没有接线的机型（如 test_robot）只报类型与实现类，不留空占位。"""
+    """没有接线 / 前馈的机型（如 test_robot）只报类型与实现类，不留空占位。"""
     assert server._robot_note({"type": "test_robot"}) == "test_robot（TestRobot）"
 
 

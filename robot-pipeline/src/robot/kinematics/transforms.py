@@ -19,6 +19,14 @@ from __future__ import annotations
 import numpy as np
 
 
+def make_transform(rotation: np.ndarray, translation: np.ndarray) -> np.ndarray:
+    """``4×4`` 齐次变换：``[R | t; 0 0 0 1]``（重力标定要逐连杆的基座系位姿）。"""
+    transform = np.eye(4, dtype=np.float64)
+    transform[:3, :3] = np.asarray(rotation, dtype=np.float64).reshape(3, 3)
+    transform[:3, 3] = np.asarray(translation, dtype=np.float64).reshape(3)
+    return transform
+
+
 def wrap_angles(angles: np.ndarray) -> np.ndarray:
     """将 Edge RPY 角度归一化到 ``[-pi, pi)``。"""
     values = np.asarray(angles, dtype=np.float64)

@@ -476,6 +476,47 @@ def test_env_records_state_layout_in_collector_metadata(tmp_path):
     assert env._collector.meta["action_dims"] == robot.state_layout()["action_dims"]
 
 
+def test_env_start_injects_connected_control_layout_into_collector_metadata(tmp_path, monkeypatch):
+    class ControlRobot(_SingleArmRobot):
+        def __init__(self):
+            super().__init__()
+            self.connected = False
+
+        def connect(self):
+            self.connected = True
+
+        def control_layout(self):
+            mode = "mit+gravity" if self.connected else "mit"
+            return {"arms": {"follower": {"mode": mode, "role": "follower"}}}
+
+    robot = ControlRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+
+    thread = SimpleNamespace(start=lambda: None, join=lambda timeout: None)
+    monkeypatch.setattr("env.base_env.threading.Thread", lambda **_kwargs: thread)
+    env.start()
+
+    assert env._collector.meta["control"]["follower"] == {"mode": "mit+gravity", "role": "follower"}
+
+
+def test_control_layout_uses_controller_names_for_arm_keys():
+    robot = _SingleArmRobot()
+    robot.controllers = {
+        "left_arm": SimpleNamespace(
+            name="left",
+            robot=object(),
+            control_detail={"mode": "mit+gravity", "role": "follower"},
+        ),
+        "left_master": SimpleNamespace(
+            name="left_master",
+            robot=None,
+            control_detail={"mode": "mit", "role": "follower"},
+        ),
+    }
+
+    assert robot.control_layout()["arms"] == {"left": {"mode": "mit+gravity", "role": "follower"}}
+
+
 def test_observe_during_successful_control_update_uses_previous_complete_snapshot(tmp_path, monkeypatch):
     robot = _SingleArmRobot()
     previous = robot.sample_state()[robot.KEY_QPOS].copy()
@@ -515,6 +556,12 @@ def test_capture_end_finishes_episode_without_valid_state(tmp_path):
 def test_robot_name_falls_back_for_null_or_blank_config():
     assert _Robot({"name": None, "init_joint": [0.0, 0.0]}).name == _Robot.NAME
     assert _Robot({"name": "  ", "init_joint": [0.0, 0.0]}).name == _Robot.NAME
+
+
+@pytest.mark.parametrize("step_rad", [0.0, -0.1, float("nan"), float("inf")])
+def test_robot_rejects_invalid_step_rad(step_rad):
+    with pytest.raises(ValueError, match=r"robot\.step_rad must be finite and positive"):
+        _Robot({"init_joint": [0.0, 0.0], "step_rad": step_rad})
 
 
 def test_required_devices_reject_missing_or_blank_values():

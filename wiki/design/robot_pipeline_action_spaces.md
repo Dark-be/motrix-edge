@@ -108,9 +108,11 @@
 
 -   **没有第二种控制模式**：`step()` 每拍只做「关节段按 `step_rad` 限速插值 + 夹爪段直接跟随」，
     然后 `_apply_action()` 拆段下发；不引入 `move_p` / 力控，`set_joint` 只给 MIT 的
-    `p_des`，`kp` / `kd` / `t_ff` 取自启动时选定的 MIT 档案（见
-    [MIT 参数档案](./robot_pipeline_mit_profiles.md)）。内置 `default` 只有 P/D，因此缺省
-    **无力矩前馈**：`t_ff = 0` / `v_des = 0`，既不补重力 / 摩擦，也不做力控。
+    `p_des`；`v_des` / `kp` / `kd` 取自启动时选定的 MIT 档案（见
+    [MIT 参数档案](./robot_pipeline_mit_profiles.md)）。档案中的 `t_ref` 是未启用其它前馈时的
+    `t_ff` 基线；启用重力前馈后，每拍会用实测关节角计算的限幅力矩覆盖它（见
+    [Piper MIT 重力前馈](./robot_pipeline_impedance.md)）。内置 `default` 的 `t_ref = 0` 只表示
+    profile 本身不提供固定力矩前馈，不代表运行时一定没有重力前馈。
 -   **下发空间只是“目标怎么写”**：`joint` 直写关节段、`pose` 解算后写关节段、`gripper` 写夹爪段；
     三者落地后完全同一条通路，观测也不会因此改变。
 -   **目标只有一条**：底层目标向量 = `[关节段 | 夹爪段]`（关节段在前），各空间只写自己那段，

@@ -369,6 +369,31 @@ def _yml_name(name: str) -> str:
     return name if name.endswith(".yml") else f"{name}.yml"
 
 
+def resolve_config_file(name: str) -> Path:
+    """配置文件 / 数据文件的真实路径：``<根>/config/<name>`` 存在则用它，否则取包内同名资源。
+
+    用于**非 yml 数据文件**（重力标定产物 ``gravity/*.json``）：**不播种**——没有现场副本时查找
+    包内同名资源，两处都没有则由调用方处理缺文件。名字是配置目录下的相对路径，可带子目录
+    （``gravity/x.json``）。
+
+    与 :func:`packaged_config_path` 同口径：只支持**源码 / 普通包安装**（包内资源一定在文件系统里）。
+
+    Raises:
+        ValueError: 绝对路径或含 ``..``（能读写配置目录 / 包目录之外的文件）。
+        FileNotFoundError: 现场与包内都没有这个文件。
+    """
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"配置文件名不合法：{name!r}（只能是配置目录下的相对路径，不含 ..）")
+    local = config_path(name)
+    if local.is_file():
+        return local
+    packaged = _PACKAGE_DIR / path
+    if packaged.is_file():
+        return packaged
+    raise FileNotFoundError(f"找不到配置数据文件 {name!r}（现场 {local} 与包内 {packaged} 都没有）")
+
+
 def config_source(name: str) -> str:
     """该机型配置**实际生效**的来源，供启动清单 / 排障打印（``.yml`` 后缀可省）。
 
@@ -468,6 +493,7 @@ __all__ = [
     "config_path",
     "packaged_config_path",
     "packaged_config_names",
+    "resolve_config_file",
     "config_source",
     "load_base_config",
     "load_config",

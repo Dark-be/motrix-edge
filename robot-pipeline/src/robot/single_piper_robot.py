@@ -31,6 +31,7 @@ from utils.data_handler import debug_print  # noqa: E402
 from robot.base_robot import BaseRobot
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
+from robot.dynamics.gravity import validate_gravity_config
 
 
 class SinglePiperRobot(BaseRobot):
@@ -72,30 +73,40 @@ class SinglePiperRobot(BaseRobot):
         self.follower_firmware = str(self.robot_config.get("follower_firmware", "v188"))
         # 在接触任一硬件前解析完整配置；错误 profile 不会留下半连接状态。
         self.mit_profiles_by_arm = resolve_mit_profiles(self.robot_config, ("follower",))
+        validate_gravity_config(self.robot_config.get("gravity"), self.ARM_NAMES)
         self.controllers: dict = {
             "leader": PiperController("leader"),  # Leader 主臂，只读取
             "follower": PiperController("follower"),  # Follower 从臂，执行
         }
 
     def connect(self):
-        """连接：Leader 主臂（role=leader）+ Follower 从臂（role=follower，执行）。"""
-        self.controllers["leader"].connect(port=self.ports["leader"], role="leader", firmware=self.leader_firmware)
-        self.controllers["follower"].connect(
-            port=self.ports["follower"],
-            role="follower",
-            firmware=self.follower_firmware,
-            mit_profile=self.mit_profiles_by_arm["follower"],
-        )
-        debug_print(self.name, "Setup controllers done", "INFO")
-        self.ready = True
+        """连接：Leader 主臂（role=leader）+ Follower 从臂（role=follower，执行）。
+
+        重力前馈（``robot.gravity``）只装在**执行**臂上：主臂只读，不会被 ``set_joint`` 下发。
+        """
+        try:
+            self.controllers["leader"].connect(port=self.ports["leader"], role="leader", firmware=self.leader_firmware)
+            self.controllers["follower"].connect(
+                port=self.ports["follower"],
+                role="follower",
+                firmware=self.follower_firmware,
+                gravity=self.robot_config.get("gravity"),
+                mit_profile=self.mit_profiles_by_arm["follower"],
+            )
+            debug_print(self.name, "Setup controllers done", "INFO")
+            self.ready = True
+        except BaseException:
+            try:
+                self.disconnect()
+            except Exception as cleanup_error:  # noqa: BLE001 保留原始连接异常
+                debug_print(self.name, f"Connect rollback failed: {cleanup_error}", "ERROR")
+            raise
 
     def disconnect(self):
         """断开 Leader/Follower 控制器（幂等，重复调用安全）。"""
 
         self.ready = False
-        for name, ctrl in self.controllers.items():
-            ctrl.disconnect()
-            debug_print(self.name, f"Disconnect controller {name} done", "INFO")
+        self._disconnect_components(("controller", self.controllers))
 
     def get_observation_joint(self) -> np.ndarray:
         """从 Follower 读取精确 6 维关节反馈。"""

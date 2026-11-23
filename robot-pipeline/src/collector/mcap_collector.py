@@ -48,7 +48,8 @@ qpos/action 是同一 state 事件中的两条 MCAP 消息；任一条写失败�
 后续消息，``finish()`` 会删除本轮 MCAP/JSON 并返回 ``None``。
 
 结束一轮时写与 mcap 同名的 JSON 元信息文件（``{uuid}.json``），描述该 mcap（见
-``_write_meta_json``）。
+``_write_meta_json``）：含逐执行臂的**控制配置**（``control``，其中 ``mode`` 为 ``mit`` /
+``mit+gravity`` / ``joint``；主手不记录），下游据此判断这段数据是否带重力前馈。
 """
 
 from __future__ import annotations
@@ -169,6 +170,8 @@ class ActMcapCollector:
         self._identity: dict = {}  # 机器人身份（robot_name / robot_type），set_robot_meta() 设置
         self._pending: dict = {}  # 同步字段（operator / task_name / description ...），set_meta() 设置
         self._state_layout: dict = {}  # 状态 / 实际执行向量的逐维含义，set_state_layout() 设置
+        self._control_layout: dict = {}  # 各执行控制器的控制配置，set_control_layout() 设置
+
         # 当前 episode 的元信息基线（created_at + identity/pending 快照）
         self._meta: dict = {}
         self._start_wall: float | None = None  # 本轮采集开始墙钟时间（duration 兜底）
@@ -201,6 +204,16 @@ class ActMcapCollector:
     def set_state_layout(self, layout: dict | None) -> None:
         """设置状态 / 实际执行向量的逐维含义（机器人侧 ``state_layout()``，env 注入）。"""
         self._state_layout = dict(layout or {})
+
+    def set_control_layout(self, layout: dict | None) -> None:
+        """设置各执行控制器的**控制配置**（机器人侧 ``control_layout()``，env 注入）。
+
+        写进每轮 mcap 的同名 JSON 元信息（``control`` = 逐控制器明细
+        ``{mode, ctrl_mode, role, gravity, mit_profile, mit_params}``）——下游据此
+        判断这段数据是否带重力前馈（``mit+gravity``）或走的是 ``joint`` 通路（不下发 ``t_ff``）。
+        主手（leader）不记录，故明细里只有执行控制器。
+        """
+        self._control_layout = dict(layout or {})
 
     def _image_to_jpeg(self, val) -> bytes:
         """把单帧图像统一成 JPEG bytes（CompressedImage format='jpeg'）。
@@ -513,6 +526,7 @@ class ActMcapCollector:
             "state_dims": self._state_layout.get("state_dims") or [],
             "action_layout": self._state_layout.get("action_layout"),
             "action_dims": self._state_layout.get("action_dims") or [],
+            "control": self._control_layout.get("arms") or {},
             "operator": self._pending.get("operator"),
             "task_name": self._pending.get("task_name"),
             "frames": self._step_count,
@@ -541,6 +555,7 @@ class ActMcapCollector:
           ``frames``（成功完整写入的 qpos/action state 事件数）/ ``size_bytes``（文件字节）/
           ``duration``（秒）/ ``sha256``
           （文件哈希）/ ``created_at``（采集开始时间 ISO）；
+        - 控制配置：``control``（逐执行控制器明细，见 ``set_control_layout()``；主手不记录）；
         - 同步字段：``operator`` / ``task_name`` 未同步以 null 占位（等待 capture sync）；
           其余同步字段（``description`` 等）附加在末尾。
         """
@@ -552,6 +567,7 @@ class ActMcapCollector:
             "state_dims": self._state_layout.get("state_dims") or [],
             "action_layout": self._state_layout.get("action_layout"),
             "action_dims": self._state_layout.get("action_dims") or [],
+            "control": self._control_layout.get("arms") or {},
             "operator": self._pending.get("operator"),
             "task_name": self._pending.get("task_name"),
             "frames": self._step_count,

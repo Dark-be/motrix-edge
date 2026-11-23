@@ -14,11 +14,21 @@
 
 import functools
 import time
+from typing import NamedTuple
 
 import numpy as np
+from config import resolve_config_file
 from pyAgxArm import AgxArmFactory, ArmModel, PiperFW, create_agx_arm_config
 from utils.data_handler import debug_print, set_log_level
 
+from robot.dynamics.gravity import (
+    DEFAULT_ALPHA,
+    DEFAULT_PARAMS_RELATIVE,
+    T_FF_LIMIT_NM,
+    GravityCompensator,
+    load_gravity_params,
+    resolve_arm_config,
+)
 from robot.kinematics import IkResult, PiperKinematics, pose6_to_pose7, pose7_to_pose6, solve_ik
 
 from .arm_controller import ArmController
@@ -27,6 +37,29 @@ from .piper_mit_profiles import DEFAULT_MIT_PROFILE, MitProfile
 # 单个共享 MotrixSim MJCF 模型：位姿→关节解算、关节→位姿正解和下发前裁切共用它。
 # SceneData 按线程隔离，因此双臂的观察线程与控制线程不会共享可变仿真状态。
 _KINEMATICS = PiperKinematics()
+
+
+def _scalar(value) -> float:
+    """取标量（SDK 个别字段是长度 1 的序列；统一成 ``float``）。"""
+    return float(np.asarray(value, dtype=np.float64).reshape(-1)[0])
+
+
+class MotorStateSnapshot(NamedTuple):
+    """控制器组装的一次电机状态读取；不是硬件原子快照。
+
+    ``read_started_s`` / ``read_finished_s`` 使用单调时钟，界定六个 SDK 缓存读取发生的区间；
+    它们不代表 CAN 帧自身的采样时间。位置单位 rad、速度 rad·s⁻¹、力矩 N·m。
+    """
+
+    q: np.ndarray
+    vel: np.ndarray
+    tau: np.ndarray
+    read_started_s: float
+    read_finished_s: float
+
+    @property
+    def read_duration_s(self) -> float:
+        return self.read_finished_s - self.read_started_s
 
 
 def _require_robot(method):
@@ -63,9 +96,11 @@ class PiperController(ArmController):
     ``set_position()`` 继续把米 / 弧度位姿交给 ``move_p()``。它们供既有调用方与现场标定使用；
     新运行时位姿观测 / 目标则用上述同源 FK / IK，不通过 ``move_p`` 下发。
 
-    **缺省无力矩前馈**：``default`` profile 只有 P/D（``t_ref = 0``、``vel_ref = 0``），不补重力 /
-    科氏 / 摩擦，也不做力控——位姿 / 关节目标都会停在 ``τ_gravity / kp`` 附近的平衡点，
-    上位「到位」判定（edge 的 ``settle`` / RPent 的 ``reached``）必须按实测稳态误差设容差。
+    **重力前馈（可选）**：MIT profile 本身缺省只有 P/D（``t_ref = 0``、``vel_ref = 0``），不补
+    重力 / 科氏 / 摩擦；装载 ``robot.gravity`` 后每拍的 ``t_ff`` 改为 ``α·τ̂_g(q_meas)``（仍受固件
+    ±16 N·m 限幅与异常降级）。显式装载全 0 占位参数时 ``t_ff`` 恒为 0，行为与未装载一致；因此
+    ``τ_gravity / kp`` 那条平衡点描述只在**未装载 / 占位 / 降级**时成立。标定与设计见
+    ``wiki/design/robot_pipeline_impedance.md``。
     """
 
     def __init__(self, name="piper_controller"):
@@ -75,8 +110,12 @@ class PiperController(ArmController):
         self.port: str = "can0"
         self.ctrl_mode: str = "mit"  # 下发通路：``mit``（缺省，力矩环）或 ``joint``（SDK 位置速度模式）
         self.mit_profile: MitProfile = DEFAULT_MIT_PROFILE
-        self.role: str = "follower"  # 角色，支持 "leader" 或 "follower"
+        self.role: str = "follower"  # leader / follower / observer（只读，不切模式或使能）
         self._limit_warned: tuple[int, ...] | None = None  # 限位告警去重（同一组超限关节只打一条）
+        # 重力前馈（可选，缺省 None = 纯位置环）：装载见 enable_gravity_compensation()
+        self.gravity: GravityCompensator | None = None
+        self._gravity_warned: str | None = None  # 前馈降级 / 限幅告警去重（同一原因只打一条）
+        self._motor_state_error: str | None = None
 
     def connect(
         self,
@@ -85,34 +124,54 @@ class PiperController(ArmController):
         role: str = "follower",
         firmware: str = PiperFW.V188,
         mit_profile: MitProfile = DEFAULT_MIT_PROFILE,
+        gravity: dict | None = None,
     ):
+        if role not in {"leader", "follower", "observer"}:
+            raise ValueError(f"Unknown Piper role {role!r}; expected leader, follower or observer")
+        if ctrl_mode not in {"mit", "joint"}:
+            raise ValueError(f"Unknown Piper control mode {ctrl_mode!r}; expected mit or joint")
         self.port = port
         self.ctrl_mode = ctrl_mode
         self.mit_profile = mit_profile
 
+        # 配置解析 / 参数装载不依赖 SDK，必须在接触硬件前完成。配置错误应当让启动直接失败，
+        # 而不是在 follower 已切模式并使能后才抛异常。未配置时也清掉旧状态，避免重连沿用前次前馈。
+        self.gravity = None
+        self._gravity_warned = None
+        self._motor_state_error = None
+        if gravity is not None and role == "follower":
+            self.enable_gravity_compensation(gravity)
+
         cfg = create_agx_arm_config(robot=ArmModel.PIPER, firmeware_version=firmware, channel=port)
         self.robot = AgxArmFactory.create_arm(cfg)
-        self.robot.set_joint_limits_enabled(True)
+        try:
+            if role != "observer":
+                self.robot.set_joint_limits_enabled(True)
+                self.gripper = self.robot.init_effector(self.robot.OPTIONS.EFFECTOR.AGX_GRIPPER)
+            self.robot.connect(start_read_thread=True)
+            self.role = role
 
-        self.gripper = self.robot.init_effector(self.robot.OPTIONS.EFFECTOR.AGX_GRIPPER)
-
-        self.robot.connect(start_read_thread=True)
-        self.role = role
-
-        if role == "leader":
-            self.robot.set_leader_mode()
-            debug_print(self.name, f"Connected to Piper on port {port} as LEADER", "INFO")
-        elif role == "follower":
-            self.robot.set_follower_mode()
-            while not self.robot.enable():
-                time.sleep(0.01)
-            debug_print(self.name, f"Connected to Piper on port {port} as FOLLOWER", "INFO")
-        else:
-            debug_print(self.name, f"Connected to Piper on port {port}, ctrl_mode={ctrl_mode}", "INFO")
+            if role == "leader":
+                self.robot.set_leader_mode()
+                debug_print(self.name, f"Connected to Piper on port {port} as LEADER", "INFO")
+            elif role == "follower":
+                self.robot.set_follower_mode()
+                while not self.robot.enable():
+                    time.sleep(0.01)
+                debug_print(self.name, f"Connected to Piper on port {port} as FOLLOWER", "INFO")
+            else:
+                debug_print(self.name, f"Connected to Piper on port {port} as read-only OBSERVER", "INFO")
+        except BaseException:
+            try:
+                self.disconnect()
+            except Exception as cleanup_error:  # noqa: BLE001 保留原始连接异常；句柄仍在，可由上层重试
+                debug_print(self.name, f"Piper connect rollback failed on port {port}: {cleanup_error}", "ERROR")
+            raise
 
     @_require_robot
     def set_leader_mode(self):
         """切换为 Leader（主臂）模式：之后用 get_leader_joint_angles() 读取主臂关节。"""
+        self._require_role_switchable()
         self.robot.set_leader_mode()
         self.role = "leader"
         debug_print(self.name, f"Piper on port {self.port} switched to leader mode", "INFO")
@@ -120,6 +179,7 @@ class PiperController(ArmController):
     @_require_robot
     def set_follower_mode(self):
         """切换为 Follower（从臂）模式：接收总线上 Leader（主臂）的角度用于跟随。"""
+        self._require_role_switchable()
         self.robot.set_follower_mode()
         self.role = "follower"
         debug_print(self.name, f"Piper on port {self.port} switched to follower mode", "INFO")
@@ -134,17 +194,20 @@ class PiperController(ArmController):
 
     @_require_robot
     def move_leader_to_home(self):
+        self._require_writable_connection()
         self.robot.move_leader_to_home()
         debug_print(self.name, "Leader moving to home (0 point)", "INFO")
 
     @_require_robot
     def restore_leader_drag_mode(self):
+        self._require_writable_connection()
         self.robot.restore_leader_drag_mode()
         debug_print(self.name, "Leader restored to zero-gravity drag mode", "INFO")
 
     @_require_robot
     def set_speed_percent(self, percent: int = 100):
         """设置运行速度百分比（位置速度模式 move_j/move_p/move_l/move_c 生效，范围 0~100）。"""
+        self._require_writable_connection()
         self.robot.set_speed_percent(percent)
         debug_print(self.name, f"Set speed percent to {percent}", "INFO")
 
@@ -154,16 +217,18 @@ class PiperController(ArmController):
 
     def disconnect(self):
         if self.robot is not None:
-            self.robot.disconnect()
-            debug_print(self.name, f"Disconnected from Piper on port {self.port}", "INFO")
+            robot = self.robot
+            robot.disconnect()
             self.robot = None
+            self.gripper = None
+            debug_print(self.name, f"Disconnected from Piper on port {self.port}", "INFO")
 
     @_require_robot
     def get_joint(self):
         joint_angles = None
         if self.role == "leader":
             joint_angles = self.robot.get_leader_joint_angles()
-        elif self.role == "follower":
+        elif self.role in {"follower", "observer"}:
             joint_angles = self.robot.get_joint_angles()
 
         if joint_angles is None:
@@ -179,6 +244,46 @@ class PiperController(ArmController):
             debug_print(self.name, "Failed to get flange pose")
             return None
         return np.array(flange_pose.msg)
+
+    @_require_robot
+    def get_motor_state_snapshot(self) -> MotorStateSnapshot | None:
+        """组装一次 6 关节实测 ``q`` / ``vel`` / ``tau``；任一关节拿不到 → ``None``。
+
+        读的是 SDK 后台读取线程已解析好的**缓存帧**（``connect(start_read_thread=True)``），
+        不是请求 / 应答——所以可以在控制拍里每拍取（``get_motor_states(i).msg.torque``，i 从 1 起）。
+        SDK 没有在本项目中暴露六关节原子帧或各帧时间戳，因此这里只保证六次缓存读取均成功，
+        并用单调时钟记录整个读取区间；不会把它宣称为硬件同拍。重力前馈与后续力矩观测都应
+        复用这个控制器边界，标定脚本也不再自己访问 SDK。
+        """
+        q = np.zeros(6, dtype=np.float64)
+        vel = np.zeros(6, dtype=np.float64)
+        tau = np.zeros(6, dtype=np.float64)
+        read_started_s = time.monotonic()
+        try:
+            for index in range(6):
+                state = self.robot.get_motor_states(index + 1)
+                if state is None:
+                    raise RuntimeError(f"J{index + 1} state unavailable")
+                q[index] = _scalar(state.msg.position)
+                vel[index] = _scalar(state.msg.velocity)
+                tau[index] = _scalar(state.msg.torque)
+            if not all(np.all(np.isfinite(values)) for values in (q, vel, tau)):
+                raise ValueError("motor state contains non-finite values")
+        except Exception as exc:  # noqa: BLE001 SDK / 缓存帧异常属于可恢复的单拍读失败
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._motor_state_error:
+                self._motor_state_error = reason
+                debug_print(self.name, f"Failed to read motor states: {reason}", "WARNING")
+            return None
+        read_finished_s = time.monotonic()
+        self._motor_state_error = None
+        return MotorStateSnapshot(
+            q=q,
+            vel=vel,
+            tau=tau,
+            read_started_s=read_started_s,
+            read_finished_s=read_finished_s,
+        )
 
     # ---- 运动学转换（**静态纯函数**，无实例状态；robot 层调用）------------------------
     @staticmethod
@@ -221,6 +326,7 @@ class PiperController(ArmController):
         新运行时应先用 ``pose_to_joint()`` 解算，再走 ``set_joint()``；该包装仅为不破坏既有
         控制器调用方。SDK 自己负责位姿范围校验与运动模式切换。
         """
+        self._require_motion_connection()
         values = np.asarray(pose, dtype=np.float64).reshape(-1)
         if values.size != 6 or not np.all(np.isfinite(values)):
             raise ValueError(f"{self.name}: pose must contain six finite values in metres/radians")
@@ -248,8 +354,8 @@ class PiperController(ArmController):
     def set_joint(self, joint: np.ndarray, torque_ff: np.ndarray | None = None) -> np.ndarray:
         """下发关节命令（MIT：``p_des`` + 固定 ``kp`` / ``kd``）。
 
-        ``torque_ff`` = 可选的**前馈力矩**（6 维，Nm）：不传则用 MIT 配置的 ``t_ref``（当前为 0）——
-        本控制器不自己算力矩（位置环的 ``kp`` / ``kd`` 抵抗外部作用）。
+        ``torque_ff`` = 可选的**前馈力矩**（6 维，Nm）：显式传入优先；不传则用**重力前馈**
+        （已装载时每拍取实测 ``q`` 算 ``α·τ̂_g(q)``），两者都没有则用 MIT 配置的 ``t_ref``（= 0）。
         新运行时关节链路与 ``move_p`` 无关（``move_mit`` 与 ``move_j`` / ``move_p`` 是 SDK 的互斥
         运动模式，不应与仅供旧调用方使用的 ``set_pose()`` 兼容入口交替下发）。
 
@@ -261,11 +367,15 @@ class PiperController(ArmController):
         输入会先规范化为 float64 副本，避免整型动作在软限位裁切时截断浮点边界。
         返回值是经过软限位裁切、实际交给 SDK 的关节命令。
         """
+        self._require_motion_connection()
         joint = np.asarray(joint, dtype=np.float64).reshape(-1)
         if joint.shape[0] != 6:
             raise ValueError(f"{self.name}: set_joint() input size must be 6")
         if not np.all(np.isfinite(joint)):
             raise ValueError(f"{self.name}: refusing non-finite joint target")
+        if torque_ff is None and self.gravity is not None and self.gravity.active and self.ctrl_mode == "mit":
+            # 重力前馈：只有真正生效时才覆盖 profile.t_ref；异常时本拍前馈降级为 0。
+            torque_ff = self._gravity_torque_ff()
         if torque_ff is not None:
             torque_ff = np.asarray(torque_ff, dtype=np.float64).reshape(-1)
             if torque_ff.shape[0] != 6:
@@ -294,7 +404,6 @@ class PiperController(ArmController):
                     kd=params.kd,
                     t_ff=params.t_ref if torque_ff is None else float(torque_ff[i]),
                 )
-
         elif self.ctrl_mode == "joint":
             self.robot.move_j(joint.tolist())
         else:
@@ -321,6 +430,121 @@ class PiperController(ArmController):
             "WARNING",
         )
 
+    # ---- 重力前馈（可选：t_ff = α·τ̂_g(q_meas)，见 wiki/design/robot_pipeline_impedance.md）----
+    def enable_gravity_compensation(self, section: dict | None) -> bool:
+        """按 ``robot.gravity`` 配置装载重力前馈。
+
+        配置形状或数值非法时立即抛出 ``ValueError``，避免带着错误安全参数启动；参数文件缺失、
+        不兼容或无法读取时才降级为「无前馈」并告警一条。
+
+        配置形状（``robot.gravity``；同型号 Piper 可共享一份参数，需要更高精度时再逐臂覆盖）：
+
+        - ``enabled``（缺省 true）、``alpha``（缺省 1.0）、``t_ff_limit``（缺省 16 N·m，只能收紧）；
+        - ``params``：参数文件路径（相对配置目录）；可写成字符串（各臂共用）或
+          ``{<臂名>: 路径, default: 路径}``（逐臂覆盖）；缺省 ``gravity/piper_6dof.json``；
+        - ``arms.<控制器名>``：该臂的覆盖（如 ``arms.left.params``）。
+
+        返回是否装载了模型（**显式提供的全 0 占位参数也返回 True**，但
+        ``GravityCompensator.active`` 为 False）。随包参数是实机标定产物（秩不足，采样域内可用）；
+        缺文件或模型不匹配会直接禁用前馈，不会自动选择另一份占位文件。
+        """
+        self.gravity = None
+        resolved = resolve_arm_config(section, self.name)
+        if not resolved["enabled"]:
+            debug_print(self.name, "重力前馈未启用（robot.gravity.enabled = false）：t_ff 恒为 0", "INFO")
+            return False
+        alpha = resolved.get("alpha", DEFAULT_ALPHA)
+        limit = resolved.get("t_ff_limit", T_FF_LIMIT_NM)
+        if limit > T_FF_LIMIT_NM:
+            debug_print(
+                self.name,
+                f"重力前馈上限配置 {limit:g} N·m > 固件限幅 {T_FF_LIMIT_NM:g} N·m，已收紧到固件限幅",
+                "WARNING",
+            )
+        params_name = resolved.get("params", DEFAULT_PARAMS_RELATIVE)
+        try:
+            path = resolve_config_file(params_name)
+        except ValueError as exc:
+            raise ValueError(f"robot.gravity.params 路径不合法：{params_name!r}") from exc
+        except Exception as exc:  # noqa: BLE001 参数缺失属于可恢复的装载失败
+            debug_print(self.name, f"重力前馈未启用（参数装载失败：{exc}）：t_ff 恒为 0", "WARNING")
+            return False
+        try:
+            model = load_gravity_params(path, source_name=params_name)
+        except Exception as exc:  # noqa: BLE001 参数不可用不是致命错误：不装前馈也要能跑
+            debug_print(self.name, f"重力前馈未启用（参数装载失败：{exc}）：t_ff 恒为 0", "WARNING")
+            return False
+        self.gravity = GravityCompensator(model, alpha=alpha, limit=limit, enabled=True)
+        debug_print(
+            self.name,
+            f"重力前馈已装载：{model.describe()}；α={self.gravity.alpha:g}，限幅 ±{self.gravity.limit:g} N·m",
+            "WARNING" if model.is_placeholder else "INFO",
+        )
+        return True
+
+    # ---- 控制模式（采集 JSON 的单一出处：BaseRobot.control_layout() 取它）--------------------
+    @property
+    def control_mode(self) -> str:
+        """本控制器的控制模式：``read_only`` / ``joint`` / ``mit+gravity`` / ``mit``。
+
+        **先判通路再判前馈**：``joint`` 走 ``move_j``、**不下发 ``t_ff``**（重力前馈在该通路
+        不生效），所以不能只看是否装载了重力模型。``read_only`` = 主手或 observer，从不由
+        ``set_joint`` 下发——采集 JSON 只记录执行控制器（主手不入表，见
+        ``BaseRobot.control_layout()``）。
+        """
+        if self.role in {"leader", "observer"}:
+            return "read_only"
+        if self.ctrl_mode == "joint":
+            return "joint"
+        if self.gravity is not None and self.gravity.active:
+            return "mit+gravity"
+        return "mit"
+
+    @property
+    def control_detail(self) -> dict:
+        """控制模式明细（→ 采集 JSON 的 ``control``）：模式 + 通路 + 角色 + 前馈决策依据。
+
+        ``gravity`` 只报可复现的静态配置事实，不把运行期诊断计数写进 episode 元信息。
+        """
+        return {
+            "mode": self.control_mode,
+            "ctrl_mode": self.ctrl_mode,
+            "role": self.role,
+            "mit_profile": self.mit_profile.name if self.ctrl_mode == "mit" else None,
+            "mit_params": self.mit_profile.params() if self.ctrl_mode == "mit" else None,
+            "gravity": None
+            if self.gravity is None
+            else {
+                "active": self.gravity.active,
+                "alpha": self.gravity.alpha,
+                "limit_nm": self.gravity.limit,
+                "params": self.gravity.model.source_name,
+                "placeholder": self.gravity.model.is_placeholder,
+            },
+        }
+
+    def _gravity_torque_ff(self) -> np.ndarray:
+        """取本拍重力前馈（6 维，N·m）。
+
+        本方法只在补偿器生效时调用；读数不可用或模型异常时返回全 0，
+        本拍退回纯位置环并告警一条（同一原因只打一条）。
+        """
+        assert self.gravity is not None and self.gravity.active
+        states = self.get_motor_state_snapshot() if self.robot is not None else None
+        tau = self.gravity.note_failure("电机状态不可用") if states is None else self.gravity.torque(states.q)
+        self._warn_gravity_note()
+        return tau
+
+    def _warn_gravity_note(self) -> None:
+        """前馈降级 / 限幅时告警一条（**只在原因变化时**打印，30 Hz 不刷屏）。"""
+        assert self.gravity is not None
+        note = self.gravity.last_note
+        if note == self._gravity_warned:
+            return
+        self._gravity_warned = note
+        if note is not None:
+            debug_print(self.name, f"重力前馈：{note}", "WARNING")
+
     @_require_robot
     def set_gripper(self, gripper: float):
         """下发夹爪目标：入参为归一化开合度 [0, 1]（越界裁切，policy 输出无界属常态）。
@@ -328,6 +552,7 @@ class PiperController(ArmController):
         ``move_gripper_m`` 取米（行程 0.1 m）→ 归一化值 / 10；与 ``get_gripper`` 的
         ``* 10`` 互为逆变换。
         """
+        self._require_motion_connection()
         gripper = float(gripper)
         if not np.isfinite(gripper):
             raise ValueError("gripper target must be finite")
@@ -335,9 +560,21 @@ class PiperController(ArmController):
         self.gripper.move_gripper_m(gripper / 10)
         debug_print(self.name, f"set gripper to {gripper}", "DEBUG")
 
+    def _require_motion_connection(self) -> None:
+        if self.role != "follower":
+            raise RuntimeError(f"{self.name}: {self.role} connection is read-only")
+
+    def _require_writable_connection(self) -> None:
+        if self.role == "observer":
+            raise RuntimeError(f"{self.name}: observer connection is read-only")
+
+    def _require_role_switchable(self) -> None:
+        if self.role == "observer":
+            raise RuntimeError(f"{self.name}: observer connection cannot switch hardware roles; reconnect instead")
+
     @_require_robot
     def emergency_stop(self):
-        """硬件急停（断电 e-stop）：**当前无调用方**（safe_stop 是软停），保留待后续接入。"""
+        """硬件急停（断电 e-stop）：安全例外，observer 也允许触发；当前无调用方，保留待后续接入。"""
         self.robot.electronic_emergency_stop()
 
 

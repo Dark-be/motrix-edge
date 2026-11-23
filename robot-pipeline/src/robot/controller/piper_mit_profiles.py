@@ -36,7 +36,7 @@ class MitJointParams:
     t_ref: float
 
     def as_dict(self) -> dict[str, float]:
-        """逐关节参数的普通字典（预留给后续采集元信息，本 MR 不落盘）。"""
+        """逐关节参数的普通字典，供控制配置元信息序列化。"""
         return {field: getattr(self, field) for field in MIT_FIELDS}
 
 
@@ -48,13 +48,13 @@ class MitProfile:
     joints: tuple[MitJointParams, ...]
 
     def params(self) -> list[dict[str, float]]:
-        """六关节最终值（预留给后续采集元信息，本 MR 不落盘）。"""
+        """六关节最终值，作为采集元信息中的 MIT 参数快照。"""
         return [joint.as_dict() for joint in self.joints]
 
 
 # MIT 位置环缺省参数：**只有 P/D**（``kp`` / ``kd``），``t_ref = 0`` = **无力矩前馈**、
-# ``vel_ref = 0`` ——即不补重力 / 科氏 / 摩擦，也不做力控；所以关节会停在
-# ``τ_gravity / kp`` 附近的平衡点（“设定什么关节就是什么关节”并不成立）。上位任何
+# ``vel_ref = 0`` ——档案自身不补重力 / 科氏 / 摩擦，也不做力控；仅在重力参数未装载、全零占位
+# 或异常降级为 ``t_ff = 0`` 时，关节才会停在 ``τ_gravity / kp`` 附近的平衡点。上位任何
 # 「到位」判定（edge 的 ``settle`` / RPent 的 ``reached``）都得按**实测稳态误差**设容差。
 # 自定义 profile 可改这些值；上面这条平衡点描述只在 ``default``（或其数值等价档案）下成立。
 DEFAULT_MIT_PROFILE = MitProfile(

@@ -201,8 +201,9 @@ robot:
                 - { vel_ref: 0.0, kp: 1.0, kd: 0.3, t_ref: 0.0 }
 ```
 
-解析结果保留档案名与六关节最终值（`MitProfile.name` / `MitProfile.joints`）；`MitProfile.params()`
-是留给后续采集元信息的字典视图，本功能暂不写 episode 元信息。
+解析结果保留档案名与六关节最终值（`MitProfile.name` / `MitProfile.joints`）；采集时会把
+`MitProfile.params()` 的六关节字典视图写入 `control.<执行臂>.mit_params`，并在
+`control.<执行臂>.mit_profile` 记录档案名。
 
 **硬件接线参数**也在此段描述（现场接线不同时只改这里，无需改代码）：
 
