@@ -84,7 +84,7 @@ class CommandResult:
 | `infer rollout`           | `mode?`           | 任务级 | 单步（缺省）/ 持续（continuous）推理                                        | none |
 | `infer rollout stop`      | —                 | 任务级 | 停止持续推理，保留会话与策略连接                                            | none |
 | `infer connect`           | —                 | 任务级 | 连接 + **启动异步预热**（prepare + 取一块丢弃，不下发动作；立即回执，幂等） | none |
-| `capture sync`            | `meta`            | 任务级 | 同步采集元信息（JSON，`--meta`）到机器人进程（采集会话内消费）              | none |
+| `capture sync`            | `meta`            | 任务级 | 同步采集元信息（JSON，`--meta`）到机器人进程（采集或推理会话内消费）        | none |
 | `capture meta list`       | `key`（可选）     | 配置级 | 列出采集元信息选项（全部分类或某分类）                                      | none |
 | `capture meta add`        | `key, value`      | 配置级 | 新增采集元信息选项（分类不存在则创建；重复 → rejected）                     | none |
 | `capture meta edit`       | `key, old, new`   | 配置级 | 重命名采集元信息选项（不存在 → rejected）                                   | none |

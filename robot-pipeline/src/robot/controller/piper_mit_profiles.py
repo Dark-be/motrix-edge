@@ -36,7 +36,7 @@ class MitJointParams:
     t_ref: float
 
     def as_dict(self) -> dict[str, float]:
-        """逐关节参数的普通字典，供控制配置元信息序列化。"""
+        """逐关节参数的普通字典，供 episode 控制快照落盘。"""
         return {field: getattr(self, field) for field in MIT_FIELDS}
 
 
@@ -48,7 +48,7 @@ class MitProfile:
     joints: tuple[MitJointParams, ...]
 
     def params(self) -> list[dict[str, float]]:
-        """六关节最终值，作为采集元信息中的 MIT 参数快照。"""
+        """六关节最终值，供 episode 控制快照落盘。"""
         return [joint.as_dict() for joint in self.joints]
 
 

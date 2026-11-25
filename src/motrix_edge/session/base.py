@@ -101,6 +101,9 @@ class BaseSession:
         # 进程内单实例——节点注入同一份（与 /v1/captures/meta 共用同一把锁）；
         # 缺省 None 表示会话自行按需创建，测试可注入临时 store。
         self.capture_meta_store = capture_meta_store or CaptureMetaStore()
+        # 仅在机器人进程确认 capture sync 后更新；录制门槛基于本会话成功同步的元信息。
+        self._synced_capture_meta: dict = {}
+        self._recording = False
         # 退出命令（session quit）：submit 通道命令由节点任务结束后补发回执
         self.exit_command = None
         # 外部请求停止标志（node 失联 ERROR 时终止仍在运行的任务线程用）
@@ -121,6 +124,48 @@ class BaseSession:
     def session_finish(self):
         """释放资源（节点释放会话时调用）。"""
         pass
+
+    def _record_capture_sync(self, meta: dict) -> None:
+        """记录机器人进程已确认的同步字段；分次同步与 collector 的合并行为一致。"""
+        self._synced_capture_meta.update(meta)
+
+    @staticmethod
+    def _has_recording_task(meta: dict) -> bool:
+        operator = meta.get("operator")
+        task_name = meta.get("task_name")
+        has_operator = isinstance(operator, str) and any(
+            name.strip() for name in operator.replace("，", ",").split(",")
+        )
+        has_task = isinstance(task_name, str) and bool(task_name.strip())
+        return has_operator and has_task
+
+    def _require_capture_sync_task(self, cmd, meta: dict) -> bool:
+        """录制期间的增量同步不得清空当前 episode 的必填任务字段。"""
+        if not self._recording or self._has_recording_task({**self._synced_capture_meta, **meta}):
+            return True
+        self._reply(
+            cmd,
+            CommandResult(
+                status="rejected",
+                error="capture sync cannot clear operator or task_name while recording",
+                code=ErrorCode.CONFLICT,
+            ),
+        )
+        return False
+
+    def _require_recording_task(self, cmd) -> bool:
+        """Loop v1 的采集人和任务名都已同步，才允许打开一轮录制。"""
+        if self._has_recording_task(self._synced_capture_meta):
+            return True
+        self._reply(
+            cmd,
+            CommandResult(
+                status="rejected",
+                error="recording requires capture sync with non-empty operator and task_name",
+                code=ErrorCode.CONFLICT,
+            ),
+        )
+        return False
 
     def safe_stop(self):
         """安全停止（幂等、失败安全）：委托给机器人适配器的 safe_stop；无适配器时 no-op。"""

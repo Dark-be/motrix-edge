@@ -16,6 +16,7 @@
 
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -952,6 +953,7 @@ def test_env_start_injects_connected_control_layout_into_collector_metadata(tmp_
 
     robot = ControlRobot()
     env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    assert env._collector.meta["control"] == {}
 
     thread = SimpleNamespace(start=lambda: None, join=lambda timeout: None)
     monkeypatch.setattr("env.base_env.threading.Thread", lambda **_kwargs: thread)
@@ -978,6 +980,86 @@ def test_control_layout_uses_controller_names_for_arm_keys():
     }
 
     assert robot.control_layout()["arms"] == {"left": {"mode": "mit+gravity", "role": "follower"}}
+
+
+def test_control_layout_records_execution_controllers_only():
+    robot = _SingleArmRobot()
+    robot.controllers = {
+        "follower": SimpleNamespace(
+            control_detail={"mode": "mit", "ctrl_mode": "mit", "role": "follower", "gravity": None}
+        ),
+        "leader": SimpleNamespace(
+            control_detail={"mode": "read_only", "ctrl_mode": "mit", "role": "leader", "gravity": None}
+        ),
+    }
+
+    assert robot.control_layout() == {
+        "arms": {
+            "follower": {"mode": "mit", "ctrl_mode": "mit", "role": "follower", "gravity": None},
+        },
+    }
+
+
+def test_collector_writes_dev_episode_metadata_schema(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    layout = _SingleArmRobot().state_layout()
+    control = {
+        "arms": {
+            "follower": {
+                "mode": "mit",
+                "ctrl_mode": "mit",
+                "role": "follower",
+                "mit_profile": "default",
+                "mit_params": [{"vel_ref": 0.0, "kp": 6.0, "kd": 0.8, "t_ref": 0.0}],
+                "gravity": None,
+            }
+        },
+    }
+    collector.set_robot_meta(robot_name="piper_001", robot_type="single_piper")
+    collector.set_state_layout(layout)
+    collector.set_control_layout(control)
+    collector.set_meta(
+        {
+            "operator": " 张三， 李四 ",
+            "task_name": "桌面整理",
+            "description": "演示",
+        }
+    )
+    collector.set_recording_summary(
+        {
+            "accepted": {"state": 12, "meta": 1},
+            "dropped": {"image:head": 2, "meta": 1, "state": 0},
+        }
+    )
+    collector._meta = {"created_at": "2026-11-26T12:00:00"}
+    episode = tmp_path / "episode.mcap"
+    episode.write_bytes(b"not-a-real-mcap")
+
+    meta = json.loads(collector._write_meta_json(episode).read_text(encoding="utf-8"))
+
+    assert meta == {
+        "schema_version": 1,
+        "robot": {"name": "piper_001", "type": "single_piper"},
+        "task": {"operator": "张三,李四", "task_name": "桌面整理", "description": "演示"},
+        "created_at": "2026-11-26T12:00:00",
+        "duration_s": 0.0,
+        "vector_layout": {"space": "joint", "dims": layout["state_dims"]},
+        "signal_layouts": {},
+        "control": control["arms"],
+        "action_semantics": "submitted_command",
+        "dropped": {"image:head": 2},
+        "sha256": collector._sha256(episode),
+    }
+
+
+def test_collector_rejects_unserializable_control_metadata_before_creating_mcap(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.set_control_layout({"arms": {"follower": {"mode": object()}}})
+
+    with pytest.raises(TypeError):
+        collector.start()
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_observe_during_successful_control_update_uses_previous_complete_snapshot(tmp_path, monkeypatch):
@@ -1017,6 +1099,67 @@ def test_capture_end_finishes_episode_without_valid_state(tmp_path):
 
     assert collector.finish_calls == 1
     assert env._episode_open is False
+
+
+def test_capture_sync_after_end_in_same_observe_tick_keeps_ended_episode_meta(tmp_path):
+    robot = _SingleArmRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    robot.sample_state()
+    env.robot_capture_sync({"operator": "张三", "task_name": "巡检"})
+    env.robot_capture_start()
+    env.step_observe()
+
+    env.robot_capture_end()
+    env.robot_capture_sync({"operator": ""})
+    env.step_observe()
+    env._recorder.finish()
+
+    metadata = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+    assert metadata["task"]["operator"] == "张三"
+
+
+def test_capture_end_sync_start_in_same_observe_tick_separates_episodes(tmp_path):
+    robot = _SingleArmRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    robot.sample_state()
+    env.robot_capture_sync({"operator": "张三", "task_name": "第一轮"})
+    env.robot_capture_start()
+    env.step_observe()
+
+    env.robot_capture_end()
+    env.robot_capture_sync({"operator": "李四", "task_name": "第二轮"})
+    env.robot_capture_start()
+    env.step_observe()
+    for _ in range(50):
+        if env._episode_open:
+            break
+        time.sleep(0.01)
+        env.step_observe()
+    assert env._episode_open
+
+    env.robot_capture_end()
+    env.step_observe()
+    env._recorder.finish()
+    tasks = [json.loads(path.read_text(encoding="utf-8"))["task"] for path in tmp_path.glob("*.json")]
+    assert sorted(tasks, key=lambda task: task["task_name"]) == [
+        {"operator": "张三", "task_name": "第一轮"},
+        {"operator": "李四", "task_name": "第二轮"},
+    ]
+
+
+def test_capture_end_then_cancel_in_same_observe_tick_discards_episode(tmp_path):
+    robot = _SingleArmRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    robot.sample_state()
+    env.robot_capture_start()
+    env.step_observe()
+
+    env.robot_capture_end()
+    env.robot_capture_cancel()
+    env.step_observe()
+    env._recorder.cancel()
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_capture_cancel_discards_episode_without_valid_state(tmp_path):

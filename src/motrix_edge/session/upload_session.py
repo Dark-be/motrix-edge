@@ -60,25 +60,20 @@ class UploadSession:
     _SELECTABLE_STATES = {"ready", "pending", "failed"}
 
     # ---- 元信息 schema：JSON 描述文件的已知字段 → (类型, 描述) -----------------
-    # 类型：str / int / float / list / dict；类型不符或缺省 → meta 中该字段为 None（不判 invalid）。
+    # 类型：str / int / float / dict；类型不符或缺省 → meta 中该字段为 None（不判 invalid）。
     # 新增已知字段只需在此加一行。
     METADATA_SCHEMA: dict[str, tuple[str, str]] = {
-        "relative_path": ("str", "相对路径"),
-        "robot_name": ("str", "机器人名称"),
-        "robot_type": ("str", "机器人类型"),
-        "state_layout": ("str", "状态向量布局"),
-        "state_dims": ("list", "状态向量逐维含义"),
-        "action_layout": ("str", "实际执行向量布局"),
-        "action_dims": ("list", "实际执行向量逐维含义"),
-        "signal_layouts": ("dict", "仅录制信号逐维含义"),
-        "control": ("dict", "逐执行臂控制配置"),
-        "operator": ("str", "采集员"),
-        "task_name": ("str", "任务名称"),
-        "frames": ("int", "帧数"),
-        "size_bytes": ("int", "数据大小（字节）"),
-        "duration": ("float", "时长（秒）"),
+        "schema_version": ("int", "episode 元信息版本"),
+        "robot": ("dict", "机器人身份"),
+        "task": ("dict", "任务与采集员信息"),
         "sha256": ("str", "数据 SHA-256"),
         "created_at": ("str", "创建时间"),
+        "duration_s": ("float", "时长（秒）"),
+        "vector_layout": ("dict", "状态/动作向量逐维含义"),
+        "signal_layouts": ("dict", "仅录制信号逐维含义"),
+        "control": ("dict", "逐执行控制器配置"),
+        "action_semantics": ("str", "action 话题语义"),
+        "dropped": ("dict", "未落盘事件计数"),
     }
 
     def __init__(self, base_cfg: dict | None = None, allowed_roots=None):
@@ -441,7 +436,7 @@ class UploadSession:
     def _extract_metadata(cls, content: dict | None) -> tuple[dict, dict]:
         """按 schema 提取结构化字段并归一化类型；未知字段保留在 metadata_unknown。
 
-        - ``meta``：已知字段（类型归一化：int / float / str / list / dict）；JSON 缺失或类型不符的
+        - ``meta``：已知字段（类型归一化：int / float / str / dict）；JSON 缺失或类型不符的
           schema 字段补 ``None``（可空，不判 invalid），前端可稳定遍历。
         - ``metadata_unknown``：schema 未识别的原始字段（向前兼容新数据）。
         """
@@ -458,19 +453,14 @@ class UploadSession:
             if value is None:
                 meta[key] = None
                 continue
-            try:
-                if kind == "int":
-                    meta[key] = int(value)
-                elif kind == "float":
-                    meta[key] = float(value)
-                elif kind == "list":
-                    meta[key] = value if isinstance(value, list) else None
-                elif kind == "dict":
-                    meta[key] = value if isinstance(value, dict) else None
-                else:
-                    meta[key] = str(value)
-            except (TypeError, ValueError):
-                meta[key] = None  # 类型不符 → 可空
+            if kind == "int":
+                meta[key] = value if isinstance(value, int) and not isinstance(value, bool) else None
+            elif kind == "float":
+                meta[key] = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+            elif kind == "dict":
+                meta[key] = value if isinstance(value, dict) else None
+            else:
+                meta[key] = value if isinstance(value, str) else None
         for key in cls.METADATA_SCHEMA:  # 补齐缺失字段为 None
             meta.setdefault(key, None)
         return meta, unknown

@@ -212,7 +212,7 @@ class FakeRobotAdapter(RobotAdapter):
 
     def sync_capture_meta(self, meta) -> None:
         """同步采集元信息到进程（保存一轮数据时附加）。"""
-        self.capture_meta = dict(meta or {})
+        self.capture_meta.update(meta or {})
 
     # -- 复位 / 安全停止 -------------------------------------------------------
     def reset(self) -> None:

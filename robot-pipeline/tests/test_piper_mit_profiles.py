@@ -14,6 +14,10 @@
 
 """Piper MIT profile 配置解析的纯单元测试。"""
 
+import importlib
+import sys
+from types import ModuleType, SimpleNamespace
+
 import pytest
 from robot.controller.piper_mit_profiles import DEFAULT_MIT_PROFILE, resolve_mit_profiles
 
@@ -79,3 +83,56 @@ def test_integer_parameters_are_accepted_and_normalized_to_float():
     params = resolved["follower"].joints[0]
     assert (params.kp, params.kd) == (2.0, 1.0)
     assert isinstance(params.kp, float)
+
+
+def test_piper_control_detail_records_resolved_profile_without_gravity(monkeypatch):
+    previous_sdk = sys.modules.get("pyAgxArm")
+    sdk = ModuleType("pyAgxArm")
+    sdk.AgxArmFactory = SimpleNamespace()
+    sdk.ArmModel = SimpleNamespace(PIPER="piper")
+    sdk.PiperFW = SimpleNamespace(V188="v188")
+    sdk.create_agx_arm_config = lambda **kwargs: kwargs
+    sys.modules["pyAgxArm"] = sdk
+    try:
+        controller_module = importlib.import_module("robot.controller.piper_controller")
+        controller = controller_module.PiperController("test")
+
+        detail = controller.control_detail
+
+        assert detail["mode"] == detail["ctrl_mode"] == "mit"
+        assert detail["role"] == "follower"
+        assert detail["mit_profile"] == "default"
+        assert detail["mit_params"] == controller.mit_profile.params()
+        assert detail["gravity"] is None
+
+        arm = SimpleNamespace(
+            OPTIONS=SimpleNamespace(EFFECTOR=SimpleNamespace(AGX_GRIPPER="gripper")),
+            set_joint_limits_enabled=lambda _enabled: None,
+            init_effector=lambda _kind: object(),
+            connect=lambda **_kwargs: None,
+            set_follower_mode=lambda: None,
+            enable=lambda: True,
+        )
+        monkeypatch.setattr(controller_module, "AgxArmFactory", SimpleNamespace(create_arm=lambda _cfg: arm))
+        monkeypatch.setattr(controller_module, "create_agx_arm_config", lambda **kwargs: kwargs)
+        custom = resolve_mit_profiles(
+            {"mit": {"profile": "custom", "profiles": {"custom": _profile(kp=2.5, kd=0.3)}}},
+            ("follower",),
+        )["follower"]
+        controller.connect(mit_profile=custom)
+        assert controller.control_detail["mit_profile"] == "custom"
+        assert controller.control_detail["mit_params"] == custom.params()
+
+        controller.role = "leader"
+        assert controller.control_detail["mode"] == "read_only"
+
+        controller.role = "follower"
+        controller.ctrl_mode = "joint"
+        assert controller.control_detail["mode"] == "joint"
+        assert controller.control_detail["mit_profile"] is None
+        assert controller.control_detail["mit_params"] is None
+    finally:
+        if previous_sdk is None:
+            sys.modules.pop("pyAgxArm", None)
+        else:
+            sys.modules["pyAgxArm"] = previous_sdk

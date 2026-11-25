@@ -30,7 +30,7 @@ class BasePolicyClient:
         self.policy_config = policy_config or {}
         self.server_metadata: dict = {}
         # 文本指令（prompt）：**仅语言条件策略（``requires_prompt=True``，如 openpi）使用**——
-        # 推理前必须非空（InferSession 门控），录制 rollout 时作 episode 的 task_name。
+        # 推理前必须非空（InferSession 门控）；录制任务名由 capture sync 单独同步。
         # 非语言条件策略（lerobot-act）不使用 prompt：保持 None，不参与门控、不下发。
         # 运行时经 ``infer prompt <text>`` 更新。
         self.prompt = None

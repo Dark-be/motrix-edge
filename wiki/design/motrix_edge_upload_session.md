@@ -9,7 +9,7 @@
 ## 目标与边界
 
 -   支持配置默认目录，并允许 HTTP 创建请求覆盖目录；缺省目录回退链为：请求 `folder_path` → **adapter 数据目录**（`node.capture_status.data_dir`，与 `GET /v1/captures` 同源）→ `upload.data_dir` 配置。
--   以同名 `.mcap` / `.json` 文件的 stem 作为 episode 标识。
+-   以文件名 stem 作为 episode 标识，例如 `episode_0.mcap` 与 `episode_0.json` 配成一个 episode。
 -   JSON 描述文件按 **schema 单点定义**提取为结构化 `meta` 字段（见下节）；未知字段保留在 `metadata_unknown`，原始 JSON 保留在 `metadata_content`（向前兼容）。
 -   缺少配对文件、JSON 无法解析或 JSON 顶层不是对象时，该 episode 进入 `invalid`，扫描仍继续。
 -   选择按 episode 标识处理，不按目录文件行号处理。
@@ -18,12 +18,17 @@
 
 ## 元信息解析（schema 驱动）
 
--   与 MCAP 同名的 JSON 描述文件的已知字段由 [`UploadSession.METADATA_SCHEMA`](../../src/motrix_edge/session/upload_session.py) 单点定义：`字段名 → (类型, 描述)`；新增字段只需在 schema 加一行，解析与前端展示自动跟随。
+-   与 MCAP 同名的 JSON 描述文件（`<episode_id>.json`）的已知字段由
+    [`UploadSession.METADATA_SCHEMA`](../../src/motrix_edge/session/upload_session.py) 单点定义：
+    `字段名 → (类型, 描述)`；当前对齐 episode JSON v1，新增字段只需在 schema 加一行。
 -   **字段名的权威在写侧**：这些字段由 robot-pipeline 的 `ActMcapCollector`（`finish()` 写同名 `.json`）
     产出；本 schema 只是读取侧的投影——改名 / 新增字段时**两侧一起改**（读取 schema 与 collector 的
     `_write_meta_json`），未识别的字段会落到 `metadata_unknown` 不会丢。
--   按 schema 归一化类型；缺省或类型不符的字段可空（不判 invalid），仅 JSON 损坏 / 顶层非对象 /
-    配对缺失才 `invalid`。
+-   旧版扁平 JSON 仍保留在 `metadata_content` / `metadata_unknown`；结构化 `meta` 按 v1 投影，
+    因此旧文件的任务、时长等字段在该投影中为空。
+-   类型归一化：`schema_version` → `int`，`duration_s` → `float`，各结构段保留 JSON `dict`，
+    文本字段 → `str`；缺省或类型不符的字段可空（不判 invalid），仅
+    JSON 损坏 / 顶层非对象 / 配对缺失才 `invalid`。
 -   解析产物三份：
     -   `meta`：结构化已知字段（前端展示用）。
     -   `metadata_unknown`：schema 未识别的原始字段（向前兼容新数据）。
@@ -33,7 +38,7 @@
 
 每个 episode 返回：
 
--   `episode_id`：配对文件的 stem。
+-   `episode_id`：文件 stem，例如 `episode_0`。
 -   `status`：`ready`、`invalid`、`pending`、`uploading` 或 `succeeded` / `failed`——**本版本只有前两个
     可达**（未配置 `upload.endpoint` 时 `enqueue` / `retry` 直接 `501`），后几个为后续 uploader 预留。
 -   `mcap` / `metadata`：文件存在性、绝对路径、大小、修改时间、SHA-256。

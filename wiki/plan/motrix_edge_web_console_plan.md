@@ -27,6 +27,9 @@ webrtc）。纯前端、零后端改动。功能完整落地后删除本文档�
 -   [ ] 会话控制 + 信号按钮（采集：进入 / 退出 / 采集开始 / 采集结束；推理：进入 / 连接 /
         推理一步 / 持续推理 / 停止推理 / 录制开始 / 录制结束 / 退出）+ 顶部全局急停，
         按钮标注底层命令；状态轮询 `GET /v1/captures` + `GET /v1/health`
+-   [ ] [#131 控制台适配](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：采集面板先同步非空采集人和任务名，再允许开始录制；推理面板录制前显式同步任务信息。
+-   [ ] [#131 控制台适配](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：上传面板按 episode JSON v1 的结构化 `meta` 展示，旧扁平侧车缺失的结构化字段显示为空。
+-   [ ] [#131 发布顺序](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：控制台适配先于或同步于新版 Edge 服务端发布。
 -   [ ] WebRTC 视频：`POST /v1/webrtc/offer` 协商 + `<video>` 播放 + 连接状态
 -   [ ] 预览面板：`GET /v1/preview` 的数值字段（qpos / gripper / action / EEF 实测与目标）+ **WebRTC 视频**（图像不内联）——形态见 [Edge Web Console](../design/motrix_edge_web_console.md) 第 1 条
 -   [ ] `npm install` + `npm run build`（tsc + vite build）通过

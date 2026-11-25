@@ -217,7 +217,7 @@ class BaseEnv:
                 for name, profile in self._camera_profiles.items()
             }
         )
-        # 注入机器人身份：collector 写 JSON 元信息时附带 robot_name / robot_type
+        # 注入机器人身份：collector 写 episode JSON 的 robot.name / robot.type。
         set_robot_meta = getattr(self._collector, "set_robot_meta", None)
         if set_robot_meta is not None:
             set_robot_meta(
@@ -228,10 +228,7 @@ class BaseEnv:
         if set_state_layout is not None:
             set_state_layout(self.robot.recording_layout())
         self._recorder = MultiStreamRecorder(self._collector, capacities=capacities)
-        # 注入控制配置（各执行控制器的 ``mit`` / ``mit+gravity`` / ``joint``）：recorder
-        # 同步 collector 与 status 快照。重力前馈在 ``robot.connect()`` 里才装载，故
-        # ``start()`` 里连上后再注入一次（以实际生效状态为准）。
-        self._inject_control_layout()
+        # 控制配置只能在硬件连接后解析；start() 会把实际生效状态同步到 recorder 与 collector。
         self._episode_open = False  # 当前是否有未关闭的 episode
         self._episode_finalizing = False  # 已封闭 admission，writer 正在异步排空 / 收尾
         self._deferred_capture_meta: dict = {}  # 收尾期间收到的 sync，留给下一 episode
@@ -611,14 +608,14 @@ class BaseEnv:
         """采集状态：运行位 + 采集元信息 + 数据目录。
 
         元信息包含 collector identity/layout 与 ``capture sync`` 同步字段（如 ``operator`` /
-        ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）。已落盘的
+        ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）。上一轮的
         ``meta.recording`` 摘要从 meta 视图过滤，当前 writer 诊断单独以顶层 ``recording`` 上报，
         避免上一 episode 摘要与当前运行态混淆。本端点同时**合并**原 ``data_status`` 的数据目录。
         仅录制的 ``signal_layouts`` 留在 episode JSON，不向在线状态透传。
         """
         meta = self._recorder.meta or {}
-        # The persisted previous-episode summary remains in the JSON sidecar. The HTTP status uses
-        # recorder.status() below for the current writer and filters the duplicate stale meta view.
+        # The previous-episode summary remains in the recorder's meta view. The HTTP status uses
+        # recorder.status() below for the current writer and filters the stale summary from meta.
         meta.pop("recording", None)
         meta.pop("signal_layouts", None)
         return {
@@ -639,9 +636,8 @@ class BaseEnv:
     def _inject_control_layout(self) -> None:
         """把各执行控制器的控制配置注入 collector（采集 JSON 的 ``control``）。
 
-        **必须在 ``robot.connect()`` 之后再调一次**：重力前馈在 ``connect()`` 里才装载（构造期只
-        拿得到「未装载」的基线），角色（leader / follower）同样在 ``connect()`` 里定型——只注入
-        构造期一次会漏报 ``mit+gravity``，数据里就少了一条「这一段带重力前馈」的关键事实。
+        **必须在 ``robot.connect()`` 之后调用**：重力前馈在 ``connect()`` 里才装载，角色
+        （leader / follower）同样在此时定型；构造期注入会把未连接的缺省值误当成实际配置。
         """
         robot_control = getattr(self.robot, "control_layout", None)
         if callable(robot_control):
@@ -1156,6 +1152,8 @@ class BaseEnv:
                 break
             try:
                 if cmd == "capture_start":
+                    if not self.capturing:
+                        self._finish_capture_if_needed()
                     self.capturing = True
                 elif cmd == "capture_end":
                     self.capturing = False
@@ -1163,7 +1161,11 @@ class BaseEnv:
                     self.capturing = False
                     self._cancel_capture()
                 elif cmd == "capture_sync":
-                    if self._episode_finalizing or not self._recorder.try_set_meta(payload):
+                    if (
+                        self._episode_finalizing
+                        or (not self.capturing and self._episode_open)
+                        or not self._recorder.try_set_meta(payload)
+                    ):
                         self._deferred_capture_meta.update(payload)
                 else:
                     debug_print(self.robot.name, f"unknown capture command '{cmd}' ignored", "WARNING")

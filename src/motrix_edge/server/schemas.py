@@ -135,7 +135,7 @@ class InferPromptRequest(BaseModel):
 class InferSyncRequest(BaseModel):
     """POST /v1/infers/sync 请求体：录制 rollout 时同步的采集元信息（operator / task_name 等）。"""
 
-    meta: dict = Field(default_factory=dict, description="采集元信息（默认 operator=policy、task_name=prompt）")
+    meta: dict = Field(default_factory=dict, description="采集元信息；录制前须同步非空 operator 和 task_name")
 
 
 class InferRTCRequest(BaseModel):
@@ -183,9 +183,9 @@ class UploadScanRequest(BaseModel):
 
 
 class CaptureSyncRequest(BaseModel):
-    """POST /v1/captures/sync 请求体：采集元信息（采集员 / 任务名等，进程保存数据时附加）。"""
+    """POST /v1/captures/sync 请求体：录制前须同步非空采集员与任务名。"""
 
-    meta: dict = Field(default_factory=dict, description="采集元信息（operator / task_name 等）")
+    meta: dict = Field(default_factory=dict, description="采集元信息；录制前须同步非空 operator 和 task_name")
 
 
 class AdapterConfigRequest(BaseModel):

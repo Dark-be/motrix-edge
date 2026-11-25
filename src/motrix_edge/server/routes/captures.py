@@ -119,9 +119,9 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/v1/captures/sync")
     def captures_sync(req: CaptureSyncRequest, x_lease_id: str | None = Header(default=None)):
-        """同步采集元信息（采集员 / 任务名等）到机器人进程：进程保存一轮数据时附加。
+        """同步采集元信息到机器人进程；录制前须同步非空 operator 和 task_name。
 
-        受控操作：须持有有效租约（X-Lease-Id）；采集会话内消费。
+        受控操作：须持有有效租约（X-Lease-Id）；由活动会话消费。
         """
         return accepted(_commands().submit(CMD_CAPTURE_SYNC, {"meta": req.meta}, lease_id=x_lease_id))
 

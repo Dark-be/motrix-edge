@@ -53,7 +53,7 @@ import numpy as np
 # ---- 观测键契约（standard_obs 字典的键名，与 ACT 采集格式一致）----------------
 # ``observations/qpos`` 是为数据集 / 模型兼容保留的**历史 wire key**，实际值是**状态向量**：
 # 每臂「**值 + 夹爪**」交错（值段当前是关节角；机器人整体切位姿时
-# 只改语义、维度不变——逐维含义见采集 JSON 的 ``state_layout`` / ``state_dims``）。
+# 只改语义、维度不变——逐维含义见采集 JSON 的 ``vector_layout``）。
 KEY_QPOS = "observations/qpos"
 # ``action`` = **本拍实际执行向量**：与状态**同维同布局**（每臂「实际下发关节 + 夹爪」；无可信
 # 执行值时回退
@@ -545,8 +545,8 @@ class RobotAdapter(ABC):
         """状态向量的**每臂宽度** = 值维数 + 夹爪维数（joint / pose 每臂 6 + 夹爪 1 = 7）。
 
         值段与夹爪**同属一条状态向量**（``observations/qpos``；``action`` 同维同布局）、按臂交错
-        展开（双臂 7 + 7 = 14、单臂 7）。逐维含义由机器人侧自描述（采集 JSON 的 ``state_layout``
-        / ``state_dims``）；edge 只按臂宽裁剪 / 拆分，不解释每位是什么。
+        展开（双臂 7 + 7 = 14、单臂 7）。逐维含义由机器人侧自描述（采集 JSON 的
+        ``vector_layout``）；edge 只按臂宽裁剪 / 拆分，不解释每位是什么。
         """
         return int(self.ACTION_DIM_PER_ARM.get(ActionSpace.JOINT.value, 0)) + int(
             self.ACTION_DIM_PER_ARM.get(ActionSpace.GRIPPER.value, 0)

@@ -339,9 +339,10 @@ def test_capture_sync_rejects_every_collector_owned_field(tmp_path, key):
 def test_capture_sync_preserves_business_and_custom_fields_in_status_and_json(tmp_path):
     collector = ActMcapCollector({"save_dir": str(tmp_path)})
     recorder = MultiStreamRecorder(collector, capacities={"state": 1})
-    payload = {"operator": "tester", "task_name": "pick", "description": "trial", "custom": {"site": "lab"}}
+    payload = {"operator": " tester， second ", "task_name": "pick", "description": "trial", "custom": {"site": "lab"}}
 
     recorder.set_meta(payload)
+    assert recorder.meta["operator"] == "tester,second"
     recorder.start()
     assert recorder.try_set_meta({"task_name": "place"}) is True
     assert recorder.publish_state(
@@ -351,12 +352,32 @@ def test_capture_sync_preserves_business_and_custom_fields_in_status_and_json(tm
     summary = recorder.finish()
     metadata = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
 
-    assert recorder.meta["operator"] == metadata["operator"] == "tester"
-    assert recorder.meta["task_name"] == metadata["task_name"] == "place"
-    assert recorder.meta["description"] == metadata["description"] == "trial"
-    assert recorder.meta["custom"] == metadata["custom"] == {"site": "lab"}
-    assert recorder.meta["recording"] == metadata["recording"] == summary
-    assert set(metadata) - set(payload) <= ActMcapCollector.SYSTEM_META_KEYS
+    assert recorder.meta["operator"] == metadata["task"]["operator"] == "tester,second"
+    assert recorder.meta["task_name"] == metadata["task"]["task_name"] == "place"
+    assert recorder.meta["description"] == metadata["task"]["description"] == "trial"
+    assert recorder.meta["custom"] == metadata["task"]["custom"] == {"site": "lab"}
+    assert recorder.meta["recording"] == summary
+
+
+def test_capture_sync_rejects_nan_during_recording_without_losing_episode(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    recorder = MultiStreamRecorder(collector, capacities={"state": 1})
+    recorder.set_meta({"operator": "tester", "task_name": "pick"})
+    recorder.start()
+
+    with pytest.raises(ValueError, match="Out of range float values"):
+        recorder.set_meta({"description": float("nan")})
+    assert recorder.publish_state(
+        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0},
+        admission=recorder.admission(),
+    )
+    recorder.finish()
+
+    assert len(list(tmp_path.glob("*.mcap"))) == 1
+    assert json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))["task"] == {
+        "operator": "tester",
+        "task_name": "pick",
+    }
 
 
 def test_capture_sync_conflict_is_rejected_while_writer_seals(tmp_path, monkeypatch):
@@ -848,7 +869,8 @@ def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
     assert len(json_files) == 1
     assert summary["accepted"] == {"state": 1, **{f"image:{name}": 1 for name in camera_names}}
     metadata = json.loads(json_files[0].read_text(encoding="utf-8"))
-    assert metadata["recording"]["dropped"] == {}
+    assert metadata["schema_version"] == 1
+    assert metadata["dropped"] == {}
     assert metadata["control"] == control
     messages = list(read_ros2_messages(mcap_files[0]))
     state_messages = {
@@ -1261,7 +1283,7 @@ def test_collect_compatibility_entry_uses_one_fallback_time_for_complete_frame(t
     messages = list(read_ros2_messages(path))
     assert {message.log_time_ns for message in messages} == {3_000_000_000}
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-    assert metadata["duration"] == 0.0
+    assert metadata["duration_s"] == 0.0
 
 
 def test_invalid_payload_does_not_extend_episode_time_range(tmp_path):
@@ -1274,7 +1296,7 @@ def test_invalid_payload_does_not_extend_episode_time_range(tmp_path):
     path = collector.finish()
 
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-    assert metadata["duration"] == 0.0
+    assert metadata["duration_s"] == 0.0
 
 
 @pytest.mark.parametrize(
@@ -1297,7 +1319,7 @@ def test_episode_duration_uses_timestamp_range_instead_of_write_order(tmp_path):
     path = collector.finish()
 
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-    assert metadata["duration"] == 2.0
+    assert metadata["duration_s"] == 2.0
 
 
 def test_status_meta_does_not_wait_for_backend_finish(tmp_path):

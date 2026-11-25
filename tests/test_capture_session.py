@@ -87,7 +87,9 @@ def test_capture_sdk_error_replies_upstream_error_and_keeps_session(tmp_path):
     start = Command("capture episode start", reply_to=replies.append)
     session = capture_session.CaptureSession(
         make_config(tmp_path),
-        command_source=make_signals(start, "session quit"),
+        command_source=make_signals(
+            'capture sync --meta \'{"operator": "张三", "task_name": "巡检"}\'', start, "session quit"
+        ),
         frame_manager=FrameManager(),
         adapter=adapter,
     )
@@ -229,13 +231,18 @@ def test_capture_robot_teleop_during_observe(tmp_path):
 def test_capture_episode_start_end_cancel_during_observe(tmp_path):
     """采集会话转发 episode 的开始、结束与取消。"""
     adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+    replies = []
+    clear_after_cancel = _REGISTRY.parse_argv(["capture", "sync", '{"operator": ""}'])
+    clear_after_cancel.reply_to = replies.append
     session = capture_session.CaptureSession(
         make_config(tmp_path),
         command_source=make_signals(
+            'capture sync --meta \'{"operator": "张三", "task_name": "巡检"}\'',
             "capture episode start",
             "capture episode end",
             "capture episode start",
             "capture episode cancel",
+            clear_after_cancel,
             "session quit",
         ),
         frame_manager=FrameManager(),
@@ -244,7 +251,86 @@ def test_capture_episode_start_end_cancel_during_observe(tmp_path):
     session.session_start()
     assert session.run() == RunResult.FINISHED
     assert adapter.capture_episodes == ["start", "end", "start", "cancel"]
+    assert replies[0].status == "ok"
+    assert adapter.capture_meta == {"operator": "", "task_name": "巡检"}
     session.session_finish()
+
+
+def test_capture_start_requires_synced_operator_and_task(tmp_path):
+    adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+    replies = []
+    starts = [Command("capture episode start", reply_to=replies.append) for _ in range(4)]
+    session = capture_session.CaptureSession(
+        make_config(tmp_path),
+        command_source=make_signals(
+            starts[0],
+            'capture sync --meta \'{"operator": "， ,"}\'',
+            starts[1],
+            'capture sync --meta \'{"operator": "张三"}\'',
+            starts[2],
+            'capture sync --meta \'{"task_name": "巡检"}\'',
+            starts[3],
+            "session quit",
+        ),
+        adapter=adapter,
+    )
+    session.session_start()
+
+    assert session.run() == RunResult.FINISHED
+    assert [reply.status for reply in replies] == ["rejected", "rejected", "rejected", "ok"]
+    assert all(reply.code == ErrorCode.CONFLICT for reply in replies[:3])
+    assert adapter.capture_episodes == ["start"]
+
+
+def test_capture_sync_cannot_clear_task_during_recording(tmp_path):
+    adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+    replies = []
+    update_during = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "李四"}'])
+    clear_during = _REGISTRY.parse_argv(["capture", "sync", '{"operator": ""}'])
+    clear_after = _REGISTRY.parse_argv(["capture", "sync", '{"operator": ""}'])
+    update_during.reply_to = replies.append
+    clear_during.reply_to = replies.append
+    clear_after.reply_to = replies.append
+    session = capture_session.CaptureSession(
+        make_config(tmp_path),
+        command_source=make_signals(
+            'capture sync --meta \'{"operator": "张三", "task_name": "巡检"}\'',
+            "capture episode start",
+            update_during,
+            clear_during,
+            "capture episode end",
+            clear_after,
+            "session quit",
+        ),
+        adapter=adapter,
+    )
+    session.session_start()
+
+    assert session.run() == RunResult.FINISHED
+    assert [reply.status for reply in replies] == ["ok", "rejected", "ok"]
+    assert adapter.capture_episodes == ["start", "end"]
+    assert adapter.capture_meta == {"operator": "", "task_name": "巡检"}
+
+
+def test_failed_capture_sync_does_not_enable_recording(tmp_path):
+    adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+
+    def fail_sync(_meta):
+        raise RuntimeError("sync failed")
+
+    adapter.sync_capture_meta = fail_sync
+    replies = []
+    sync = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "张三", "task_name": "巡检"}'])
+    start = Command("capture episode start", reply_to=replies.append)
+    sync.reply_to = replies.append
+    session = capture_session.CaptureSession(
+        make_config(tmp_path), command_source=make_signals(sync, start, "session quit"), adapter=adapter
+    )
+    session.session_start()
+
+    assert session.run() == RunResult.FINISHED
+    assert [reply.status for reply in replies] == ["error", "rejected"]
+    assert adapter.capture_episodes == []
 
 
 def test_capture_sync_meta_during_observe(tmp_path):

@@ -69,6 +69,9 @@ capture）实例化；仅 infer 会话额外消费 `policy_type`（缺省用配�
     （回执回显 `episode`；采集运行位以 `capture_status.running` 为准）、
     `capture sync --meta <json>` 把采集元信息（采集员 / 任务名等）同步到机器人进程（进程保存数据时附加）；`capture meta list/add/edit/delete/delete-key` 管理元信息选项（配置级命令，任务态同样可用，读写 `capture.yml`）。
 -   采集数据由适配器 / 进程自维护；采集会话期间周期查询 `adapter.capture_status()`（node 刷新缓存）上报元信息。
+-   开始录制前必须成功执行 `capture sync`，且已同步的 `operator` 至少含一个非空姓名、`task_name`
+    为非空字符串；否则 `capture episode start` 拒绝执行。录制期间的增量同步不能清空这两个必填字段；
+    录制结束后可重新同步。多轮录制可复用同一会话内已同步的元信息。
 
 ## InferSession（推理会话）
 
@@ -104,6 +107,8 @@ capture）实例化；仅 infer 会话额外消费 `policy_type`（缺省用配�
     `capture meta list/add/edit/delete/delete-key`（配置级命令，任务态同样可用）。
 -   单步主循环与持续推理循环**共用**一批命令（策略配置 / RTC / 录制 / 同步），
     实现在 `InferSession._handle_shared_cmd`（一处维护，避免两个循环各写一遍导致漂移）。
+-   rollout 录制遵循采集会话相同的同步门槛和录制期间更新规则。非语言策略没有 prompt 时，
+    `capture sync` 缺少 `task_name` 且历史任务名为空时，以 `<策略类型> rollout` 补齐后同步；显式空值不会被补齐。
 
 ## 相关文档
 

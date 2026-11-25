@@ -112,11 +112,14 @@ class CaptureSession(BaseSession):
             elif name == CMD_CAPTURE_EPISODE_START:  # 开始一轮采集（episode 开始）
                 if self._reject_expired_control(cmd, "capture start"):
                     continue
+                if not self._require_recording_task(cmd):
+                    continue
                 try:
                     self.adapter.start_capture()
                 except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                     self._reply_upstream_error(cmd, "capture start", exc)
                     continue
+                self._recording = True
                 self._reply(cmd, ok_result(state="ready", episode="start"))
             elif name == CMD_CAPTURE_EPISODE_END:  # 结束一轮采集（episode 结束）
                 if self._reject_expired_control(cmd, "capture end"):
@@ -126,6 +129,7 @@ class CaptureSession(BaseSession):
                 except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                     self._reply_upstream_error(cmd, "capture end", exc)
                     continue
+                self._recording = False
                 self._reply(cmd, ok_result(state="ready", episode="end"))
             elif name == CMD_CAPTURE_EPISODE_CANCEL:  # 取消本轮采集并丢弃文件
                 if self._reject_expired_control(cmd, "capture cancel"):
@@ -135,6 +139,7 @@ class CaptureSession(BaseSession):
                 except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                     self._reply_upstream_error(cmd, "capture cancel", exc)
                     continue
+                self._recording = False
                 self._reply(cmd, ok_result(state="ready", episode="cancel"))
 
             elif name in (  # 配置级命令：任务态也可用（capture meta list/add/edit/delete/delete-key）
@@ -153,6 +158,8 @@ class CaptureSession(BaseSession):
                 except ValueError as exc:
                     self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
                     continue
+                if not self._require_capture_sync_task(cmd, meta):
+                    continue
                 try:
                     self.adapter.sync_capture_meta(meta)
                 except ValueError as exc:
@@ -161,6 +168,7 @@ class CaptureSession(BaseSession):
                 except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                     self._reply_upstream_error(cmd, "capture sync", exc)
                     continue
+                self._record_capture_sync(meta)
                 self._reply(cmd, ok_result(state="ready", meta=meta))
             else:  # 未识别命令（当前任务不适用）统一回执，避免 submit 挂起
                 if cmd is not None:

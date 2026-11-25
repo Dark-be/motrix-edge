@@ -49,7 +49,7 @@ robot server（contract_server：HTTP + 共享内存发布）
         │
         ▼
 env（BaseEnv：控制状态拍 / 逐相机 / 预览线程 + 命令队列）
-        │  30Hz 主臂目标 → 100Hz 控制与状态采样；逐相机 raw RGB
+        │  30Hz 主臂目标 → 100Hz step() + 同拍 sample_state_event()；逐相机 raw RGB
         ▼
 robot（BaseRobot：关节限速逼近 / 夹爪直接跟随）
         │  原子 state 事件 + 每路 image 事件
@@ -142,7 +142,7 @@ ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`�
 
 `robot.name` 是**进程展示名**（可选，覆盖机器人类常量 `NAME`），也是 `/v1/discover` 上报给 Edge
 的名字（控制台 / 状态接口显示的就是它）；不写则用机型默认名 `NAME`。同型号多台机器按机器命名
-（如 `dual_piper_pc16`），便于控制台区分与采集元信息（mcap 同名 JSON 里的 `robot_name`）。
+（如 `dual_piper_pc16`），便于控制台区分与采集元信息（mcap 同名 JSON 的 `robot.name`）。
 
 ## 机器档案（每台机器一份）
 
@@ -207,9 +207,8 @@ robot:
                 - { vel_ref: 0.0, kp: 1.0, kd: 0.3, t_ref: 0.0 }
 ```
 
-解析结果保留档案名与六关节最终值（`MitProfile.name` / `MitProfile.joints`）；采集时会把
-`MitProfile.params()` 的六关节字典视图写入 `control.<执行臂>.mit_params`，并在
-`control.<执行臂>.mit_profile` 记录档案名。
+解析结果保留档案名与六关节最终值（`MitProfile.name` / `MitProfile.joints`）；每轮 episode 的
+`control` 段记录实际执行臂的档案名与解析后的六关节参数。
 
 **硬件接线参数**也在此段描述（现场接线不同时只改这里，无需改代码）：
 
@@ -340,11 +339,11 @@ streams:
     = 每臂「值 + 夹爪」交错）/ `action`（**实际执行向量**，同维同布局）用
     `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
     `sensor_msgs/msg/CompressedImage`（JPEG）。qpos 与 action 作为一个 state 事件原子入队和写入；
-    二者使用相同 sequence，任一写入失败都会使当前 episode 失效并删除本轮产物。
+    两条消息使用相同 sequence/timestamp，任一写入失败都会使当前 episode 失效并删除本轮产物。
     每路相机独立读取并入队，不能把预览观测的组合节奏当成录制节奏。
 
--   队列拓扑、容量、满队列与停机语义见
-    [录制队列与落盘边界](../wiki/design/robot_pipeline_runtime.md#录制队列与落盘边界)。
+-   队列拓扑、容量计算、满队列与停机语义以
+    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「录制队列与落盘边界」为单一事实来源。
 -   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
     线程重复编码。
 -   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。
@@ -356,51 +355,70 @@ streams:
 
 ### 采集元信息（meta）
 
-collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 mcap 同名**的 JSON
-（`{uuid}.json`，即把 `.mcap` 后缀替换为 `.json`），用于描述该 mcap：
+collector 的运行时 `meta` 在 `/v1/capture/status` 中保持扁平结构；结束一轮后将其投影为
+**与 mcap 同名**的 schema v1 JSON（`{uuid}.json`），用于描述该 mcap：
 
 ```json
 {
-    "relative_path": "383af95f31d744f5b49630125c5f0caf.mcap",
-    "robot_name": "dual_piper_001",
-    "robot_type": "dual_piper",
-    "operator": "Yu Hongzhen",
-    "task_name": "put bowls",
-    "frames": 1200,
-    "size_bytes": 12345678,
-    "duration": 12.34,
-    "sha256": "e3f0c1b8a2d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8g9h0i1j2k3l4m5n6o7p8q9r0",
+    "schema_version": 1,
+    "robot": { "name": "piper_001", "type": "single_piper" },
+    "task": { "operator": "Yu Hongzhen", "task_name": "put bowls" },
     "created_at": "2026-09-01T10:00:00",
-    "recording": {
-        "started_ns": 1788237600000000000,
-        "stopped_ns": 1788237612340000000,
-        "accepted": {
-            "state": 1200,
-            "image:cam_head": 360,
-            "image:cam_left_wrist": 360,
-            "image:cam_right_wrist": 360,
-            "meta": 1
-        },
-        "dropped": {},
-        "data_loss": false,
-        "errors": [],
-        "cancelled": false
-    }
+    "duration_s": 12.34,
+    "vector_layout": {
+        "space": "joint",
+        "dims": [
+            { "index": 0, "arm": "follower", "kind": "joint", "name": "j1" },
+            { "index": 1, "arm": "follower", "kind": "joint", "name": "j2" },
+            { "index": 2, "arm": "follower", "kind": "joint", "name": "j3" },
+            { "index": 3, "arm": "follower", "kind": "joint", "name": "j4" },
+            { "index": 4, "arm": "follower", "kind": "joint", "name": "j5" },
+            { "index": 5, "arm": "follower", "kind": "joint", "name": "j6" },
+            { "index": 6, "arm": "follower", "kind": "gripper", "name": "gripper" }
+        ]
+    },
+    "signal_layouts": {},
+    "control": {
+        "follower": {
+            "mode": "mit",
+            "ctrl_mode": "mit",
+            "role": "follower",
+            "mit_profile": "default",
+            "mit_params": [
+                { "vel_ref": 0.0, "kp": 6.0, "kd": 0.8, "t_ref": 0.0 },
+                { "vel_ref": 0.0, "kp": 4.0, "kd": 1.0, "t_ref": 0.0 },
+                { "vel_ref": 0.0, "kp": 6.0, "kd": 0.9, "t_ref": 0.0 },
+                { "vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0 },
+                { "vel_ref": 0.0, "kp": 3.0, "kd": 0.5, "t_ref": 0.0 },
+                { "vel_ref": 0.0, "kp": 2.0, "kd": 0.4, "t_ref": 0.0 }
+            ],
+            "gravity": null
+        }
+    },
+    "action_semantics": "submitted_command",
+    "dropped": {},
+    "sha256": "750033bde6a259a38030544f9d4a578a00088d8042054c5bcdbbe52b5bb68067"
 }
 ```
 
--   自动统计：`relative_path`（mcap 文件名）、`robot_name` / `robot_type`（env 注入）、
-    `frames`（成功完整写入的 qpos/action state 事件数）、`size_bytes`（文件字节）、`duration`
-    （秒）、`sha256`（文件哈希）、`created_at`
-    （采集开始时间，ISO）以及 recorder 的 `recording` 摘要（`started_ns` /
-    `stopped_ns`、各流 accepted/dropped、data_loss、errors、cancelled；`accepted.meta` 表示本轮已接收
-    的元信息更新次数）。
--   上方 JSON 仅列常用字段。
--   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge
-    侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
-    在采集开始前或采集中同步均可；结束写 JSON 时附加。系统字段由 collector / recorder 生成，不能用作
-    自定义同步字段；请求含任一系统字段时整份返回 422。字段所有权见
-    [运行时契约](../wiki/design/robot_pipeline_runtime.md#元信息所有权)。
+-   示例中的 `sha256` 仅演示格式；实际值必须是配对 MCAP 文件字节的 SHA-256。
+-   JSON 只保留解释、复现和校验所需字段；文件名/大小及各 topic 样本数可从配对文件与 MCAP
+    重建。`dropped` 只记录未进入文件的事件。MCAP 保存各话题最终时间值，不保存设备/主机时间来源标签。
+-   `signal_layouts` 记录启用的仅录制电机信号的单位和逐维含义；未启用时为空对象。
+-   `vector_layout.space` 是状态向量值段的空间（不含夹爪），`dims` 按顺序描述完整状态向量的每一维；
+    `action` 使用相同布局。
+-   `control` 只列 follower。`mode` 是最终有效模式（`mit` / `mit+gravity` / `joint`），
+    `ctrl_mode` 是底层通路；`gravity` 为 `null` 或已装载的可复现配置，是否生效由 `active` 标明。
+-   `action_semantics` 固定为 `submitted_command`；`action` 话题记录最近一次完整下发的执行值，
+    尚无可信执行值时回退为实测 qpos（见[动作空间设计](../wiki/design/robot_pipeline_action_spaces.md)）。
+-   运行时 `/v1/capture/status` 的 `meta` 仍为扁平结构，包含文件名、帧数、文件大小等字段；
+    recorder 的 `recording` 摘要在状态顶层单独上报，episode JSON 使用上方 v1 结构。
+-   同步字段（`operator` / `task_name` / `description` 等）由机器人进程的 `POST /v1/capture/sync` 提供；
+    同步成功的非空字段归入 `task`。多人 operator 统一为英文逗号分隔。Edge 侧录制门槛见
+    [会话设计](../wiki/design/motrix_edge_session.md)。直接调用机器人进程的采集接口时，调用方也须先同步
+    非空 `operator` 与 `task_name`；机器人进程的开始回执仅表示命令入队，不替代 Edge 会话门槛。
+-   系统字段由 collector / recorder 生成，旧上下文键也保留；请求含任一保留键时整份返回 422。
+    字段所有权见[运行时契约](../wiki/design/robot_pipeline_runtime.md#元信息所有权)。
 
 ## 位姿与作用域动作
 

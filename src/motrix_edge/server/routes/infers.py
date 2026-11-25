@@ -132,8 +132,8 @@ def build_router(services: Services) -> APIRouter:
         """开始一轮推理 rollout 录制（capture episode start）：robot 开始录 mcap（含 action）。
 
         需要 prompt 的策略（如 openpi）：prompt 为空 → 400（先 ``infer prompt`` 预置）；lerobot-act 不需要。
-        录制前由调用方 ``POST /v1/infers/sync`` 显式同步采集元信息（默认 operator=policy、
-        task_name=prompt）。受控操作：须持有租约。
+        录制前由调用方 ``POST /v1/infers/sync`` 显式同步非空的 operator 和 task_name；
+        非语言策略缺少 task_name 时由会话补齐。未同步则拒绝开始。受控操作：须持有租约。
         """
         return accepted(_commands().submit(CMD_CAPTURE_EPISODE_START, lease_id=x_lease_id))
 
@@ -151,8 +151,8 @@ def build_router(services: Services) -> APIRouter:
     def infers_sync(req: InferSyncRequest, x_lease_id: str | None = Header(default=None)):
         """同步采集元信息（capture sync）：录制 rollout 时把 operator/task_name 同步到进程。
 
-        默认元信息 = ``{operator: "policy", task_name: <prompt>}``，**由调用方自行组装并显式**
-        提交本端点（Edge 不自动 sync；也不在状态里代报默认值）。受控操作：须持有租约。
+        调用方显式提交本端点；非语言策略未提供 ``task_name`` 时，会话用策略类型补齐并
+        同步给机器人进程。Edge 不自动发起 sync。受控操作：须持有租约。
         """
         return accepted(_commands().submit(CMD_CAPTURE_SYNC, {"meta": req.meta}, lease_id=x_lease_id))
 

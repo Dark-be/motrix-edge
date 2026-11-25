@@ -500,7 +500,15 @@ def test_infer_capture_episode_recording_toggles(monkeypatch):
     session = _build_session(
         adapter,
         policy,
-        ("infer prompt 把零件放好", start, cancel, restart, end, "session quit"),
+        (
+            "infer prompt 把零件放好",
+            'capture sync --meta \'{"operator": "policy", "task_name": "把零件放好"}\'',
+            start,
+            cancel,
+            restart,
+            end,
+            "session quit",
+        ),
     )
 
     assert session.run() == RunResult.FINISHED
@@ -535,7 +543,17 @@ def test_infer_capture_cancel_error_keeps_recording_and_session_alive(monkeypatc
     cancel = _REGISTRY.parse_argv(["capture", "episode", "cancel"])
     start.reply_to = replies.append
     cancel.reply_to = replies.append
-    session = _build_session(adapter, policy, ("infer prompt 把零件放好", start, cancel, "session quit"))
+    session = _build_session(
+        adapter,
+        policy,
+        (
+            "infer prompt 把零件放好",
+            'capture sync --meta \'{"operator": "policy", "task_name": "把零件放好"}\'',
+            start,
+            cancel,
+            "session quit",
+        ),
+    )
 
     assert session.run() == RunResult.FINISHED
     assert adapter.cancel_capture_calls == 1
@@ -547,7 +565,7 @@ def test_infer_capture_cancel_error_keeps_recording_and_session_alive(monkeypatc
 
 
 def test_infer_capture_episode_start_requires_prompt(monkeypatch):
-    """录制 rollout 需要 task_name=prompt：语言条件策略 prompt 为空时 capture episode start → rejected。"""
+    """语言条件策略 prompt 为空时 capture episode start → rejected。"""
     adapter = _FakeAdapter(ready=True)
     policy = _FakePolicy(requires_prompt=True)
     _patch(monkeypatch, policy)
@@ -565,7 +583,7 @@ def test_infer_capture_episode_start_requires_prompt(monkeypatch):
 
 
 def test_infer_non_language_policy_needs_no_prompt(monkeypatch):
-    """非语言条件策略（lerobot-act：requires_prompt=False）**不需要 prompt**：不门控推理 / 录制。"""
+    """非语言策略无需 prompt，但录制仍需同步采集人和任务名。"""
     adapter = _FakeAdapter(ready=True)
     policy = _FakePolicy()  # requires_prompt=False（lerobot-act 语义）
     _patch(monkeypatch, policy)
@@ -574,11 +592,16 @@ def test_infer_non_language_policy_needs_no_prompt(monkeypatch):
     start = _REGISTRY.parse_argv(["capture", "episode", "start"])
     rollout.reply_to = replies.append
     start.reply_to = replies.append
-    session = _build_session(adapter, policy, (start, rollout, "session quit"), warmup_required=False)
+    session = _build_session(
+        adapter,
+        policy,
+        ('capture sync --meta \'{"operator": "policy", "task_name": "策略评估"}\'', start, rollout, "session quit"),
+        warmup_required=False,
+    )
 
     assert session.run() == RunResult.FINISHED
     assert session.prompt_required is False
-    assert adapter.start_capture_calls == 1  # 无 prompt 也可开录制
+    assert adapter.start_capture_calls == 1  # 无 prompt 仍可录制，但必须先同步 task
     assert policy.infer_calls == 1  # 无 prompt 也可推理
     assert replies[0].status == "ok"
 
@@ -725,6 +748,134 @@ def test_infer_capture_sync_syncs_meta(monkeypatch):
     assert adapter.synced_meta == [{"operator": "policy", "task_name": "把零件放好"}]
     assert replies[0].status == "ok"
     assert replies[0].data["meta"] == {"operator": "policy", "task_name": "把零件放好"}
+
+
+def test_infer_recording_requires_successful_task_sync(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    starts = [_REGISTRY.parse_argv(["capture", "episode", "start"]) for _ in range(3)]
+    for start in starts:
+        start.reply_to = replies.append
+    session = _build_session(
+        adapter,
+        policy,
+        (
+            starts[0],
+            'capture sync --meta \'{"operator": "policy", "task_name": " "}\'',
+            starts[1],
+            'capture sync --meta \'{"task_name": "策略评估"}\'',
+            starts[2],
+            "session quit",
+        ),
+    )
+
+    assert session.run() == RunResult.FINISHED
+    assert [reply.status for reply in replies] == ["rejected", "rejected", "ok"]
+    assert all(reply.code == ErrorCode.CONFLICT for reply in replies[:2])
+    assert adapter.start_capture_calls == 1
+
+
+def test_language_policy_does_not_infer_task_name_from_prompt(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy(requires_prompt=True)
+    _patch(monkeypatch, policy)
+    replies = []
+    sync = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "policy"}'])
+    start = _REGISTRY.parse_argv(["capture", "episode", "start"])
+    sync.reply_to = replies.append
+    start.reply_to = replies.append
+    session = _build_session(adapter, policy, ("infer prompt 把零件放好", sync, start, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.synced_meta == [{"operator": "policy"}]
+    assert [reply.status for reply in replies] == ["ok", "rejected"]
+    assert replies[1].code == ErrorCode.CONFLICT
+    assert adapter.start_capture_calls == 0
+
+
+def test_infer_sync_supplies_task_for_non_language_policy(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    sync = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "policy"}'])
+    start = _REGISTRY.parse_argv(["capture", "episode", "start"])
+    sync.reply_to = replies.append
+    start.reply_to = replies.append
+    cfg = {"policy": {"infer_freq": 1000, "warmup_required": False}}
+    session = infer_session.InferSession(
+        cfg,
+        command_source=make_signals(sync, start, "session quit"),
+        adapter=adapter,
+        policy_type="lerobot_act",
+    )
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.synced_meta == [{"operator": "policy", "task_name": "lerobot_act rollout"}]
+    assert [reply.status for reply in replies] == ["ok", "ok"]
+    assert adapter.start_capture_calls == 1
+
+
+def test_infer_sync_keeps_explicit_task_across_partial_syncs(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    first = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "policy", "task_name": "custom"}'])
+    second = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "operator 2"}'])
+    session = _build_session(adapter, policy, (first, second, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.synced_meta == [
+        {"operator": "policy", "task_name": "custom"},
+        {"operator": "operator 2"},
+    ]
+
+
+def test_infer_sync_replaces_previously_cleared_task_for_non_language_policy(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    first = _REGISTRY.parse_argv(["capture", "sync", '{"task_name": ""}'])
+    second = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "policy"}'])
+    session = _build_session(adapter, policy, (first, second, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.synced_meta == [
+        {"task_name": ""},
+        {"operator": "policy", "task_name": "_FakePolicy rollout"},
+    ]
+
+
+def test_infer_sync_cannot_clear_task_during_recording(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    update = _REGISTRY.parse_argv(["capture", "sync", '{"operator": "policy 2"}'])
+    clear = _REGISTRY.parse_argv(["capture", "sync", '{"task_name": " "}'])
+    update.reply_to = replies.append
+    clear.reply_to = replies.append
+    session = _build_session(
+        adapter,
+        policy,
+        (
+            'capture sync --meta \'{"operator": "policy", "task_name": "custom"}\'',
+            "capture episode start",
+            update,
+            clear,
+            "session quit",
+        ),
+    )
+
+    assert session.run() == RunResult.FINISHED
+    assert [reply.status for reply in replies] == ["ok", "rejected"]
+    assert adapter.synced_meta == [
+        {"operator": "policy", "task_name": "custom"},
+        {"operator": "policy 2"},
+    ]
+    assert adapter.start_capture_calls == 1
 
 
 def test_infer_capture_sync_requires_meta(monkeypatch):
@@ -916,7 +1067,14 @@ def test_infer_continuous_records_episode(monkeypatch):
     session = _build_session(
         adapter,
         policy,
-        ("infer prompt 把零件放好", "infer rollout continuous", start, end, "session quit"),
+        (
+            "infer prompt 把零件放好",
+            'capture sync --meta \'{"operator": "policy", "task_name": "把零件放好"}\'',
+            "infer rollout continuous",
+            start,
+            end,
+            "session quit",
+        ),
     )
 
     assert session.run() == RunResult.FINISHED

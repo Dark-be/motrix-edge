@@ -38,9 +38,8 @@ robot:
 `resolve_mit_profiles()` 产出「执行臂 → `MitProfile`」；`MitProfile` 保留档案名与六关节最终值。
 控制器在 `set_joint()` 的 `mit` 通路逐关节读取这些值，作为 `move_mit` 的 `v_des` / 增益 / `t_ff`。
 
-`MitProfile.params()` 提供六关节字典视图；执行控制器的 `control_detail` 直接复用它，并通过
-`BaseRobot.control_layout()` 写入 episode 的 `control.<执行臂>.mit_params`。档案名同步写入
-`mit_profile`，因此后续修改 YAML 或内置默认值不会改变历史 episode 的控制含义。
+`MitProfile.params()` 将解析后的六关节参数转成字典列表，供控制器快照使用；episode JSON 的字段见
+[采集元信息](../../robot-pipeline/README.md#采集元信息meta)。
 
 ## 与「缺省无力矩前馈」的关系
 

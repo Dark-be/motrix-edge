@@ -214,8 +214,8 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
     100Hz、三路相机硬件流和读取均 640×480@30Hz。关节 action 在两次主臂读数间按限速逐控制拍推进；
     夹爪目标零阶保持。writer 不设人为频率，按可用磁盘吞吐排空。
 -   **硬件前提**：100Hz 是 dual Piper 默认部署目标，不是软件对 CAN/SDK 吞吐的保证。上线前必须在
-    目标机器上核对 `measured_hz` 持续接近名义控制频率，并在完成一次 episode 后检查同名 JSON 中
-    recorder 的 `dropped` / `data_loss` 摘要；达不到时应先降低机器档案中的频率，而不是把模拟时序
+    目标机器上核对 `measured_hz` 持续接近名义控制频率，并在完成一次 episode 后检查同名 JSON 的
+    `dropped` 计数（字段见 [采集元信息](../../robot-pipeline/README.md#采集元信息meta)）；达不到时应先降低机器档案中的频率，而不是把模拟时序
     测试当作实测。
 -   **实测频率**：`measured_hz` = 控制线程最近 30 拍平均周期倒推；相机 / 落盘卡顿不影响它。
     顶层 `control_hz` / `measured_hz` 暴露控制目标 / 实测频率；`/v1/health.streams` 的
@@ -264,7 +264,7 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
     整批时间在写入前解析一次，非法类型、范围或时间偏差拒写，
     recorder 将写入异常按失败收尾语义取消整轮，而不是再次回退。有效时间写入 MCAP `log_time` /
     `publish_time`（图片同时写入 `header.stamp`）。writer 的排空顺序不保证 MCAP 物理消息顺序按
-    `log_time` 单调；需要时间序列的消费方必须按 `log_time` 排序。episode `duration` 按所有已写事件的
+    `log_time` 单调；需要时间序列的消费方必须按 `log_time` 排序。episode JSON 的 `duration_s` 按所有已写事件的
     最小/最大源头时间计算，因此不受 writer 排空顺序与积压影响；没有成功写入任何消息的空产物固定为
     `0.0`。
 -   三路电机遥测可随 qpos/action 同组入队并共用状态话题时间；部分缺失或布局不符时，在写入任何
@@ -292,10 +292,11 @@ admission 身份；空闲时取得空身份。成功事件、读取失败和组�
 ### 元信息所有权
 
 collector 的 [`ActMcapCollector.SYSTEM_META_KEYS`](../../robot-pipeline/src/collector/mcap_collector.py)
-定义系统字段清单，覆盖路径、机器人身份、向量与录制信号布局、控制配置、帧数、文件大小、时长、
-摘要、创建时间与 recorder 的 `recording` 摘要。实时状态、收尾快照和 JSON 产物中的系统字段由
-collector 与 recorder 产生；`capture/sync` 不得覆盖。同步请求含任一系统字段时，机器人进程在入队
-前整体拒绝并返回 HTTP 422，不部分应用；recorder 和 collector 入口同样校验。`operator`、
+定义禁止同步的键，包括运行时状态的路径、计数与 `recording` 摘要，以及
+[episode JSON v1](../../robot-pipeline/README.md#采集元信息meta) 的系统字段。旧上下文键
+`runtime_context`、`operator_identity`、`capture_context`、`meta_schema_version` 同样保留，
+同步时也会被拒绝。同步请求含任一保留键时，机器人进程在入队
+前整体拒绝并返回 HTTP 422，不部分应用；非有限数值也在入队前拒绝。recorder 和 collector 入口同样校验。`operator`、
 `task_name`、`description` 和其它自定义字段继续异步更新，并跨 episode 保留。
 
 ## 停机与安全停止

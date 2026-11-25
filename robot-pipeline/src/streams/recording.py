@@ -106,6 +106,12 @@ class MultiStreamRecorder:
         if callable(validator):
             validator(meta or {})
 
+    def _prepare_meta(self, meta: dict) -> dict:
+        payload = copy.deepcopy(dict(meta or {}))
+        self.validate_meta(payload)
+        normalizer = getattr(self.collector, "normalize_sync_meta", None)
+        return normalizer(payload) if callable(normalizer) else payload
+
     @property
     def settling(self) -> bool:
         """Whether a sealed episode still has a writer draining or closing its backend."""
@@ -144,16 +150,14 @@ class MultiStreamRecorder:
 
     def try_set_meta(self, meta: dict) -> bool:
         """Set metadata without waiting for a sealed writer; return whether it was accepted."""
-        payload = copy.deepcopy(dict(meta or {}))
-        self.validate_meta(payload)
+        payload = self._prepare_meta(meta)
         if not payload:
             return True
         with self._lock:
             return self._set_meta_locked(payload)
 
     def set_meta(self, meta: dict) -> None:
-        payload = copy.deepcopy(dict(meta or {}))
-        self.validate_meta(payload)
+        payload = self._prepare_meta(meta)
         if not payload:
             return
         while True:
@@ -434,8 +438,8 @@ class MultiStreamRecorder:
                 if meta_snapshot is not None:
                     self._merge_meta_snapshot_locked(meta_snapshot)
         finally:
-            # A successful episode must expose exactly the summary persisted in its JSON sidecar.
-            # Failure paths need a fresh snapshot that includes the error raised after that summary.
+            # A successful episode exposes its final runtime summary; the JSON sidecar stores only
+            # its dropped counts. Failure paths need a fresh summary that includes the closing error.
             final_summary = summary if summary is not None and not errors else self._summary(started_ns, errors)
             with self._lock:
                 self._admitting = False

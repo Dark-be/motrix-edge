@@ -28,8 +28,7 @@
     observations/images/<cam>    sensor_msgs/msg/CompressedImage      JPEG（format='jpeg'）
 
 > 数采请留意：``observations/qpos`` / ``action`` **同维同布局**（每臂「值 + 夹爪」交错，双臂 7 + 7）；
-> 值段当前是关节角、夹爪是每臂块末位——**逐维含义写在同名 JSON 元信息的 ``state_layout`` /
-> ``state_dims`` / ``action_layout`` / ``action_dims`` 里**。
+> 值段当前是关节角、夹爪是每臂块末位——**逐维含义写在同名 JSON 元信息的 ``vector_layout`` 里**。
 > 位姿**不入 mcap**（见 wiki/design/robot_pipeline_action_spaces.md）。
 
 时间契约见 ``wiki/design/robot_pipeline_runtime.md`` 的「录制队列与落盘边界」。
@@ -159,7 +158,7 @@ def resolve_save_dir(collector_config: dict | None) -> Path:
 
 class ActMcapCollector:
     # Capture sync may update business fields (operator/task_name/description and custom keys).
-    # These keys are produced by the collector or injected from robot identity/layout instead.
+    # System keys are produced by the collector or robot; legacy context keys stay reserved.
     SYSTEM_META_KEYS = frozenset(
         {
             "relative_path",
@@ -177,6 +176,17 @@ class ActMcapCollector:
             "sha256",
             "created_at",
             "recording",
+            "schema_version",
+            "robot",
+            "task",
+            "duration_s",
+            "vector_layout",
+            "action_semantics",
+            "dropped",
+            "runtime_context",
+            "operator_identity",
+            "capture_context",
+            "meta_schema_version",
         }
     )
 
@@ -185,6 +195,14 @@ class ActMcapCollector:
         conflicts = cls.SYSTEM_META_KEYS.intersection(meta)
         if conflicts:
             raise ValueError(f"capture sync cannot set system metadata: {', '.join(sorted(conflicts))}")
+        json.dumps(meta, allow_nan=False)
+
+    @classmethod
+    def normalize_sync_meta(cls, meta: dict) -> dict:
+        normalized = dict(meta or {})
+        if "operator" in normalized:
+            normalized["operator"] = cls._normalize_operator(normalized["operator"])
+        return normalized
 
     def __init__(self, collector_config: dict):
         self.name = "ActMcapCollector"
@@ -211,13 +229,13 @@ class ActMcapCollector:
         self._message_seq = 0  # MCAP 消息序号（状态与图像共用）
         self._episode_write_error: str | None = None  # state 消息写失败后整轮不可再提交
         # ---- 元信息（finish 时写与 mcap 同名 JSON，描述该 mcap）----
-        # 跨 episode 保留的字段（start() 时快照进新 episode）：
+        # 跨 episode 保留的字段；写出时读取当前值：
         self._identity: dict = {}  # 机器人身份（robot_name / robot_type），set_robot_meta() 设置
         self._pending: dict = {}  # 同步字段（operator / task_name / description ...），set_meta() 设置
         self._state_layout: dict = {}  # 在线向量及仅录制信号的逐维含义，set_state_layout() 设置
         self._control_layout: dict = {}  # 各执行控制器的控制配置，set_control_layout() 设置
 
-        # 当前 episode 的元信息基线（created_at + identity/pending 快照）
+        # 当前 episode 的创建时间；身份与同步字段在写出时取最新值。
         self._meta: dict = {}
         self._first_ts_ns: int | None = None  # 已写话题的最早源头采样时间
         self._last_ts_ns: int | None = None  # 已写话题的最晚源头采样时间
@@ -238,9 +256,9 @@ class ActMcapCollector:
         return self._save_dir
 
     def set_robot_meta(self, robot_name: str = "", robot_type: str = "") -> None:
-        """设置机器人身份（env 注入）：JSON 元信息附带 ``robot_name`` / ``robot_type``。
+        """设置机器人身份（env 注入）：episode JSON 写入 ``robot.name`` / ``robot.type``。
 
-        ``identity`` 跨 episode 保留，每轮 start() 自动快照进本轮元信息基线。
+        ``identity`` 跨 episode 保留，写出时读取当前值。
         """
         self._identity["robot_name"] = robot_name or ""
         self._identity["robot_type"] = robot_type or ""
@@ -300,6 +318,8 @@ class ActMcapCollector:
                 raise
             self._reset_discarded_episode_metadata()
         self._episode_write_error = None
+        # 在创建 MCAP 前确认所有持久化元信息都可写入 episode JSON。
+        json.dumps((self._identity, self._state_layout, self._control_layout, self._pending), allow_nan=False)
         from mcap_ros2.writer import Writer
 
         self._path = self._save_dir / f"{uuid.uuid4().hex}.mcap"
@@ -312,12 +332,8 @@ class ActMcapCollector:
         # ``recording`` is an episode-owned summary. It must not leak through the persistent
         # capture-sync metadata into the next episode.
         self._pending.pop("recording", None)
-        # 本轮元信息基线（finish 写同名 JSON）：created_at = 采集开始时间（ISO 本地）；
-        # identity（robot_name/robot_type）与已同步字段（operator/task_name/...）跨
-        # episode 保留，在此快照进本轮基线——采集开始前同步的信息不会因新 episode 丢失。
+        # created_at 固定为本轮开始时间；身份与同步字段在写出时读取。
         self._meta = {"created_at": datetime.now().isoformat(timespec="seconds")}
-        self._meta.update(self._identity)
-        self._meta.update(self._pending)
         self._first_ts_ns = None
         self._last_ts_ns = None
         debug_print(
@@ -527,9 +543,8 @@ class ActMcapCollector:
         """结束当前 episode：写入 MCAP footer、写同名 JSON 元信息，返回 mcap 文件路径。
 
         未 start 过返回 None；任一状态消息（含电机遥测）曾写失败时删除整轮产物并返回 None。
-        JSON 元信息文件与 mcap 同名（``{uuid}.json``，把 ``.mcap`` 后缀替换为
-        ``.json``），描述该 mcap（relative_path / robot_name / robot_type / operator /
-        task_name / frames / size_bytes / duration / sha256 / created_at + 同步字段）。
+        JSON 元信息文件与 mcap 同名（``{uuid}.json``），按 schema v1 记录机器人、任务、
+        向量布局、控制快照、丢帧与校验信息。
         """
         episode_state = (self._writer, self._fp, self._path, self._schema_qpos, self._schema_img)
         if any(value is not None for value in episode_state) and not all(value is not None for value in episode_state):
@@ -628,11 +643,12 @@ class ActMcapCollector:
     def set_meta(self, meta: dict) -> None:
         """设置同步/附加元信息字段（由 adapter ``capture sync`` 同步：operator / task_name 等）。
 
-        ``pending`` 跨 episode 保留，start() 快照进本轮基线；finish() 写 JSON 时并入。
+        ``pending`` 跨 episode 保留，finish() 写 JSON 时读取当前值。
         ``meta`` 为 None 或空 dict 时安全 no-op；含系统字段时整体拒绝。
         """
-        self.validate_sync_meta(meta or {})
-        self._pending.update(meta or {})
+        meta = self.normalize_sync_meta(meta)
+        self.validate_sync_meta(meta)
+        self._pending.update(meta)
         debug_print(self.name, f"set meta: {meta}", "INFO")
 
     def set_recording_summary(self, summary: dict) -> None:
@@ -671,43 +687,51 @@ class ActMcapCollector:
         return 0.0
 
     def _write_meta_json(self, path: Path) -> Path:
-        """写与 mcap 同名的 JSON 元信息文件（``{uuid}.json``），描述该 mcap。
-
-        - 自动统计：``relative_path``（mcap 文件名）/ ``robot_name`` / ``robot_type`` /
-          ``frames``（成功完整写入的 qpos/action state 事件数）/ ``size_bytes``（文件字节）/
-          ``duration``（秒）/ ``sha256``
-          （文件哈希）/ ``created_at``（采集开始时间 ISO）；
-        - 控制配置：``control``（逐执行控制器明细，见 ``set_control_layout()``；主手不记录）；
-        - 同步字段：``operator`` / ``task_name`` 未同步以 null 占位（等待 capture sync）；
-          其余同步字段（``description`` 等）附加在末尾。
-        """
-        meta = {
-            "relative_path": path.name,
-            "robot_name": self._identity.get("robot_name", ""),
-            "robot_type": self._identity.get("robot_type", ""),
-            "state_layout": self._state_layout.get("state_layout"),
-            "state_dims": self._state_layout.get("state_dims") or [],
-            "action_layout": self._state_layout.get("action_layout"),
-            "action_dims": self._state_layout.get("action_dims") or [],
-            "signal_layouts": self._state_layout.get("signal_layouts") or {},
-            "control": self._control_layout.get("arms") or {},
-            "operator": self._pending.get("operator"),
-            "task_name": self._pending.get("task_name"),
-            "frames": self._step_count,
-            "size_bytes": path.stat().st_size,
-            "duration": self._duration_seconds(),
-            "sha256": self._sha256(path),
-            "created_at": self._meta.get("created_at"),
+        """写与 mcap 同名的精简 JSON 元信息文件。"""
+        task = {}
+        operator = self._normalize_operator(self._pending.get("operator"))
+        if operator:
+            task["operator"] = operator
+        task_name = self._clean_text(self._pending.get("task_name"))
+        if task_name:
+            task["task_name"] = task_name
+        system_keys = {
+            "operator",
+            "task_name",
+            "recording",
         }
         for key, value in self._pending.items():
-            if key not in meta:
-                meta[key] = value
+            if key not in system_keys and value not in (None, "", [], {}):
+                task[key] = value
+        recording = self._pending.get("recording")
+        dropped = {}
+        if isinstance(recording, dict) and isinstance(recording.get("dropped"), dict):
+            dropped = {
+                str(key): int(value)
+                for key, value in recording["dropped"].items()
+                if key != "meta" and isinstance(value, int) and not isinstance(value, bool) and value > 0
+            }
+        public_layout = self._state_layout.get("state_layout")
+        vector_space = public_layout.split("+", 1)[0] if isinstance(public_layout, str) else None
+        meta = {
+            "schema_version": 1,
+            "robot": {"name": self._identity.get("robot_name", ""), "type": self._identity.get("robot_type", "")},
+            "task": task,
+            "created_at": self._meta.get("created_at"),
+            "duration_s": self._duration_seconds(),
+            "vector_layout": {"space": vector_space, "dims": self._state_layout.get("state_dims") or []},
+            "signal_layouts": self._state_layout.get("signal_layouts") or {},
+            "control": self._control_layout.get("arms") or {},
+            "action_semantics": "submitted_command",
+            "dropped": dropped,
+            "sha256": self._sha256(path),
+        }
         json_path = path.with_suffix(".json")
         temp_path = json_path.with_suffix(f"{json_path.suffix}.tmp")
         write_error = None
         try:
             with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, ensure_ascii=False, indent=2)
+                json.dump(meta, f, ensure_ascii=False, indent=2, allow_nan=False)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(temp_path, json_path)
@@ -726,6 +750,21 @@ class ActMcapCollector:
                 raise
         debug_print(self.name, f"Meta written -> {json_path}", "INFO")
         return json_path
+
+    @staticmethod
+    def _clean_text(value) -> str | None:
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value or None
+
+    @classmethod
+    def _normalize_operator(cls, value) -> str | None:
+        value = cls._clean_text(value)
+        if value is None:
+            return None
+        names = [name.strip() for name in value.replace("，", ",").split(",") if name.strip()]
+        return ",".join(names) or None
 
     @staticmethod
     def _discard_episode_files(path: Path) -> None:

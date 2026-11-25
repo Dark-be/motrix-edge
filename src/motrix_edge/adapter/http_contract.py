@@ -56,6 +56,7 @@
 - ``/v1/capture/sync`` 允许同步采集员、任务名、描述和自定义字段；系统字段由机器人进程生成。
   请求包含系统字段时整份拒绝并返回 422，响应体的 ``detail`` 字符串列出冲突字段，Edge 将其写入
   ``capture sync`` 的 ``rejected`` / ``invalid_argument`` 回执；请求不会进入异步命令队列。
+  请求含 ``NaN`` / ``Infinity`` 等非有限数值时同样返回 422，``detail`` 说明 JSON 序列化失败。
   允许的请求返回 ``accepted``，表示已入队，落盘仍异步完成。系统字段清单由 collector 单点定义。
 - ``status`` 取值 ``accepted`` 表示指令已被 SDK 接受。
 - capture start/end/cancel 是异步命令；``accepted`` 只表示进入机器人进程执行队列。

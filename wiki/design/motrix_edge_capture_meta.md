@@ -17,7 +17,8 @@ console）从 `GET /v1/captures/meta` 取**选择列表**并按返回的分类�
     `CaptureMetaStore` 读写（写回保留文件其它顶层键），无内存态副本。
 -   **可拓展**：分类（key）→ 选项数组；`capture meta add <新key> <值>` 自动创建新分类，
     无需改代码 / 改 schema。用于 `capture sync` 的分类名须避开机器人进程的
-    [系统元信息字段](./robot_pipeline_runtime.md#元信息所有权)。
+    [系统元信息字段](./robot_pipeline_runtime.md#元信息所有权)；升级到 episode JSON v1 前，
+    已有自定义分类若名为 `robot`、`task` 或 `dropped`，须先改名。
 -   **命令化**：`capture meta` 为**配置级命令**（与 `infer config` 一致）——节点主循环（任何
     状态）与任务态会话循环共用同一处理器，保证「任何状态可用」。
 -   **线程安全**：`CaptureMetaStore` 用 `RLock` 保护读写，且**全进程只有一个实例**
@@ -78,9 +79,9 @@ capture meta delete-key operator
 会话状态无关（未绑定 adapter、未进采集会话都能维护），也不经 `/v1/commands`（命令映射表里
 没有 `capture meta *`——那是机器人 / 会话控制通道）。
 
-`capture sync`（`POST /v1/captures/sync`）不变：只负责把选中的元信息
-（`{operator, task_name, ...}`）同步到机器人进程；它是**会话内命令**——只有在采集会话
-（ACTIVE）内提交才会成功，READY（无会话）或推理会话下被拒绝（`409 not applicable`）。
+`capture sync` 把选中的元信息（`{operator, task_name, ...}`）同步到机器人进程；它是
+**会话内命令**，采集会话使用 `POST /v1/captures/sync`，推理会话使用
+`POST /v1/infers/sync`。READY（无会话）下拒绝（`409 not applicable`）。
 （选项管理不受此限：见上表，配置级、任何状态可用。）
 
 **只读降级**：`CaptureMetaStore` 构造不做 IO（不再因配置目录不可写而让节点启动失败）；
@@ -94,11 +95,12 @@ capture meta delete-key operator
 
 ## 元信息的唯一载体
 
-采集元信息**只有 `meta` 一个载体**：`capture sync` 将采集员、任务名和自定义字段同步到机器人
+采集元信息**只有 `meta` 一个同步载体**：`capture sync` 将采集员、任务名和自定义字段同步到机器人
 进程；`/v1/capture/status` 的 `meta` 快照还含进程生成的系统字段，但过滤了 `recording` 与
-`signal_layouts`（前者由顶层诊断上报，后者只写 episode JSON）。episode 描述文件保留完整元信息。
+`signal_layouts`（前者由顶层诊断上报，后者只写 episode JSON）。episode JSON 的任务字段见
+[采集元信息](../../robot-pipeline/README.md#采集元信息meta)。
 同步请求若含系统字段，机器人进程整份拒绝并返回 422（见
-[运行时契约](./robot_pipeline_runtime.md#元信息所有权)）。**不设** `operator` / `task_name`
+[运行时契约](./robot_pipeline_runtime.md#元信息所有权)）。状态接口**不设** `operator` / `task_name`
 之类的同义顶层字段，以免同一事实两处维护（消费方按需读 `meta["operator"]`）。
 
 ## 分发与状态可用性

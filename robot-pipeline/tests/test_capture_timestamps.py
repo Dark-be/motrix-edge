@@ -804,5 +804,5 @@ def test_empty_episode_duration_is_zero(tmp_path):
     path = collector.finish()
 
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-    assert metadata["duration"] == 0.0
+    assert metadata["duration_s"] == 0.0
     assert list(read_ros2_messages(path)) == []

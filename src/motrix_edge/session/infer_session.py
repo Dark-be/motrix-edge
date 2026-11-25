@@ -73,8 +73,8 @@ class InferSession(BaseSession):
     rollout 录制** = 像采集一样经 ``capture episode start/end/cancel`` 控制一轮 episode——robot 不关心
     是推理还是采集（capturing 期间按帧录 mcap，含 action）。**prompt 仅语言条件策略需要**：
     需要 prompt 的策略（openpi）在推理/录制开始前必须已 ``infer prompt <text>`` 预置非空文本，
-    否则拒绝；非语言条件策略（lerobot-act）不需要 prompt，不参与门控。录制时由调用方显式
-    ``capture sync`` 同步采集元信息（operator=policy、task_name=prompt 由会话默认上报）。RTC 参数经
+    否则拒绝；非语言条件策略（lerobot-act）不需要 prompt。录制前由调用方显式
+    ``capture sync`` 同步非空的 operator 与 task_name；非语言策略缺少 task_name 时由会话补齐。RTC 参数经
     ``infer rtc`` / ``infer rtc set <json>`` 查询与运行期修改（见 wiki/design/motrix_edge_rtc.md）。
     """
 
@@ -122,10 +122,6 @@ class InferSession(BaseSession):
             self.rtc = build_rtc(self.policy, control_hz=(1.0 / self.step_interval) if self.step_interval > 0 else None)
 
         self.state = SessionState.INIT  # 实时状态（供外部查询）
-        # 录制状态：推理会话内是否开启了一轮 rollout 录制（capture episode start/end/cancel）。
-        # 录制本身由机器人进程自维护（capturing=True 按帧录 mcap）；本标记只作会话侧
-        # 上报（server /v1/infers status 的 recording 字段）。
-        self._recording = False
         # 预热状态：``infer connect`` 启动**工作线程**（连接 + prepare + 取一块丢弃，**不下发动作**）；
         # ``warmup_required``（缺省 true）时 ``warmed_up`` 是 ``infer rollout`` 的硬前置。
         # 预热必须异步：它可能持续几分钟（加载 checkpoint），占了会话循环就会把急停 / 退出 / 状态查询
@@ -240,8 +236,8 @@ class InferSession(BaseSession):
         """推理 / rollout 录制前门控：**仅对需要 prompt 的策略**（``policy.requires_prompt``）。
 
         语言条件策略（openpi）要求会话内已 ``infer prompt <text>`` 预置非空文本——空 →
-        回执 rejected（400）并返回 False（不执行推理 / 不开录制）；prompt 同时作为录制
-        episode 的 task_name。非语言条件策略（lerobot-act：ACT 不接受文本条件）**不需要 prompt**，
+        回执 rejected（400）并返回 False（不执行推理 / 不开录制）；录制任务名由
+        ``capture sync`` 同步。非语言条件策略（lerobot-act：ACT 不接受文本条件）**不需要 prompt**，
         不门控、直接放行。
         """
         if not self.prompt_required:
@@ -683,8 +679,8 @@ class InferSession(BaseSession):
         - ``infer prompt`` / ``infer config(set)`` / ``infer model(set)``：策略配置项（每个策略有
           独立配置项，见 ``policy.POLICY_CONFIG_ITEMS``），会话内可改（下个请求生效）；
         - ``infer rtc(set)``：RTC 参数查询 / 设置（应用到运行中的 manager，下一块起生效）；
-        - ``capture episode start``：开始一轮 rollout 录制——**录制 task_name = prompt**，故对需要
-          prompt 的策略同样门控（持续循环里 prompt 必然非空，门控自然通过）；
+        - ``capture episode start``：开始一轮 rollout 录制；需要 prompt 的策略须先预置 prompt，
+          所有策略都须先同步非空 operator 与 task_name；
         - ``capture episode end`` / ``cancel`` / ``capture sync``：结束录制 / 取消并丢弃 / 同步采集元信息。
 
         ``runtime=False`` 的配置项（host / port 等）在**进入会话时**固化：会话内设置只写内存态
@@ -706,7 +702,7 @@ class InferSession(BaseSession):
             self._reply(cmd, self._on_infer_rtc(cmd))
             return True
         if name == CMD_CAPTURE_EPISODE_START:  # 推理时 rollout 录制开始（robot 不关心模式）
-            if self._require_prompt(cmd):  # 需要 prompt 的策略：录制 task_name = prompt
+            if self._require_prompt(cmd):  # 需要 prompt 的策略仍须先预置 prompt
                 self._start_recording(cmd)
             return True
         if name == CMD_CAPTURE_EPISODE_END:  # 推理时 rollout 录制结束
@@ -782,10 +778,12 @@ class InferSession(BaseSession):
         """capture episode start：开始一轮推理 rollout 录制（robot 不关心推理/采集）。
 
         通知机器人进程开启录制（``adapter.start_capture``）；录制期间 robot 按帧录 mcap
-        （含 action）。录制元信息（operator=policy、task_name=prompt）由调用方**显式**
-        ``capture sync`` 同步（本会话只负责默认上报）。
+        （含 action）。采集人和任务名由调用方通过 ``capture sync`` 显式同步；
+        未成功同步时拒绝开启录制。
         """
         if self._reject_expired_control(cmd, "capture start"):
+            return
+        if not self._require_recording_task(cmd):
             return
         try:
             self.adapter.start_capture()
@@ -825,7 +823,8 @@ class InferSession(BaseSession):
     def _sync_capture_meta_cmd(self, cmd) -> None:
         """capture sync --meta <json>：同步采集元信息（operator/task_name 等）到机器人进程。
 
-        推理录制时（rollout episode）由调用方显式同步；Edge 不代报默认元信息。
+        推理录制时（rollout episode）由调用方显式同步；非语言策略缺少 task_name 时，
+        使用策略类型生成稳定的 rollout 任务名并一同同步给机器人进程。
         """
         if self._reject_expired_control(cmd, "capture sync"):
             return
@@ -833,6 +832,17 @@ class InferSession(BaseSession):
             meta = parse_meta(cmd.params.get("meta"))
         except ValueError as exc:
             self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
+            return
+        # 非语言策略没有 prompt；现有 Console 只提交 operator，补一个稳定的 rollout 任务名。
+        prior_task_name = self._synced_capture_meta.get("task_name")
+        if (
+            "task_name" not in meta
+            and (not isinstance(prior_task_name, str) or not prior_task_name.strip())
+            and not self.prompt_required
+        ):
+            policy_name = self.policy_type or self.policy_config.get("type") or type(self.policy).__name__
+            meta = {**meta, "task_name": f"{policy_name} rollout"}
+        if not self._require_capture_sync_task(cmd, meta):
             return
         try:
             self.adapter.sync_capture_meta(meta)
@@ -842,6 +852,7 @@ class InferSession(BaseSession):
         except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
             self._reply_upstream_error(cmd, "capture sync", exc)
             return
+        self._record_capture_sync(meta)
         self._reply(cmd, ok_result(state=getattr(self, "state", "ready"), meta=meta))
 
     def _on_infer_rtc(self, cmd):

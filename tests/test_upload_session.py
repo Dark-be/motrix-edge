@@ -90,7 +90,7 @@ def test_scan_survives_file_vanishing_mid_scan(tmp_path, monkeypatch):
     assert any("vanished during scan" in error for error in episode["errors"])
     # 未受影响的文件照常解析（只有失联文件的那一项降级）
     assert episode["metadata"]["size"] == len(b"{}")
-    assert episode["meta"]["task_name"] is None
+    assert episode["meta"]["task"] is None
 
 
 def test_select_replaces_episode_selection_and_enqueue_requires_endpoint(tmp_path):
@@ -138,33 +138,22 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
             "gravity": {"active": True, "alpha": 1.0, "limit_nm": 16.0},
         }
     }
-    signal_layouts = {
-        "observations/torque": {
-            "space": "joint_torque",
-            "unit": "N·m",
-            "dims": [{"index": 0, "arm": "left", "kind": "joint_torque", "name": "j1"}],
-        }
-    }
+    signal_layouts = {"observations/torque": {"space": "joint_torque", "unit": "N·m", "dims": []}}
     (tmp_path / "episode_0.mcap").write_bytes(b"mcap")
     (tmp_path / "episode_0.json").write_text(
         json.dumps(
             {
-                "relative_path": "3ded50a2b2f74ed097c42687a38c73a5.mcap",
-                "robot_name": "test_robot_my_pc",
-                "robot_type": "test_robot",
-                "state_layout": "joint+gripper",
-                "state_dims": dimensions,
-                "action_layout": "joint+gripper",
-                "action_dims": dimensions,
-                "control": control,
+                "schema_version": 1,
+                "robot": {"name": "test_robot_my_pc", "type": "test_robot"},
+                "task": {"operator": "李四", "task_name": "桌面前移"},
+                "vector_layout": {"space": "joint", "dims": dimensions},
                 "signal_layouts": signal_layouts,
-                "operator": "李四",
-                "task_name": "桌面前移",
-                "frames": 110,
-                "size_bytes": 1056419,
-                "duration": 3.6409189701080322,
+                "control": control,
+                "action_semantics": "submitted_command",
+                "dropped": {"image:head": 1},
                 "sha256": "d721f62bf386028a6d09e41dfb128d6ef5597b5772a21493e42aa96d7c74dfe8",
                 "created_at": "2026-09-01T16:01:08",
+                "duration_s": 3.6409189701080322,
             }
         ),
         encoding="utf-8",
@@ -174,27 +163,19 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
 
     assert episode["status"] == "ready"
     meta = episode["meta"]
-    assert meta["relative_path"] == "3ded50a2b2f74ed097c42687a38c73a5.mcap"
-    assert meta["robot_name"] == "test_robot_my_pc"
-    assert meta["robot_type"] == "test_robot"
-    assert meta["state_layout"] == "joint+gripper"
-    assert meta["state_dims"] == dimensions
-    assert meta["action_layout"] == "joint+gripper"
-    assert meta["action_dims"] == dimensions
-    assert meta["control"] == control
+    assert meta["schema_version"] == 1
+    assert meta["robot"] == {"name": "test_robot_my_pc", "type": "test_robot"}
+    assert meta["task"] == {"operator": "李四", "task_name": "桌面前移"}
+    assert meta["vector_layout"] == {"space": "joint", "dims": dimensions}
     assert meta["signal_layouts"] == signal_layouts
-    assert meta["operator"] == "李四"
-    assert meta["task_name"] == "桌面前移"
-    assert meta["frames"] == 110
-    assert isinstance(meta["frames"], int)
-    assert meta["size_bytes"] == 1056419
-    assert isinstance(meta["size_bytes"], int)
-    assert meta["duration"] == pytest.approx(3.6409189701080322)
-    assert isinstance(meta["duration"], float)
+    assert meta["control"] == control
+    assert meta["dropped"] == {"image:head": 1}
+    assert meta["duration_s"] == pytest.approx(3.6409189701080322)
+    assert isinstance(meta["duration_s"], float)
     assert len(meta["sha256"]) == 64
     assert meta["created_at"] == "2026-09-01T16:01:08"
     assert episode["metadata_unknown"] == {}
-    assert episode["metadata_content"]["operator"] == "李四"  # 原始 JSON 保留
+    assert episode["metadata_content"]["task"]["operator"] == "李四"  # 原始 JSON 保留
 
 
 def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
@@ -203,10 +184,12 @@ def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
     (tmp_path / "episode_0.json").write_text(
         json.dumps(
             {
-                "frames": "not-an-int",  # 类型不符 → None
-                "state_dims": {"index": 0},  # schema 要求 list → None
+                "schema_version": True,  # bool 不是合法 JSON 整数版本
+                "vector_layout": ["not", "a", "mapping"],
                 "control": [],  # schema 要求 object → None
                 "signal_layouts": [],  # schema 要求 object → None
+                "sha256": {"not": "text"},
+                "timestamp_sources": {"observations/images/head": {"global_time": 1}},
                 "future_field": {"nested": 1},  # schema 未识别 → metadata_unknown
             }
         ),
@@ -216,12 +199,16 @@ def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
     episode = _session(tmp_path).scan(str(tmp_path))["episodes"][0]
 
     assert episode["status"] == "ready"  # 类型不符不判 invalid
-    assert episode["meta"]["frames"] is None
-    assert episode["meta"]["state_dims"] is None
+    assert episode["meta"]["schema_version"] is None
+    assert episode["meta"]["vector_layout"] is None
     assert episode["meta"]["control"] is None
     assert episode["meta"]["signal_layouts"] is None
-    assert episode["meta"]["duration"] is None  # 缺失字段补 None
-    assert episode["metadata_unknown"] == {"future_field": {"nested": 1}}
+    assert episode["meta"]["sha256"] is None
+    assert episode["meta"]["duration_s"] is None  # 缺失字段补 None
+    assert episode["metadata_unknown"] == {
+        "timestamp_sources": {"observations/images/head": {"global_time": 1}},
+        "future_field": {"nested": 1},
+    }
 
 
 # ---- 打包（pack）-------------------------------------------------------------
