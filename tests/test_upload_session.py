@@ -138,6 +138,9 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
             "gravity": {"active": True, "alpha": 1.0, "limit_nm": 16.0},
         }
     }
+    timestamp_sources = {
+        "observations/images/cam_head": {"global_time": 110},
+    }
     (tmp_path / "episode_0.mcap").write_bytes(b"mcap")
     (tmp_path / "episode_0.json").write_text(
         json.dumps(
@@ -155,6 +158,7 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
                 "frames": 110,
                 "size_bytes": 1056419,
                 "duration": 3.6409189701080322,
+                "timestamp_sources": timestamp_sources,
                 "sha256": "d721f62bf386028a6d09e41dfb128d6ef5597b5772a21493e42aa96d7c74dfe8",
                 "created_at": "2026-09-01T16:01:08",
             }
@@ -182,6 +186,7 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
     assert isinstance(meta["size_bytes"], int)
     assert meta["duration"] == pytest.approx(3.6409189701080322)
     assert isinstance(meta["duration"], float)
+    assert meta["timestamp_sources"] == timestamp_sources
     assert len(meta["sha256"]) == 64
     assert meta["created_at"] == "2026-09-01T16:01:08"
     assert episode["metadata_unknown"] == {}

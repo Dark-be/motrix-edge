@@ -665,18 +665,31 @@ def test_realsense_rejects_non_integer_color_profile(piper_modules, field, value
 def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_modules, monkeypatch):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    order = []
     sensor = SimpleNamespace(
         pixel_format="realsense-jpeg",
-        get_information=lambda: {"color": b"jpeg"},
+        get_information=lambda: (
+            order.append("read")
+            or {
+                "color": b"jpeg",
+                "timestamp_ns": 456,
+                "timestamps_ns": {"color": 789},
+                "timestamp_metadata": {"color": {"source": "global_time"}},
+            }
+        ),
     )
     robot.sensors = {"head": sensor}
     monkeypatch.setattr(robot_module.RealsenseSensor, "PIXEL_FORMAT_JPG", "realsense-jpeg")
     decoded = np.zeros((1, 1, 3), dtype=np.uint8)
     monkeypatch.setattr(robot_module.cv2, "imdecode", lambda color, mode: decoded)
 
-    result = robot.get_observation_image("head")
+    result = robot.get_observation_frame("head")
 
-    assert result.shape == (1, 1, 3)
+    assert order == ["read"]
+    assert result["color"].shape == (1, 1, 3)
+    assert result["timestamp_ns"] == 456
+    assert result["timestamps_ns"] == {"color": 789}
+    assert result["timestamp_metadata"] == {"color": {"source": "global_time"}}
 
 
 def test_dual_piper_rejects_incomplete_arm_mapping_before_connecting(piper_modules):

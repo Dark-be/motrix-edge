@@ -31,7 +31,8 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   ``KEY_TIMESTAMP``）；
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **多频运行时**：控制线程按低频主臂目标逐拍 ``step()`` 限速推进，并在同一 worker 的状态拍
-  调用 ``sample_state()``；逐相机 worker 读取 raw RGB，观测线程用 ``build_observation(images)``
+  调用 ``sample_state_event()``；逐相机 worker 读取 raw RGB 与源头时间，观测线程用
+  ``build_observation(frames)``
   组合最新缓存。兼容模式仍由控制线程采样状态、观测线程现场取整帧。
 - **名字**：展示名取配置 ``robot.name``，缺省回退类常量 ``NAME``（机型默认名）——同型号多机在
   配置里命名区分（如 ``dual_piper_pc16``）。
@@ -61,6 +62,7 @@ from typing import Callable
 
 import numpy as np
 from utils.data_handler import debug_print
+from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
 from robot.kinematics import tcp, wrap_angles
 
@@ -1076,16 +1078,24 @@ class BaseRobot:
 
     def sample_state(self) -> dict:
         """采样机械臂状态并原子更新缓存；失败时使已发布快照失效。"""
+        return self._sample_state()
+
+    def sample_state_event(self) -> dict:
+        """采样多流状态事件，并附带读取反馈前取得的 qpos/action 共同源时间。"""
+        return self._sample_state(time.time_ns())
+
+    def _sample_state(self, sample_timestamp_ns: int | None = None) -> dict:
+        """执行一次状态采样；仅多流事件传入源时间。"""
         self.seq += 1
         try:
             # _sample_motion_state() 在完整构造成功后才原子替换引用；采样期间保留上一份完整快照。
-            return self._sample_motion_state()
+            return self._sample_motion_state(sample_timestamp_ns)
         except Exception:
             # 阻止相机取帧完成后的观测继续发布旧状态。
             self.invalidate_motion_state()
             raise
 
-    def _sample_motion_state(self) -> dict:
+    def _sample_motion_state(self, sample_timestamp_ns: int | None = None) -> dict:
         """采样机械臂侧状态并缓存：状态、实际执行向量及可选实测 / 目标位姿。
 
         由 env 状态采样路径调用（兼容与多频模式都在控制 worker）；seq 自增，供 server 上报。
@@ -1093,8 +1103,8 @@ class BaseRobot:
         数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
         执行时回退状态）；实测位姿由**同一拍关节角**正解，支持位姿动作时另发布目标关节段的
         正解（``observations/pose`` / ``observations/pose_target``；``POSE = 0`` 的机器人不提供）；
-        帧时刻不由本方法写入：观测的 ``KEY_TIMESTAMP`` 由观测线程在 ``build_observation()``
-        打点（观测拍时刻），故本缓存只有状态、没有时间戳。
+        多流 ``sample_state_event()`` 在读取反馈前记录 ``timestamps_ns``；兼容模式的
+        ``sample_state()`` 不扩展逐流时间字段，帧级 ``KEY_TIMESTAMP`` 仍由观测线程打点。
         """
         joints = self.get_observation_joint()  # 纯关节反馈；qpos 只在契约边界拼装
         gripper = self.get_observation_gripper()  # 夹爪（每臂 1，分段排布）
@@ -1116,7 +1126,15 @@ class BaseRobot:
         action = self.get_action()
         if action is None:
             action = qpos.copy()  # 尚无可信执行值时回退实测状态（保证观测含有效 action）
-        state = {self.KEY_QPOS: qpos, self.KEY_ACTION: action}
+        state = {
+            self.KEY_QPOS: qpos,
+            self.KEY_ACTION: action,
+        }
+        if sample_timestamp_ns is not None:
+            state[KEY_TIMESTAMPS_NS] = {
+                self.KEY_QPOS: sample_timestamp_ns,
+                self.KEY_ACTION: sample_timestamp_ns,
+            }
         if pose is not None:
             state[self.KEY_POSE] = pose
         if self.pose_target_dim() > 0:
@@ -1163,11 +1181,10 @@ class BaseRobot:
     def capture_images(self) -> dict:
         """读取各相机帧并组装为契约键（``observations/images/<cam_name>``）——观测线程调用。
 
-        子类实现 ``get_observation_images()``（返回顺序对齐 IMAGE_NAMES 的帧列表）。
+        这是兼容模式的批量图像接口；多频 worker 使用逐相机 ``get_observation_frame()``。
         """
-        # 相机成员：observations/images/<cam_name>（顺序对齐 IMAGE_NAMES）
         return {
-            f"{self.CAMERA_PREFIX}{name}": img for name, img in zip(self.IMAGE_NAMES, self.get_observation_images())
+            f"{self.CAMERA_PREFIX}{name}": image for name, image in zip(self.IMAGE_NAMES, self.get_observation_images())
         }
 
     def capture_frames(self) -> dict:
@@ -1182,8 +1199,14 @@ class BaseRobot:
         raise NotImplementedError(f"{type(self).__name__} does not implement independent camera reads")
 
     def get_observation_frame(self, name: str) -> dict:
-        """读取单相机同拍彩色/深度；旧实现默认只有彩色。"""
-        return {"color": self.get_observation_image(name), "depth": None}
+        """读取一个相机帧；子类可附带硬件 Unix 时间与来源。"""
+        timestamp_ns = time.time_ns()
+        return {
+            "color": self.get_observation_image(name),
+            "depth": None,
+            KEY_TIMESTAMP_NS: timestamp_ns,
+            KEY_TIMESTAMP_METADATA: {"color": {"source": "host_capture_start"}},
+        }
 
     def images_observation(self, images: dict, depths: dict | None = None) -> dict:
         """把按相机名缓存的彩色与深度帧组装为契约键，不访问硬件。"""
@@ -1194,10 +1217,25 @@ class BaseRobot:
         return observation
 
     def frames_observation(self, frames: dict[str, dict]) -> dict:
-        """把 ``{camera: {color, depth?}}`` 转为在线观测键。"""
-        images = {name: frame["color"] for name, frame in frames.items()}
-        depths = {name: frame.get("depth") for name, frame in frames.items()}
-        return self.images_observation(images, depths)
+        """把逐相机彩色/深度帧与源时间组装为录制事件，不访问硬件。"""
+        timestamps = {}
+        metadata = {}
+        out = {KEY_TIMESTAMPS_NS: timestamps, KEY_TIMESTAMP_METADATA: metadata}
+        for name, frame in frames.items():
+            topic = f"{self.CAMERA_PREFIX}{name}"
+            out[topic] = frame["color"]
+            depth = frame.get("depth")
+            if name in getattr(self, "depth_cameras", ()) and depth is not None:
+                out[f"{self.DEPTH_PREFIX}{name}"] = depth
+            stream_timestamp_ns = frame.get(KEY_TIMESTAMPS_NS, {}).get("color")
+            timestamp_ns = frame.get(KEY_TIMESTAMP_NS)
+            if stream_timestamp_ns is None and timestamp_ns is None:
+                raise ValueError(f"camera frame {name!r} is missing a source timestamp")
+            timestamps[topic] = int(timestamp_ns if stream_timestamp_ns is None else stream_timestamp_ns)
+            source = frame.get(KEY_TIMESTAMP_METADATA, {}).get("color")
+            if source is not None:
+                metadata[topic] = source
+        return out
 
     def configure_camera_profiles(self, profiles: dict | None) -> None:
         """绑定逐相机硬件 profile；具体机器人在 connect 时消费。"""
@@ -1206,7 +1244,10 @@ class BaseRobot:
             raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
         self.camera_profiles = values
 
-    def build_observation(self, images: dict | None = None, depths: dict | None = None) -> dict | None:
+    def build_observation(
+        self,
+        frames: dict[str, dict] | None = None,
+    ) -> dict | None:
         """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
 
         首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
@@ -1216,10 +1257,16 @@ class BaseRobot:
         with self._motion_lock:
             if self.motion_state is None:
                 return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
-        if images is None:
-            images = self.capture_frames() if self.depth_cameras else self.capture_images()
+        multirate = frames is not None
+        if multirate:
+            # Per-stream timing belongs to recorder events. Preview consumers only need image
+            # payloads and the aggregate preview timestamp below.
+            images = self.images_observation(
+                {name: frame["color"] for name, frame in frames.items()},
+                {name: frame.get("depth") for name, frame in frames.items()},
+            )
         else:
-            images = self.images_observation(images, depths)
+            images = self.capture_frames() if self.depth_cameras else self.capture_images()
         with self._motion_lock:
             state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
             if state is None:
@@ -1228,7 +1275,15 @@ class BaseRobot:
             # 在「打点 → 读快照」之间完成而产生反向时间关系。二者置于同一临界区，控制线程
             # 只能在本帧选定状态并打点之后再发布下一份快照。
             timestamp = time.time()
-            return {**state, **images, self.KEY_TIMESTAMP: timestamp}
+            preview_state = (
+                {key: value for key, value in state.items() if key != KEY_TIMESTAMPS_NS} if multirate else state
+            )
+            observation = {
+                **preview_state,
+                **images,
+                self.KEY_TIMESTAMP: timestamp,
+            }
+            return observation
 
     def get_observation(self) -> dict:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。

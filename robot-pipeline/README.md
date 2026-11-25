@@ -49,7 +49,7 @@ robot server（contract_server：HTTP + 共享内存发布）
         │
         ▼
 env（BaseEnv：控制状态拍 / 逐相机 / 预览线程 + 命令队列）
-        │  30Hz 主臂目标 → 100Hz step() + 同拍 sample_state()；逐相机 raw RGB
+        │  30Hz 主臂目标 → 100Hz step() + 同拍 sample_state_event()；逐相机 raw RGB
         ▼
 robot（BaseRobot：关节限速逼近 / 夹爪直接跟随）
         │  原子 state 事件 + 每路 image 事件
@@ -376,6 +376,11 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
     "frames": 1200,
     "size_bytes": 12345678,
     "duration": 12.34,
+    "timestamp_sources": {
+        "observations/images/cam_head": { "global_time": 360 },
+        "observations/images/cam_left_wrist": { "global_time": 360 },
+        "observations/images/cam_right_wrist": { "global_time": 360 }
+    },
     "sha256": "e3f0c1b8a2d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8g9h0i1j2k3l4m5n6o7p8q9r0",
     "created_at": "2026-09-01T10:00:00",
     "recording": {
@@ -398,8 +403,8 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 
 -   自动统计：`relative_path`（mcap 文件名）、`robot_name` / `robot_type`（env 注入）、
     `frames`（成功完整写入的 qpos/action state 事件数）、`size_bytes`（文件字节）、`duration`
-    （秒）、`sha256`（文件哈希）、`created_at`（采集开始时间，ISO）以及 recorder 的 `recording`
-    摘要（`started_ns` /
+    （秒）、`timestamp_sources`（逐图像话题的时间来源计数）、`sha256`（文件哈希）、`created_at`
+    （采集开始时间，ISO）以及 recorder 的 `recording` 摘要（`started_ns` /
     `stopped_ns`、各流 accepted/dropped、data_loss、errors、cancelled；`accepted.meta` 表示本轮已接收
     的元信息更新次数）。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge

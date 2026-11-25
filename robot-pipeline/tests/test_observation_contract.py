@@ -165,6 +165,41 @@ def test_build_observation_includes_timestamp_key():
     assert observation is not None
     assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
+
+
+def test_multirate_preview_omits_recorder_only_timestamps():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state_event()
+    observation = robot.build_observation(
+        {
+            "head": {
+                "color": np.zeros((2, 2, 3), dtype=np.uint8),
+                "timestamp_ns": 123,
+                "timestamps_ns": {"color": 123},
+                "timestamp_metadata": {"color": {"source": "global_time"}},
+            }
+        }
+    )
+
+    assert observation is not None
+    assert "observations/images/head" in observation
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
+
+
+def test_multirate_state_event_includes_one_source_timestamp(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    order = []
+    read_joints = robot.get_observation_joint
+    monkeypatch.setattr("robot.base_robot.time.time_ns", lambda: order.append("clock") or 123)
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: order.append("read") or read_joints())
+
+    state = robot.sample_state_event()
+
+    assert order[:2] == ["clock", "read"]
+    assert state["timestamps_ns"] == {robot.KEY_QPOS: 123, robot.KEY_ACTION: 123}
 
 
 def test_compatibility_observation_reports_per_camera_measured_frequency(monkeypatch, tmp_path):
@@ -444,6 +479,8 @@ def test_single_thread_observation_includes_timestamp_key():
     observation = robot.get_observation()
 
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
 
 
 def test_discover_observation_keys_include_pose_when_published():

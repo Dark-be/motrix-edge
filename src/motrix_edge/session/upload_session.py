@@ -76,6 +76,7 @@ class UploadSession:
         "frames": ("int", "帧数"),
         "size_bytes": ("int", "数据大小（字节）"),
         "duration": ("float", "时长（秒）"),
+        "timestamp_sources": ("dict", "逐图像话题时间来源计数"),
         "sha256": ("str", "数据 SHA-256"),
         "created_at": ("str", "创建时间"),
     }

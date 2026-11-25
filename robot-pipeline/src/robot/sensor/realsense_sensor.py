@@ -12,12 +12,19 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
+import math
 import time
 
 import cv2
 import numpy as np
 import pyrealsense2 as rs
 from utils.data_handler import debug_print
+from utils.observation_time import (
+    KEY_TIMESTAMP_METADATA,
+    KEY_TIMESTAMP_NS,
+    KEY_TIMESTAMPS_NS,
+    MAX_TIMESTAMP_SKEW_NS,
+)
 
 from .sensor import Sensor
 
@@ -93,7 +100,12 @@ class RealsenseSensor(Sensor):
         if device_idx is None:
             raise RuntimeError(f"Could not find camera with serial number {serial}")
 
-        self.pipeline = rs.pipeline()
+        # 让支持的设备把硬件时钟转换到 Unix 时钟域，便于与关节状态直接比较。
+        for sensor in self.devices[device_idx].query_sensors():
+            if sensor.supports(rs.option.global_time_enabled):
+                sensor.set_option(rs.option.global_time_enabled, 1)
+        # Keep enumeration, option configuration and streaming on the same SDK context/device set.
+        self.pipeline = rs.pipeline(self.context)
         self.config = rs.config()
 
         self.config.enable_device(serial)
@@ -110,16 +122,44 @@ class RealsenseSensor(Sensor):
             raise RuntimeError(f"Error starting camera: {str(e)}")
         self.align = rs.align(rs.stream.color) if self.enable_depth else None
 
+    @staticmethod
+    def _frame_time(frame, fallback_ns):
+        """返回 Unix ns 与来源；设备相对时钟绝不冒充 Unix 时间。"""
+        metadata = {"source": "host_capture_start"}
+        try:
+            domain = frame.get_frame_timestamp_domain()
+            stamp_ms = float(frame.get_timestamp())
+            if domain in (rs.timestamp_domain.global_time, rs.timestamp_domain.system_time):
+                if math.isfinite(stamp_ms) and stamp_ms > 0:
+                    timestamp_ns = round(stamp_ms * 1_000_000)
+                    if abs(timestamp_ns - fallback_ns) <= MAX_TIMESTAMP_SKEW_NS:
+                        metadata["source"] = (
+                            "global_time" if domain == rs.timestamp_domain.global_time else "system_time"
+                        )
+                        return timestamp_ns, metadata
+        except RuntimeError:
+            pass
+        return fallback_ns, metadata
+
     def get_information(self):
-        """读取完整观测（color 恒取；depth 仅 enable_depth=True 时取），不做 collect_info 过滤。"""
-        image = {}
+        """读取完整观测，并保留同一帧组的硬件/主机采样时间。"""
+        image = {KEY_TIMESTAMP_NS: time.time_ns()}
         frame = self.pipeline.wait_for_frames()
         if self.align is not None:
             frame = self.align.process(frame)
 
-        color_frame = frame.get_color_frame()
-        if not color_frame:
-            raise RuntimeError("Failed to get color frame.")
+        times, metadata, source_frames = {}, {}, {}
+        for stream in ("color", "depth") if self.enable_depth else ("color",):
+            source_frame = getattr(frame, f"get_{stream}_frame")()
+            if not source_frame:
+                raise RuntimeError(f"Failed to get {stream} frame.")
+            source_frames[stream] = source_frame
+            times[stream], metadata[stream] = self._frame_time(source_frame, image[KEY_TIMESTAMP_NS])
+        image[KEY_TIMESTAMP_NS] = times["color"]
+        image[KEY_TIMESTAMPS_NS] = times
+        image[KEY_TIMESTAMP_METADATA] = metadata
+
+        color_frame = source_frames["color"]
         tmp_img = np.asanyarray(color_frame.get_data())
         if self.pixel_format == self.PIXEL_FORMAT_JPG:
             # 不需要转换为 BGR 格式，因为 RealSense 输出的已经是 BGR
@@ -129,9 +169,7 @@ class RealsenseSensor(Sensor):
             image["color"] = np.ascontiguousarray(tmp_img[:, :, ::-1])
 
         if self.enable_depth:
-            depth_frame = frame.get_depth_frame()
-            if not depth_frame:
-                raise RuntimeError("Failed to get depth frame.")
+            depth_frame = source_frames["depth"]
             image["depth"] = np.asanyarray(depth_frame.get_data()).copy()
 
         return image

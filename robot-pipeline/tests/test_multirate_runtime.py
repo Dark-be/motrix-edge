@@ -203,27 +203,61 @@ class _Robot:
         self.latest_state = {"observations/qpos": [self.state_count], "action": [self.step_count]}
         return self.latest_state
 
+    def sample_state_event(self):
+        stamp = time.time_ns()
+        state = self.sample_state()
+        state["timestamps_ns"] = {"observations/qpos": stamp, "action": stamp}
+        return state
+
     def invalidate_motion_state(self):
         self.latest_state = None
 
-    def get_observation_image(self, name):
+    def get_observation_frame(self, name):
         self.image_counts[name] += 1
-        return f"{name}-{self.image_counts[name]}"
+        stamp = time.time_ns()
+        return {
+            "color": f"{name}-{self.image_counts[name]}",
+            "timestamp_ns": stamp,
+            "timestamps_ns": {"color": stamp},
+            "timestamp_metadata": {"color": {"source": "test_clock"}},
+        }
 
     @staticmethod
-    def images_observation(images):
-        return {f"observations/images/{name}": value for name, value in images.items()}
+    def frames_observation(frames):
+        values = {f"observations/images/{name}": frame["color"] for name, frame in frames.items()}
+        return {
+            **values,
+            "timestamps_ns": {
+                f"observations/images/{name}": frame.get("timestamps_ns", {}).get("color", frame["timestamp_ns"])
+                for name, frame in frames.items()
+            },
+            "timestamp_metadata": {
+                f"observations/images/{name}": frame.get("timestamp_metadata", {}).get("color")
+                for name, frame in frames.items()
+                if frame.get("timestamp_metadata", {}).get("color") is not None
+            },
+        }
 
     @staticmethod
     def state_observation(observation):
         return {key: value for key, value in observation.items() if not key.startswith("observations/images/")}
 
-    def build_observation(self, images=None):
+    def build_observation(self, frames=None):
         if self.latest_state is None:
             return None
-        if images is None:
-            images = {name: f"{name}-compat" for name in self.IMAGE_NAMES}
-        return {**self.latest_state, **self.images_observation(images), "timestamp": time.time()}
+        if frames is None:
+            return {
+                **self.latest_state,
+                **{f"observations/images/{name}": f"{name}-compat" for name in self.IMAGE_NAMES},
+                "timestamp": time.time(),
+            }
+        images = self.frames_observation(frames)
+        preview_state = {key: value for key, value in self.latest_state.items() if key != "timestamps_ns"}
+        return {
+            **preview_state,
+            **{key: value for key, value in images.items() if key.startswith("observations/images/")},
+            "timestamp": time.time(),
+        }
 
 
 class _StuckThread:
@@ -291,6 +325,12 @@ def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monk
     assert robot.state_count > robot.image_counts["wrist"]
     assert collector.states
     assert collector.images
+    assert all(set(event["timestamps_ns"]) == {"observations/qpos", "action"} for event in collector.states)
+    assert all(
+        set(event["timestamps_ns"]) == {next(key for key in event if key.startswith("observations/images/"))}
+        for event in collector.images
+    )
+    assert all(event["timestamp_metadata"] for event in collector.images)
     assert env._recorder.capacities == {"state": 30, "image:head": 13, "image:wrist": 8}
     assert env._recorder.status()["phase"] == "completed"
     assert robot.ready is False
@@ -383,6 +423,8 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
     assert robot.state_count == robot.step_count
     assert collector.finished.is_set()
     assert collector.cancelled.is_set() is False
+    assert all("timestamps_ns" not in event for event in collector.states)
+    assert all("timestamps_ns" not in event and "timestamp_metadata" not in event for event in collector.images)
     assert runtime_health["streams"]["measured_state_hz"] is not None
     assert runtime_health["streams"]["measured_observation_hz"] is not None
     assert all(camera["measured_hz"] is not None for camera in runtime_health["streams"]["cameras"].values())
@@ -783,7 +825,10 @@ def test_camera_error_makes_health_unready_even_after_a_previous_frame(tmp_path,
     )
     robot.ready = True
     env.loop_alive = env.state_alive = env.observe_alive = True
-    env._camera_images = {"head": "old-head", "wrist": "old-wrist"}
+    env._camera_frames = {
+        "head": {"color": "old-head"},
+        "wrist": {"color": "old-wrist"},
+    }
     env._camera_errors = {"head": "RuntimeError: disconnected"}
     with env._metrics_lock:
         env._state_prev_t = time.perf_counter()
@@ -846,7 +891,10 @@ def test_state_sample_error_makes_health_unready_and_records_source_drop(tmp_pat
     )
     robot.ready = True
     env.observe_alive = True
-    env._camera_images = {"head": "old-head", "wrist": "old-wrist"}
+    env._camera_frames = {
+        "head": {"color": "old-head"},
+        "wrist": {"color": "old-wrist"},
+    }
     env._recorder.start()
     env._running = True
     control_thread = threading.Thread(target=env._control_loop)
@@ -926,7 +974,7 @@ def test_recorder_start_failure_stops_capture_without_retry(tmp_path, monkeypatc
             },
         },
     )
-    env._camera_images = {"head": "head", "wrist": "wrist"}
+    env._camera_frames = {name: robot.get_observation_frame(name) for name in robot.IMAGE_NAMES}
     env.capturing = True
 
     with pytest.raises(RuntimeError, match="permission denied"):
@@ -960,7 +1008,7 @@ def test_multirate_capture_starts_before_all_camera_first_frames(tmp_path, monke
 
     env.step_observe()
 
-    assert env._camera_images == {}
+    assert env._camera_frames == {}
     assert env._episode_open is True
     assert env._recorder.active is True
     env._cancel_capture()
@@ -990,7 +1038,7 @@ def test_camera_source_failure_is_kept_in_episode_loss_summary(tmp_path, monkeyp
         env._running = False
         raise OSError("camera disconnected")
 
-    monkeypatch.setattr(robot, "get_observation_image", fail_once)
+    monkeypatch.setattr(robot, "get_observation_frame", fail_once)
     env._camera_loop("head", robot.camera_profiles["head"])
     summary = env._recorder.finish()
 
@@ -1024,13 +1072,13 @@ def test_camera_publish_failure_is_not_reported_as_a_camera_source_error(tmp_pat
 
     def read_once(name):
         env._running = False
-        return FailingCopy()
+        return {"color": FailingCopy(), "timestamp_ns": time.time_ns(), "timestamps_ns": {}}
 
-    monkeypatch.setattr(robot, "get_observation_image", read_once)
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
     env._camera_loop("head", robot.camera_profiles["head"])
     summary = env._recorder.cancel()
 
-    assert isinstance(env._camera_images["head"], FailingCopy)
+    assert isinstance(env._camera_frames["head"]["color"], FailingCopy)
     assert env._camera_errors == {}
     assert env.last_error == "recording image publish failed for head: OSError: queue payload copy failed"
     assert summary["dropped"] == {"image:head_publish_error": 1}
@@ -1054,9 +1102,9 @@ def test_camera_loop_updates_frequency_metrics_after_two_successful_reads(tmp_pa
         reads += 1
         if reads == 2:
             env._running = False
-        return f"frame-{reads}"
+        return {"color": f"frame-{reads}", "timestamp_ns": time.time_ns(), "timestamps_ns": {}}
 
-    monkeypatch.setattr(robot, "get_observation_image", read_twice)
+    monkeypatch.setattr(robot, "get_observation_frame", read_twice)
     env._running = True
     env._camera_loop("head", profile)
 
