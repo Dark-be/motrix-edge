@@ -32,9 +32,7 @@
 > ``state_dims`` / ``action_layout`` / ``action_dims`` 里**。
 > 位姿**不入 mcap**（见 wiki/design/robot_pipeline_action_spaces.md）。
 
-消息时间优先取事件内兼容字段 ``timestamp``（秒），缺失时使用 writer 墙钟，并写入
-``log_time`` / ``publish_time``；图片 ``header.stamp`` 使用同一时间。本提交只建立独立流与异步
-写入，状态和相机的源头时间戳由后续多频时间戳提交引入，因此不能用这里的回退时间推导流间相位。
+时间契约见 ``wiki/design/robot_pipeline_runtime.md`` 的「录制队列与落盘边界」。
 
 **流式写入**：``start()`` 打开文件 → 每次 ``collect()`` 直接落盘（不缓冲整段 episode，
 内存开销只随单帧大小）→ ``finish()`` 写入 footer 并返回文件路径：:
@@ -56,18 +54,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
 from utils.data_handler import debug_print
+from utils.observation_time import (
+    KEY_TIMESTAMP_METADATA,
+    KEY_TIMESTAMPS_NS,
+    STATE_ACTION_TOPIC,
+    STATE_QPOS_TOPIC,
+    resolve_state_timestamp_ns,
+    resolve_topic_timestamp_ns,
+    timestamp_metadata_for_topic,
+    validate_image_timestamp_ns,
+)
 
 # standard_obs keys (see Robot.get_standard_obs())
-KEY_QPOS = "observations/qpos"  # 状态向量（每臂「值 + 夹爪」交错）
-KEY_ACTION = "action"  # 同维同布局的实际执行向量
+KEY_QPOS = STATE_QPOS_TOPIC  # 状态向量（每臂「值 + 夹爪」交错）
+KEY_ACTION = STATE_ACTION_TOPIC  # 同维同布局的实际执行向量
 CAMERA_PREFIX = "observations/images/"
 KEY_TIMESTAMP = "timestamp"  # obs 内观测拍时刻（秒，float；观测线程 build_observation() 打点）
 
@@ -110,8 +121,8 @@ TYPE_FLOAT64_MULTI_ARRAY = "std_msgs/msg/Float64MultiArray"
 TYPE_COMPRESSED_IMAGE = "sensor_msgs/msg/CompressedImage"
 
 # topic 名（每信号一个）
-TOPIC_QPOS = "observations/qpos"
-TOPIC_ACTION = "action"
+TOPIC_QPOS = KEY_QPOS
+TOPIC_ACTION = KEY_ACTION
 TOPIC_IMAGE_PREFIX = "observations/images/"
 
 
@@ -174,9 +185,8 @@ class ActMcapCollector:
 
         # 当前 episode 的元信息基线（created_at + identity/pending 快照）
         self._meta: dict = {}
-        self._start_wall: float | None = None  # 本轮采集开始墙钟时间（duration 兜底）
-        self._first_ts: float | None = None  # 首帧 timestamp（秒）
-        self._last_ts: float | None = None  # 末帧 timestamp（秒）
+        self._first_ts_ns: int | None = None  # 已写话题的最早源头采样时间
+        self._last_ts_ns: int | None = None  # 已写话题的最晚源头采样时间
         debug_print(
             self.name,
             f"Initialized with save_dir={self._save_dir}, image_format={self._image_format}, "
@@ -274,9 +284,8 @@ class ActMcapCollector:
         self._meta = {"created_at": datetime.now().isoformat(timespec="seconds")}
         self._meta.update(self._identity)
         self._meta.update(self._pending)
-        self._start_wall = time.time()
-        self._first_ts = None
-        self._last_ts = None
+        self._first_ts_ns = None
+        self._last_ts_ns = None
         debug_print(
             self.name,
             f"Collector start: {self._path.name}",
@@ -284,37 +293,82 @@ class ActMcapCollector:
         )
 
     def collect(self, standard_obs: dict):
-        """写入一帧观测（**直接落盘**，不缓冲内存）。需先 ``start()``。
-
-        帧时间优先取 obs 内 ``timestamp``（秒），转 ns 作 MCAP log_time / header.stamp；
-        obs 缺失 timestamp 时回退本地时钟。
-        """
+        """写入一帧观测（**直接落盘**，不缓冲内存）。需先 ``start()``。"""
         self._ensure_writable()
 
+        # The legacy aggregate entry represents one complete frame. Preserve its single fallback
+        # time when no frame timestamp was supplied, while explicit per-topic timestamps still win.
+        if standard_obs.get(KEY_TIMESTAMP) is None:
+            standard_obs = {**standard_obs, KEY_TIMESTAMP: time.time()}
         sequence = self._message_seq
-        frame_time = self._resolve_frame_time(standard_obs)
-        self._collect_state(standard_obs, sequence, frame_time)
         images = self._images_from(standard_obs)
+        # The aggregate compatibility entry is one frame: validate every timestamp field before
+        # the first state message so malformed image timing cannot leave a partial frame on disk.
+        reference_ns = time.time_ns()
+        state_time = self._state_timestamp(standard_obs, reference_ns)
+        image_times = self._topic_times(standard_obs, [key for key, _ in images], reference_ns)
+        self._collect_state(standard_obs, sequence, state_time)
         if images:
-            self._collect_images(standard_obs, images, sequence, frame_time)
+            self._collect_images(images, sequence, image_times)
 
     @staticmethod
-    def _resolve_frame_time(standard_obs: dict) -> tuple[float, int]:
-        """返回兼容帧时间（秒、纳秒），不提交 episode 时间边界。"""
-        timestamp_s = standard_obs.get(KEY_TIMESTAMP)
-        if timestamp_s is None:
-            timestamp_s = time.time()
-        return timestamp_s, int(timestamp_s * 1e9)
+    def _fallback_time(standard_obs: dict, topic: str) -> int:
+        """旧观测回退帧级秒时间，再回退当前墙钟。"""
+        seconds = standard_obs.get(KEY_TIMESTAMP)
+        try:
+            seconds = time.time() if seconds is None else seconds
+            if isinstance(seconds, bool) or not isinstance(seconds, Real):
+                raise ValueError("timestamp must be numeric seconds")
+            seconds = float(seconds)
+            if not math.isfinite(seconds):
+                raise ValueError("timestamp must be finite")
+            timestamp_ns = int(seconds * 1_000_000_000)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"invalid fallback timestamp for {topic}") from exc
+        if not 0 <= timestamp_ns < 2**64:
+            raise ValueError(f"invalid fallback timestamp for {topic}")
+        return timestamp_ns
 
-    def _record_frame_time(self, timestamp_s: float) -> None:
-        """首条有效消息成功写入后提交 episode 时间边界。"""
-        self._first_ts = timestamp_s if self._first_ts is None else min(self._first_ts, timestamp_s)
-        self._last_ts = timestamp_s if self._last_ts is None else max(self._last_ts, timestamp_s)
+    def _track_time(self, timestamp_ns: int) -> None:
+        self._first_ts_ns = timestamp_ns if self._first_ts_ns is None else min(self._first_ts_ns, timestamp_ns)
+        self._last_ts_ns = timestamp_ns if self._last_ts_ns is None else max(self._last_ts_ns, timestamp_ns)
 
-    def _record_message_written(self, sequence: int, timestamp_s: float) -> None:
-        """首条消息成功写入后提交序号与 episode 时间边界。"""
+    def _topic_times(self, standard_obs: dict, topics: list[str], reference_ns: int) -> dict[str, int]:
+        """解析一组话题时间；缺失的兼容话题共享本事件的单个回退时间。"""
+        timestamps = standard_obs.get(KEY_TIMESTAMPS_NS, {})
+        if not isinstance(timestamps, Mapping):
+            raise ValueError("timestamps_ns must map topic names to integer Unix nanoseconds")
+        metadata = self._timestamp_metadata(standard_obs)
+        fallback_timestamp_ns = None
+        resolved = {}
+        for topic in topics:
+            if topic in timestamps:
+                resolved[topic] = resolve_topic_timestamp_ns(
+                    timestamps[topic],
+                    topic,
+                    timestamp_metadata_for_topic(metadata, topic),
+                    reference_ns,
+                )
+                continue
+            if fallback_timestamp_ns is None:
+                fallback_timestamp_ns = self._fallback_time(standard_obs, topic)
+            resolved[topic] = fallback_timestamp_ns
+        for topic, timestamp_ns in resolved.items():
+            if topic.startswith(CAMERA_PREFIX):
+                validate_image_timestamp_ns(timestamp_ns, topic)
+        return resolved
+
+    @staticmethod
+    def _timestamp_metadata(standard_obs: dict) -> Mapping:
+        timestamp_metadata = standard_obs.get(KEY_TIMESTAMP_METADATA, {})
+        if not isinstance(timestamp_metadata, Mapping):
+            raise ValueError("timestamp_metadata must map topic names to capture references")
+        return timestamp_metadata
+
+    def _record_message_written(self, sequence: int, timestamp_ns: int) -> None:
+        """每条消息成功写入后推进序号并扩展 episode 时间边界。"""
         self._message_seq = max(self._message_seq, sequence + 1)
-        self._record_frame_time(timestamp_s)
+        self._track_time(timestamp_ns)
 
     def _ensure_writable(self) -> None:
         """拒绝未启动或已因 state 部分写入而失效的 episode。"""
@@ -329,35 +383,40 @@ class ActMcapCollector:
         """写入同拍 qpos 与实际执行 action；任一消息写失败会使本轮 episode 作废。"""
         self._ensure_writable()
         seq = self._message_seq
-        self._collect_state(standard_obs, seq)
+        self._collect_state(standard_obs, seq, self._state_timestamp(standard_obs, time.time_ns()))
 
-    def _collect_state(
-        self,
-        standard_obs: dict,
-        sequence: int,
-        frame_time: tuple[float, int] | None = None,
-    ) -> None:
+    def _collect_state(self, standard_obs: dict, sequence: int, timestamp_ns: int) -> None:
         qpos = np.asarray(standard_obs[KEY_QPOS], dtype=np.float64).tolist()
         action = np.asarray(standard_obs[KEY_ACTION], dtype=np.float64).tolist()
-        timestamp_s, ts_ns = frame_time or self._resolve_frame_time(standard_obs)
-        recorded_time = False
+        values = ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action))
         try:
-            for topic, data in ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action)):
+            for topic, data in values:
                 self._writer.write_message(
                     topic=topic,
                     schema=self._schema_qpos,
                     message={"layout": {"dim": [], "data_offset": 0}, "data": data},
-                    log_time=ts_ns,
-                    publish_time=ts_ns,
+                    log_time=timestamp_ns,
+                    publish_time=timestamp_ns,
                     sequence=sequence,
                 )
-                if not recorded_time:
-                    self._record_message_written(sequence, timestamp_s)
-                    recorded_time = True
+                self._record_message_written(sequence, timestamp_ns)
         except Exception as exc:
             self._episode_write_error = f"{type(exc).__name__}: {exc}"
             raise
         self._step_count += 1
+
+    def _state_timestamp(self, standard_obs: dict, reference_ns: int) -> int:
+        """完整校验一个 state 事件并返回 qpos/action 的共同时间。"""
+        timestamps = standard_obs.get(KEY_TIMESTAMPS_NS, {})
+        if not isinstance(timestamps, Mapping):
+            raise ValueError("timestamps_ns must map topic names to integer Unix nanoseconds")
+        timestamp_ns = resolve_state_timestamp_ns(
+            timestamps,
+            self._timestamp_metadata(standard_obs),
+            reference_ns,
+            required=False,
+        )
+        return timestamp_ns if timestamp_ns is not None else self._fallback_time(standard_obs, "state")
 
     def collect_images(self, standard_obs: dict):
         """写入一拍相机图像；无图像键时安全 no-op。"""
@@ -366,7 +425,8 @@ class ActMcapCollector:
         if not images:
             return
         seq = self._message_seq
-        self._collect_images(standard_obs, images, seq)
+        topic_times = self._topic_times(standard_obs, [key for key, _ in images], time.time_ns())
+        self._collect_images(images, seq, topic_times)
 
     @staticmethod
     def _images_from(standard_obs: dict) -> list[tuple[str, object]]:
@@ -376,15 +436,13 @@ class ActMcapCollector:
 
     def _collect_images(
         self,
-        standard_obs: dict,
         images: list[tuple[str, object]],
         sequence: int,
-        frame_time: tuple[float, int] | None = None,
+        topic_times: dict[str, int],
     ) -> None:
-        timestamp_s, ts_ns = frame_time or self._resolve_frame_time(standard_obs)
-        sec, nanosec = divmod(ts_ns, 1_000_000_000)
-        recorded_time = False
         for key, val in images:
+            ts_ns = topic_times[key]
+            sec, nanosec = divmod(ts_ns, 1_000_000_000)
             cam_name = key[len(CAMERA_PREFIX) :]
             data = self._image_to_jpeg(val)
             self._writer.write_message(
@@ -399,9 +457,7 @@ class ActMcapCollector:
                 publish_time=ts_ns,
                 sequence=sequence,
             )
-            if not recorded_time:
-                self._record_message_written(sequence, timestamp_s)
-                recorded_time = True
+            self._record_message_written(sequence, ts_ns)
 
     def finish(self) -> Path | None:
         """结束当前 episode：写入 MCAP footer、写同名 JSON 元信息，返回 mcap 文件路径。
@@ -501,9 +557,8 @@ class ActMcapCollector:
         self._step_count = 0
         self._message_seq = 0
         self._meta = {}
-        self._start_wall = None
-        self._first_ts = None
-        self._last_ts = None
+        self._first_ts_ns = None
+        self._last_ts_ns = None
 
     # ---- 采集元信息（meta）：写入接口统一为 set_*_meta，读取用 meta property ----
     def set_meta(self, meta: dict) -> None:
@@ -541,11 +596,9 @@ class ActMcapCollector:
         return meta
 
     def _duration_seconds(self) -> float:
-        """本轮采集时长（秒）：首帧 → 末帧 timestamp 之差；无帧时回退墙钟。"""
-        if self._first_ts is not None and self._last_ts is not None:
-            return max(0.0, self._last_ts - self._first_ts)
-        if self._start_wall is not None:
-            return max(0.0, time.time() - self._start_wall)
+        """本轮采集时长（秒）：已写话题采样时间的跨度；无样本时为零。"""
+        if self._first_ts_ns is not None and self._last_ts_ns is not None:
+            return (self._last_ts_ns - self._first_ts_ns) / 1_000_000_000
         return 0.0
 
     def _write_meta_json(self, path: Path) -> Path:
@@ -579,7 +632,7 @@ class ActMcapCollector:
         for key, value in self._pending.items():
             if key not in meta:
                 meta[key] = value
-        json_path = path.with_suffix(".json")  # episode_N.json（mcap 后缀改为 json）
+        json_path = path.with_suffix(".json")
         temp_path = json_path.with_suffix(f"{json_path.suffix}.tmp")
         write_error = None
         try:

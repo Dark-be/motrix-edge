@@ -34,6 +34,7 @@
 import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
+from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
 from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
 from robot.controller.piper_controller import PiperController  # noqa: E402
@@ -312,21 +313,28 @@ class DualPiperRobot(BaseRobot):
                 raise CameraReadError(name, exc) from exc
         return images
 
-    def get_observation_image(self, name: str):
-        """读取一台相机，供该相机专属 worker 使用。"""
+    def get_observation_frame(self, name: str) -> dict:
+        """读取一台相机的 raw RGB 与源头时间，供该相机专属 worker 使用。"""
         if name not in self.sensors:
             raise KeyError(f"unknown camera {name!r}")
         sensor = self.sensors[name]
         info = sensor.get_information()
         color = info.get("color") if info else None
         if color is None:
-            raise RuntimeError(f"DualPiperRobot.get_observation_image: 相机 {name} 无帧")
+            raise RuntimeError(f"DualPiperRobot.get_observation_frame: 相机 {name} 无帧")
         if getattr(sensor, "pixel_format", RealsenseSensor.PIXEL_FORMAT_JPG) != RealsenseSensor.PIXEL_FORMAT_JPG:
-            return color
-        decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-        if decoded is None:
-            raise RuntimeError(f"DualPiperRobot.get_observation_image: 相机 {name} JPEG 解码失败")
-        return decoded[:, :, ::-1]
+            decoded = color
+        else:
+            decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+            if decoded is None:
+                raise RuntimeError(f"DualPiperRobot.get_observation_frame: 相机 {name} JPEG 解码失败")
+            decoded = decoded[:, :, ::-1]
+        return {
+            "color": decoded,
+            KEY_TIMESTAMP_NS: info[KEY_TIMESTAMP_NS],
+            KEY_TIMESTAMPS_NS: info.get(KEY_TIMESTAMPS_NS, {}),
+            KEY_TIMESTAMP_METADATA: info.get(KEY_TIMESTAMP_METADATA, {}),
+        }
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作**关节段**接入位：master 主手 → slave 从手（左→左、右→右）。

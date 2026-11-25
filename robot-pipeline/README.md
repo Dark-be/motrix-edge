@@ -49,7 +49,7 @@ robot server（contract_server：HTTP + 共享内存发布）
         │
         ▼
 env（BaseEnv：控制状态拍 / 逐相机 / 预览线程 + 命令队列）
-        │  30Hz 主臂目标 → 100Hz step() + 同拍 sample_state()；逐相机 raw RGB
+        │  30Hz 主臂目标 → 100Hz 控制与状态采样；逐相机 raw RGB
         ▼
 robot（BaseRobot：关节限速逼近 / 夹爪直接跟随）
         │  原子 state 事件 + 每路 image 事件
@@ -340,7 +340,7 @@ streams:
     = 每臂「值 + 夹爪」交错）/ `action`（**实际执行向量**，同维同布局）用
     `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
     `sensor_msgs/msg/CompressedImage`（JPEG）。qpos 与 action 作为一个 state 事件原子入队和写入；
-    两条消息使用相同 sequence/timestamp，任一写入失败都会使当前 episode 失效并删除本轮产物。
+    两条消息使用相同 sequence，任一写入失败都会使当前 episode 失效并删除本轮产物。
     每路相机独立读取并入队，不能把预览观测的组合节奏当成录制节奏。
 
 -   队列拓扑、容量计算、满队列与停机语义以
@@ -391,8 +391,8 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 
 -   自动统计：`relative_path`（mcap 文件名）、`robot_name` / `robot_type`（env 注入）、
     `frames`（成功完整写入的 qpos/action state 事件数）、`size_bytes`（文件字节）、`duration`
-    （秒）、`sha256`（文件哈希）、`created_at`（采集开始时间，ISO）以及 recorder 的 `recording`
-    摘要（`started_ns` /
+    （秒）、`sha256`（文件哈希）、`created_at`
+    （采集开始时间，ISO）以及 recorder 的 `recording` 摘要（`started_ns` /
     `stopped_ns`、各流 accepted/dropped、data_loss、errors、cancelled；`accepted.meta` 表示本轮已接收
     的元信息更新次数）。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge

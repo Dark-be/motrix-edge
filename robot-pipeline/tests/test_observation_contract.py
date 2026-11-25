@@ -156,15 +156,77 @@ class _StateController:
         return self.gripper
 
 
-def test_build_observation_includes_timestamp_key():
+@pytest.mark.parametrize("sample_event", [False, True])
+def test_build_observation_includes_timestamp_key(sample_event):
     robot = _Robot({"init_joint": [0.0, 0.0]})
-    robot.sample_state()
+    sample = robot.sample_state_event if sample_event else robot.sample_state
+    state = sample()
 
     observation = robot.build_observation()
 
     assert observation is not None
     assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
+    assert ("timestamps_ns" in state) == sample_event
+    assert ("timestamp_metadata" in state) == sample_event
+
+
+@pytest.mark.parametrize("with_timestamps", [False, True])
+def test_multirate_preview_omits_recorder_only_timestamps(with_timestamps):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    robot.sample_state_event()
+    frame = {"color": np.zeros((2, 2, 3), dtype=np.uint8)}
+    if with_timestamps:
+        frame.update(
+            {
+                "timestamp_ns": 123,
+                "timestamps_ns": {"color": 123},
+                "timestamp_metadata": {"color": {"capture_start_ns": 123}},
+            }
+        )
+    observation = robot.build_observation({"head": frame})
+
+    assert observation is not None
+    assert "observations/images/head" in observation
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
+
+
+def test_multirate_state_event_includes_one_source_timestamp(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    order = []
+    read_joints = robot.get_observation_joint
+    monkeypatch.setattr("robot.base_robot.time.time_ns", lambda: order.append("clock") or 123)
+    monkeypatch.setattr(robot, "get_observation_joint", lambda: order.append("read") or read_joints())
+
+    state = robot.sample_state_event()
+
+    assert order[:2] == ["clock", "read"]
+    assert order.count("clock") == 1
+    assert state["timestamps_ns"] == {robot.KEY_QPOS: 123, robot.KEY_ACTION: 123}
+    assert state["timestamp_metadata"] == {
+        robot.KEY_QPOS: {"capture_start_ns": 123},
+        robot.KEY_ACTION: {"capture_start_ns": 123},
+    }
+
+
+def test_multirate_state_is_validated_before_preview_commit(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    previous = {"previous": True}
+    robot.motion_state = previous
+
+    def reject_event(_event, _reference_ns):
+        assert robot.motion_state is previous
+        raise ValueError("invalid event")
+
+    monkeypatch.setattr(BaseRobot, "_validate_state_event", reject_event)
+
+    with pytest.raises(ValueError, match="invalid event"):
+        robot.sample_state_event()
+
+    assert robot.motion_state is None
 
 
 def test_compatibility_observation_reports_per_camera_measured_frequency(monkeypatch, tmp_path):
@@ -437,6 +499,8 @@ def test_single_thread_observation_includes_timestamp_key():
     observation = robot.get_observation()
 
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
 
 
 def test_discover_observation_keys_include_pose_when_published():

@@ -33,7 +33,7 @@ class TestVisionSensor(Sensor):
 
     def get_information(self):
         """读取完整观测（color），不做 collect_info 过滤。"""
-        image = {}
+        image = self._new_frame()
 
         self.timestep += 1  # 每帧增加
         t = self.timestep * 0.05

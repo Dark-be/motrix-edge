@@ -12,6 +12,10 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
+import time
+
+from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS
+
 
 class Sensor:
     def __init__(self, name="sensor"):
@@ -25,3 +29,12 @@ class Sensor:
 
     def get_information(self):
         raise NotImplementedError("This method should be implemented by the subclass")
+
+    @staticmethod
+    def _new_frame() -> dict:
+        """Create the common frame envelope before a potentially blocking acquisition."""
+        timestamp_ns = time.time_ns()
+        return {
+            KEY_TIMESTAMP_NS: timestamp_ns,
+            KEY_TIMESTAMP_METADATA: {"color": {"capture_start_ns": timestamp_ns}},
+        }

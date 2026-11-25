@@ -26,6 +26,7 @@ import streams.recording as recording_module
 from collector.mcap_collector import ActMcapCollector
 from env.base_env import BaseEnv
 from mcap_ros2.reader import read_ros2_messages
+from robot.base_robot import BaseRobot
 
 
 def _wait_until(predicate, timeout=2.0):
@@ -197,33 +198,60 @@ class _Robot:
         self.teleop_refreshes.append(bool(refresh_teleop))
 
     def sample_state(self):
+        return self._sample_state()
+
+    def _sample_state(self):
         self.state_count += 1
         self.state_thread_ids.append(threading.get_ident())
         self.sampled_step_counts.append(self.step_count)
         self.latest_state = {"observations/qpos": [self.state_count], "action": [self.step_count]}
         return self.latest_state
 
+    def sample_state_event(self):
+        stamp = time.time_ns()
+        state = self._sample_state()
+        state["timestamps_ns"] = {"observations/qpos": stamp, "action": stamp}
+        state["timestamp_metadata"] = {topic: {"capture_start_ns": stamp} for topic in ("observations/qpos", "action")}
+        return state
+
     def invalidate_motion_state(self):
         self.latest_state = None
 
-    def get_observation_image(self, name):
+    def get_observation_frame(self, name):
         self.image_counts[name] += 1
-        return f"{name}-{self.image_counts[name]}"
+        stamp = time.time_ns()
+        return {
+            "color": f"{name}-{self.image_counts[name]}",
+            "timestamp_ns": stamp,
+            "timestamps_ns": {"color": stamp},
+            "timestamp_metadata": {"color": {"capture_start_ns": stamp - 1_000_000}},
+        }
 
-    @staticmethod
-    def images_observation(images):
-        return {f"observations/images/{name}": value for name, value in images.items()}
+    CAMERA_PREFIX = BaseRobot.CAMERA_PREFIX
+    frames_observation = BaseRobot.frames_observation
 
     @staticmethod
     def state_observation(observation):
         return {key: value for key, value in observation.items() if not key.startswith("observations/images/")}
 
-    def build_observation(self, images=None):
+    def build_observation(self, frames=None):
         if self.latest_state is None:
             return None
-        if images is None:
-            images = {name: f"{name}-compat" for name in self.IMAGE_NAMES}
-        return {**self.latest_state, **self.images_observation(images), "timestamp": time.time()}
+        if frames is None:
+            return {
+                **self.latest_state,
+                **{f"observations/images/{name}": f"{name}-compat" for name in self.IMAGE_NAMES},
+                "timestamp": time.time(),
+            }
+        images = {f"observations/images/{name}": frame["color"] for name, frame in frames.items()}
+        preview_state = {
+            key: value for key, value in self.latest_state.items() if key not in ("timestamps_ns", "timestamp_metadata")
+        }
+        return {
+            **preview_state,
+            **images,
+            "timestamp": time.time(),
+        }
 
 
 class _StuckThread:
@@ -291,6 +319,16 @@ def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monk
     assert robot.state_count > robot.image_counts["wrist"]
     assert collector.states
     assert collector.images
+    assert all(set(event["timestamps_ns"]) == {"observations/qpos", "action"} for event in collector.states)
+    assert all(
+        set(event["timestamps_ns"]) == {next(key for key in event if key.startswith("observations/images/"))}
+        for event in collector.images
+    )
+    assert all(event["timestamp_metadata"] for event in collector.images)
+    for event in [*collector.states, *collector.images]:
+        for topic, stamp in event["timestamps_ns"].items():
+            offset = 1_000_000 if topic.startswith("observations/images/") else 0
+            assert event["timestamp_metadata"][topic]["capture_start_ns"] == stamp - offset
     assert env._recorder.capacities == {"state": 30, "image:head": 13, "image:wrist": 8}
     assert env._recorder.status()["phase"] == "completed"
     assert robot.ready is False
@@ -383,6 +421,8 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
     assert robot.state_count == robot.step_count
     assert collector.finished.is_set()
     assert collector.cancelled.is_set() is False
+    assert all("timestamps_ns" not in event for event in collector.states)
+    assert all("timestamps_ns" not in event and "timestamp_metadata" not in event for event in collector.images)
     assert runtime_health["streams"]["measured_state_hz"] is not None
     assert runtime_health["streams"]["measured_observation_hz"] is not None
     assert all(camera["measured_hz"] is not None for camera in runtime_health["streams"]["cameras"].values())
@@ -581,9 +621,9 @@ def test_multirate_samples_state_after_action_on_control_worker_and_limits_leade
             self._enter_sdk()
             super().step(refresh_teleop=refresh_teleop)
 
-        def sample_state(self):
+        def _sample_state(self):
             self._enter_sdk()
-            return super().sample_state()
+            return super()._sample_state()
 
     robot = CheckedRobot()
     profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
@@ -783,7 +823,10 @@ def test_camera_error_makes_health_unready_even_after_a_previous_frame(tmp_path,
     )
     robot.ready = True
     env.loop_alive = env.state_alive = env.observe_alive = True
-    env._camera_images = {"head": "old-head", "wrist": "old-wrist"}
+    env._camera_frames = {
+        "head": {"color": "old-head"},
+        "wrist": {"color": "old-wrist"},
+    }
     env._camera_errors = {"head": "RuntimeError: disconnected"}
     with env._metrics_lock:
         env._state_prev_t = time.perf_counter()
@@ -829,7 +872,7 @@ def test_camera_error_makes_health_unready_even_after_a_previous_frame(tmp_path,
 
 def test_state_sample_error_makes_health_unready_and_records_source_drop(tmp_path, monkeypatch):
     class FailingStateRobot(_Robot):
-        def sample_state(self):
+        def sample_state_event(self):
             raise OSError("feedback unavailable")
 
     collector = _Collector(tmp_path)
@@ -846,7 +889,10 @@ def test_state_sample_error_makes_health_unready_and_records_source_drop(tmp_pat
     )
     robot.ready = True
     env.observe_alive = True
-    env._camera_images = {"head": "old-head", "wrist": "old-wrist"}
+    env._camera_frames = {
+        "head": {"color": "old-head"},
+        "wrist": {"color": "old-wrist"},
+    }
     env._recorder.start()
     env._running = True
     control_thread = threading.Thread(target=env._control_loop)
@@ -864,6 +910,93 @@ def test_state_sample_error_makes_health_unready_and_records_source_drop(tmp_pat
     assert health["ready"] is False
     assert health["last_error"] == "state sample failed: feedback unavailable"
     assert summary["dropped"]["state_source_error"] >= 1
+
+
+def test_missing_multirate_state_timestamp_makes_health_unready_while_idle(tmp_path, monkeypatch):
+    class MissingTimestampRobot(_Robot):
+        omit_timestamps = False
+
+        def sample_state_event(self):
+            state = super().sample_state_event()
+            if self.omit_timestamps:
+                state.pop("timestamps_ns")
+                state.pop("timestamp_metadata")
+            return state
+
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = MissingTimestampRobot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    robot.ready = True
+    env.observe_alive = True
+    env._camera_frames = {name: robot.get_observation_frame(name) for name in robot.IMAGE_NAMES}
+    env._running = True
+    control_thread = threading.Thread(target=env._control_loop)
+    control_thread.start()
+
+    try:
+        _wait_until(lambda: env.health()["ready"])
+        robot.omit_timestamps = True
+        _wait_until(lambda: env.state_error is not None)
+        health = env.health()
+    finally:
+        env._running = False
+        control_thread.join(1)
+
+    assert control_thread.is_alive() is False
+    assert health["ready"] is False
+    assert health["last_error"] == "state sample failed: multirate state event must provide timestamps_ns"
+    assert robot.latest_state is None
+    assert env._recorder.status()["dropped"] == {}
+
+
+def test_multirate_health_waits_for_first_valid_state_event(tmp_path, monkeypatch):
+    class BlockingStateRobot(_Robot):
+        def __init__(self):
+            super().__init__()
+            self.sample_started = threading.Event()
+            self.release_sample = threading.Event()
+
+        def sample_state_event(self):
+            self.sample_started.set()
+            assert self.release_sample.wait(1)
+            return super().sample_state_event()
+
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = BlockingStateRobot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    robot.ready = True
+    env.observe_alive = True
+    env._camera_frames = {name: robot.get_observation_frame(name) for name in robot.IMAGE_NAMES}
+    env._running = True
+    control_thread = threading.Thread(target=env._control_loop)
+    control_thread.start()
+
+    try:
+        assert robot.sample_started.wait(1)
+        assert env.loop_alive is True
+        assert env.state_alive is False
+        assert env.health()["ready"] is False
+        robot.release_sample.set()
+        _wait_until(lambda: env.state_alive)
+        assert env.health()["ready"] is True
+    finally:
+        robot.release_sample.set()
+        env._running = False
+        control_thread.join(1)
+
+    assert control_thread.is_alive() is False
 
 
 def test_state_publish_failure_does_not_stop_control_loop(tmp_path, monkeypatch):
@@ -885,16 +1018,19 @@ def test_state_publish_failure_does_not_stop_control_loop(tmp_path, monkeypatch)
     )
     env._recorder.start()
     sample_count = 0
+    sample = robot.sample_state_event
 
-    def sample_state():
+    def sample_state_event():
         nonlocal sample_count
         sample_count += 1
+        state = sample()
         if sample_count == 1:
-            return {"observations/qpos": FailingCopy(), "action": [1]}
-        env._running = False
-        return {"observations/qpos": [2], "action": [2]}
+            state["observations/qpos"] = FailingCopy()
+        else:
+            env._running = False
+        return state
 
-    monkeypatch.setattr(robot, "sample_state", sample_state)
+    monkeypatch.setattr(robot, "sample_state_event", sample_state_event)
     env._running = True
     env._control_loop()
     summary = env._recorder.finish()
@@ -926,7 +1062,7 @@ def test_recorder_start_failure_stops_capture_without_retry(tmp_path, monkeypatc
             },
         },
     )
-    env._camera_images = {"head": "head", "wrist": "wrist"}
+    env._camera_frames = {name: robot.get_observation_frame(name) for name in robot.IMAGE_NAMES}
     env.capturing = True
 
     with pytest.raises(RuntimeError, match="permission denied"):
@@ -960,10 +1096,61 @@ def test_multirate_capture_starts_before_all_camera_first_frames(tmp_path, monke
 
     env.step_observe()
 
-    assert env._camera_images == {}
+    assert env._camera_frames == {}
     assert env._episode_open is True
     assert env._recorder.active is True
     env._cancel_capture()
+
+
+@pytest.mark.parametrize("recording", [False, True])
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize(
+    "bad_frame",
+    [{}, {"color": None}, {"color": "missing-time"}, {"color": "invalid-time", "timestamp_ns": "bad"}],
+)
+def test_invalid_camera_payload_does_not_replace_cache(tmp_path, monkeypatch, recording, cached, bad_frame):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 1000}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    good_frame = {"color": "cached", "timestamp_ns": time.time_ns()}
+    if cached:
+        env._camera_frames["head"] = good_frame
+    if recording:
+        env._recorder.start()
+
+    def read_once(_name):
+        env._running = False
+        return bad_frame
+
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
+    try:
+        env._running = True
+        env._camera_loop("head", profile)
+        assert env._camera_frames == ({"head": good_frame} if cached else {})
+        assert env._camera_prev_t["head"] == 0
+        assert not env._camera_periods["head"]
+        assert env.health()["streams"]["cameras"]["head"]["error"] is not None
+        assert not collector.images
+        if recording:
+            assert env._recorder.status()["accepted"] == {}
+        bad_frame = good_frame
+        env._running = True
+        env._camera_loop("head", profile)
+        assert env._camera_frames["head"] == {"color": good_frame["color"]}
+        assert env._camera_prev_t["head"] > 0
+        assert env.health()["streams"]["cameras"]["head"]["error"] is None
+    finally:
+        if recording:
+            summary = env._recorder.finish()
+    if recording:
+        assert summary["dropped"] == {"image:head_source_error": 1}
+        assert summary["accepted"] == {"image:head": 1}
 
 
 def test_camera_source_failure_is_kept_in_episode_loss_summary(tmp_path, monkeypatch):
@@ -990,7 +1177,7 @@ def test_camera_source_failure_is_kept_in_episode_loss_summary(tmp_path, monkeyp
         env._running = False
         raise OSError("camera disconnected")
 
-    monkeypatch.setattr(robot, "get_observation_image", fail_once)
+    monkeypatch.setattr(robot, "get_observation_frame", fail_once)
     env._camera_loop("head", robot.camera_profiles["head"])
     summary = env._recorder.finish()
 
@@ -998,7 +1185,8 @@ def test_camera_source_failure_is_kept_in_episode_loss_summary(tmp_path, monkeyp
     assert summary["data_loss"] is True
 
 
-def test_camera_publish_failure_is_not_reported_as_a_camera_source_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("assembly_failure", [False, True])
+def test_camera_publish_failure_is_not_reported_as_a_camera_source_error(tmp_path, monkeypatch, assembly_failure):
     class FailingCopy:
         def __deepcopy__(self, _memo):
             raise OSError("queue payload copy failed")
@@ -1024,17 +1212,169 @@ def test_camera_publish_failure_is_not_reported_as_a_camera_source_error(tmp_pat
 
     def read_once(name):
         env._running = False
-        return FailingCopy()
+        if assembly_failure:
+            return {"color": FailingCopy()}
+        return {"color": FailingCopy(), "timestamp_ns": time.time_ns(), "timestamps_ns": {}}
 
-    monkeypatch.setattr(robot, "get_observation_image", read_once)
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
     env._camera_loop("head", robot.camera_profiles["head"])
     summary = env._recorder.cancel()
 
-    assert isinstance(env._camera_images["head"], FailingCopy)
-    assert env._camera_errors == {}
-    assert env.last_error == "recording image publish failed for head: OSError: queue payload copy failed"
-    assert summary["dropped"] == {"image:head_publish_error": 1}
+    if assembly_failure:
+        assert "head" not in env._camera_frames
+        expected_error = "camera event assembly failed for head: ValueError: "
+        expected_error += "camera frame 'head' is missing a capture timestamp"
+        assert env._camera_errors["head"] == expected_error
+        assert env.last_error is None
+        assert summary["dropped"] == {"image:head_source_error": 1}
+    else:
+        assert isinstance(env._camera_frames["head"]["color"], FailingCopy)
+        assert env._camera_errors == {}
+        assert env.last_error == "recording image publish failed for head: OSError: queue payload copy failed"
+        assert summary["dropped"] == {"image:head_publish_error": 1}
     assert summary["data_loss"] is True
+
+
+@pytest.mark.parametrize("recording", [False, True])
+@pytest.mark.parametrize("valid", [False, True])
+def test_first_camera_frame_is_not_ready_until_assembly_finishes(tmp_path, monkeypatch, recording, valid):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 1000}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    robot.ready = True
+    env.loop_alive = env.state_alive = env.observe_alive = True
+    env._camera_frames["wrist"] = {"color": "wrist", "timestamp_ns": time.time_ns()}
+    frame = {"color": "head"}
+    if valid:
+        frame["timestamp_ns"] = time.time_ns()
+    states_during_assembly = []
+    states_during_publish = []
+    assemble = robot.frames_observation
+    publish = env._recorder.publish_image
+
+    def read_once(_name):
+        env._running = False
+        return frame
+
+    def assemble_with_health(frames):
+        states_during_assembly.append(env.health()["ready"])
+        return assemble(frames)
+
+    def publish_with_health(event, *, name):
+        states_during_publish.append(env.health()["ready"])
+        return publish(event, name=name)
+
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
+    monkeypatch.setattr(robot, "frames_observation", assemble_with_health)
+    monkeypatch.setattr(env._recorder, "publish_image", publish_with_health)
+    if recording:
+        env._recorder.start()
+    try:
+        env._running = True
+        env._camera_loop("head", profile)
+        assert states_during_assembly == [False]
+        assert states_during_publish == ([True] if valid and recording else [])
+        assert env.health()["ready"] is valid
+        assert (env._camera_frames.get("head") == {"color": frame["color"]}) is valid
+    finally:
+        if recording:
+            summary = env._recorder.finish()
+    if recording:
+        assert summary["dropped"] == ({} if valid else {"image:head_source_error": 1})
+
+
+def test_camera_loop_rejects_custom_assembly_that_drops_source_time(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 1000}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    get_observation_frame = robot.get_observation_frame
+
+    def read_once(_name):
+        env._running = False
+        return get_observation_frame("head")
+
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
+    monkeypatch.setattr(
+        robot,
+        "frames_observation",
+        lambda frames: {"observations/images/head": frames["head"]["color"]},
+    )
+    env._recorder.start()
+    env._running = True
+    env._camera_loop("head", profile)
+    summary = env._recorder.finish()
+
+    assert "head" not in env._camera_frames
+    assert "must provide timestamps_ns" in env._camera_errors["head"]
+    assert collector.images == []
+    assert summary["dropped"] == {"image:head_source_error": 1}
+    assert summary["data_loss"] is True
+
+
+def test_camera_assembly_error_preserves_cache_and_recovers_without_clearing_other_errors(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.sample_state_event()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 1000}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    env._recorder.start()
+    env.last_error = "unrelated persistent error"
+    env._camera_errors["wrist"] = "wrist unavailable"
+    cached_frame = {"color": "cached", "timestamp_ns": time.time_ns()}
+    env._camera_frames["head"] = cached_frame
+    frame = {"color": "preview-only"}
+
+    def read_once(_name):
+        env._running = False
+        return frame
+
+    monkeypatch.setattr(robot, "get_observation_frame", read_once)
+    try:
+        env._running = True
+        env._camera_loop("head", profile)
+        assert "assembly failed" in env.health()["streams"]["cameras"]["head"]["error"]
+        preview = robot.build_observation(env._camera_frames)
+        assert env._camera_frames["head"] is cached_frame
+        assert preview["observations/images/head"] == "cached"
+        assert "timestamps_ns" not in preview and "timestamp_metadata" not in preview
+        frame = {"color": "valid", "timestamp_ns": time.time_ns()}
+        assemble = robot.frames_observation
+
+        def assemble_after_failure(frames):
+            assert "assembly failed" in env.health()["streams"]["cameras"]["head"]["error"]
+            return assemble(frames)
+
+        monkeypatch.setattr(robot, "frames_observation", assemble_after_failure)
+        env._running = True
+        env._camera_loop("head", profile)
+        assert env.health()["streams"]["cameras"]["head"]["error"] is None
+        assert env._camera_errors == {"wrist": "wrist unavailable"}
+        assert env.last_error == "unrelated persistent error"
+        assert env._camera_frames["head"] == {"color": "valid"}
+        frame["color"] = None
+        assert robot.build_observation(env._camera_frames)["observations/images/head"] == "valid"
+    finally:
+        summary = env._recorder.finish()
+    assert summary["dropped"] == {"image:head_source_error": 1}
+    assert summary["data_loss"] is True
+    assert len(collector.images) == 1
 
 
 def test_camera_loop_updates_frequency_metrics_after_two_successful_reads(tmp_path, monkeypatch):
@@ -1054,9 +1394,9 @@ def test_camera_loop_updates_frequency_metrics_after_two_successful_reads(tmp_pa
         reads += 1
         if reads == 2:
             env._running = False
-        return f"frame-{reads}"
+        return {"color": f"frame-{reads}", "timestamp_ns": time.time_ns(), "timestamps_ns": {}}
 
-    monkeypatch.setattr(robot, "get_observation_image", read_twice)
+    monkeypatch.setattr(robot, "get_observation_frame", read_twice)
     env._running = True
     env._camera_loop("head", profile)
 

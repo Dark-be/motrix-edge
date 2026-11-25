@@ -661,12 +661,23 @@ def test_realsense_rejects_non_integer_color_profile(piper_modules, field, value
         sensor.connect(device="unused", **{field: value})
 
 
-def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_modules, monkeypatch):
+@pytest.mark.parametrize("pixel_format", ["realsense-jpeg", "realsense-raw"])
+def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_modules, monkeypatch, pixel_format):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    order = []
+    color = b"jpeg" if pixel_format == "realsense-jpeg" else np.zeros((1, 1, 3), dtype=np.uint8)
     sensor = SimpleNamespace(
-        pixel_format="realsense-jpeg",
-        get_information=lambda: {"color": b"jpeg"},
+        pixel_format=pixel_format,
+        get_information=lambda: (
+            order.append("read")
+            or {
+                "color": color,
+                "timestamp_ns": 789,
+                "timestamps_ns": {"color": 789},
+                "timestamp_metadata": {"color": {"capture_start_ns": 800}},
+            }
+        ),
     )
     robot.sensors = {"head": sensor}
     monkeypatch.setattr(robot_module.RealsenseSensor, "PIXEL_FORMAT_JPG", "realsense-jpeg")
@@ -674,9 +685,15 @@ def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_mod
     decoded = np.zeros((1, 1, 3), dtype=np.uint8)
     monkeypatch.setattr(robot_module.cv2, "imdecode", lambda color, mode: decoded)
 
-    result = robot.get_observation_image("head")
+    result = robot.get_observation_frame("head")
 
-    assert result.shape == (1, 1, 3)
+    assert order == ["read"]
+    assert result["color"].shape == (1, 1, 3)
+    if pixel_format == "realsense-raw":
+        assert result["color"] is color
+    assert result["timestamp_ns"] == 789
+    assert result["timestamps_ns"] == {"color": 789}
+    assert result["timestamp_metadata"] == {"color": {"capture_start_ns": 800}}
 
 
 def test_dual_piper_rejects_incomplete_arm_mapping_before_connecting(piper_modules):

@@ -171,7 +171,7 @@ class BaseEnv:
         self._robot_io_lock = threading.Lock()
         self._state_phase = 0.0
         self._leader_phase = 0.0
-        self._camera_images: dict[str, object] = {}
+        self._camera_frames: dict[str, dict] = {}
         self._camera_errors: dict[str, str] = {}
         self._camera_periods: dict[str, deque[float]] = {name: deque(maxlen=30) for name in self.robot.IMAGE_NAMES}
         self._camera_prev_t: dict[str, float] = {name: 0.0 for name in self.robot.IMAGE_NAMES}
@@ -511,7 +511,7 @@ class BaseEnv:
         with self._camera_lock:
             camera_now = time.perf_counter()
             camera_errors = dict(self._camera_errors)
-            camera_ready = not self.multirate or set(self._camera_images) == set(self.robot.IMAGE_NAMES)
+            camera_ready = not self.multirate or set(self._camera_frames) == set(self.robot.IMAGE_NAMES)
             cameras = {}
             for name in self.robot.IMAGE_NAMES:
                 # Disabled profiles are retained only as configuration. Compatibility mode reads
@@ -634,7 +634,7 @@ class BaseEnv:
         self.robot.connect()
         self._inject_control_layout()  # 控制配置在 connect() 后才定型（重力前馈此时装载）
         with self._camera_lock:
-            self._camera_images.clear()
+            self._camera_frames.clear()
             self._camera_errors.clear()
             for periods in self._camera_periods.values():
                 periods.clear()
@@ -771,7 +771,7 @@ class BaseEnv:
         """
         interval = 1.0 / self.HZ
         self.loop_alive = True
-        self.state_alive = self.multirate
+        self.state_alive = False
         debug_print(self.robot.name, f"env control loop started @ {self.HZ:.1f}Hz", "INFO")
         self._control_prev_t = time.perf_counter()
         try:
@@ -795,8 +795,12 @@ class BaseEnv:
                     else:
                         if state_due:
                             try:
-                                state = self.robot.sample_state()
+                                state = self.robot.sample_state_event() if self.multirate else self.robot.sample_state()
+                                if self.multirate:
+                                    BaseRobot.validate_state_event(state)
                             except Exception as exc:  # noqa: BLE001 下一次状态拍重试
+                                if self.multirate:
+                                    self.robot.invalidate_motion_state()
                                 state_error = exc
                 compatibility_error = state_error if not self.multirate else None
                 if step_error is None and compatibility_error is None:
@@ -813,6 +817,8 @@ class BaseEnv:
                             self._recorder.record_source_drop("state")
                     else:
                         self.state_error = None
+                        if self.multirate:
+                            self.state_alive = True
                         state_now = time.perf_counter()
                         with self._metrics_lock:
                             if self._state_prev_t:
@@ -856,25 +862,40 @@ class BaseEnv:
             if not self._running:
                 break
             try:
-                image = self.robot.get_observation_image(name)
+                frame = self.robot.get_observation_frame(name)
+                if frame["color"] is None:
+                    raise ValueError(f"camera frame {name!r} has no color payload")
+                sample_now = time.perf_counter()
             except Exception as exc:  # noqa: BLE001 单路失败不得拖垮其它相机/控制流
                 with self._camera_lock:
                     self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
                 self._recorder.record_source_drop(f"image:{name}")
             else:
-                sample_now = time.perf_counter()
-                with self._camera_lock:
-                    self._camera_images[name] = image
-                    self._camera_errors.pop(name, None)
-                    previous = self._camera_prev_t[name]
-                    if previous:
-                        self._camera_periods[name].append(sample_now - previous)
-                    self._camera_prev_t[name] = sample_now
-                if self._recorder.active:
-                    try:
-                        self._recorder.publish_image(self.robot.images_observation({name: image}), name=name)
-                    except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
-                        self.last_error = f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
+                # Validate the producer contract even while idle. Otherwise a custom camera that
+                # omits its capture timestamp can make health.ready true, then fail only after an
+                # episode has already admitted state/other-camera events.
+                recording = self._recorder.active
+                try:
+                    event = self.robot.frames_observation({name: frame})
+                    BaseRobot.validate_camera_event(event, name)
+                except Exception as exc:  # noqa: BLE001 failed event construction is a source loss
+                    camera_error = f"camera event assembly failed for {name}: {type(exc).__name__}: {exc}"
+                    with self._camera_lock:
+                        self._camera_errors[name] = camera_error
+                    self._recorder.record_source_drop(f"image:{name}")
+                else:
+                    with self._camera_lock:
+                        self._camera_frames[name] = {"color": frame["color"]}
+                        previous = self._camera_prev_t[name]
+                        if previous:
+                            self._camera_periods[name].append(sample_now - previous)
+                        self._camera_prev_t[name] = sample_now
+                        self._camera_errors.pop(name, None)
+                    if recording:
+                        try:
+                            self._recorder.publish_image(event, name=name)
+                        except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
+                            self.last_error = f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
             deadline += interval
             late = time.monotonic() - deadline
             if late > 0:
@@ -1184,14 +1205,14 @@ class BaseEnv:
         # 兼容调度仍在首个完整观测到来时启动，避免扩大既有空 episode 边界。
         if self.multirate:
             self._start_capture_if_needed()
-        images = None
+        frames = None
         if self.multirate:
             with self._camera_lock:
-                if set(self._camera_images) != set(self.robot.IMAGE_NAMES):
+                if set(self._camera_frames) != set(self.robot.IMAGE_NAMES):
                     return
-                images = dict(self._camera_images)
+                frames = dict(self._camera_frames)
         try:
-            observation = self.robot.build_observation(images) if self.multirate else self.robot.build_observation()
+            observation = self.robot.build_observation(frames) if self.multirate else self.robot.build_observation()
         except CameraReadError as exc:
             if not self.multirate:
                 with self._camera_lock:

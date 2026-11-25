@@ -127,7 +127,7 @@ class V4l2Sensor(Sensor):
     # 返回 ndarray：pixel_format=jpg → color 为 JPEG bytes 的 1 维 ndarray（调用方 imdecode）；
     # pixel_format=raw → color 为解码后的 RGB ndarray（HxWx3）。
     def get_information(self):
-        image = {}
+        image = self._new_frame()
 
         r, _, _ = select.select([self.fd], [], [], 0.2)
         if not r:

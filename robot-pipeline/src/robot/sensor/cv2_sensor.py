@@ -108,7 +108,7 @@ class Cv2Sensor(Sensor):
 
     def get_information(self):
         """读取一帧：color 为 JPEG bytes（jpg）或 RGB ndarray（raw）；无帧返回 None。"""
-        image = {}
+        image = self._new_frame()
         if self.cap is None or not self.cap.isOpened():
             image["color"] = None
             debug_print(self.name, "Camera not opened", "ERROR")
