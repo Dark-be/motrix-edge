@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from env.base_env import BaseEnv
+from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from robot.test_robot import TestRobot as VirtualTestRobot
 from server.contract_server import _robot_action_dims, _robot_observation_keys, _ShmPublisher, create_app
@@ -52,6 +53,13 @@ class _SevenJointRobot(_Robot):
 
     def get_observation_joint(self):
         return np.arange(self.JOINT, dtype=float)
+
+
+class _CameraFallbackRobot(_Robot):
+    IMAGE_NAMES = ("head",)
+
+    def get_observation_images(self):
+        raise AssertionError("bulk camera read must not be used by a multirate worker")
 
 
 class _PoseTargetRobot(_Robot):
@@ -124,6 +132,36 @@ def test_build_observation_includes_timestamp_key():
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
 
 
+def test_base_single_camera_read_requires_independent_subclass_implementation():
+    robot = _CameraFallbackRobot({"init_joint": [0.0, 0.0]})
+
+    with pytest.raises(NotImplementedError, match="independent camera reads"):
+        robot.get_observation_image("head")
+
+    with pytest.raises(KeyError, match="unknown camera"):
+        robot.get_observation_image("missing")
+
+
+def test_legacy_zero_step_rad_remains_a_valid_frozen_joint_limit():
+    robot = _Robot({"init_joint": [0.0, 0.0], "step_rad": 0})
+
+    robot.configure_control_hz(100)
+
+    assert robot.max_joint_speed_rad_s == 0
+    assert robot.step_rad == 0
+
+
+def test_invalid_legacy_step_rad_error_names_the_configured_key():
+    with pytest.raises(ValueError, match=r"robot\.step_rad must be finite and non-negative"):
+        _Robot({"init_joint": [0.0, 0.0], "step_rad": "invalid"})
+
+
+@pytest.mark.parametrize("key", ["max_joint_speed_rad_s", "step_rad"])
+def test_joint_speed_config_rejects_bool(key):
+    with pytest.raises(ValueError, match=rf"robot\.{key} must be finite and non-negative"):
+        _Robot({"init_joint": [0.0, 0.0], key: True})
+
+
 def test_pose_action_robot_publishes_target_pose_in_state_snapshot():
     robot = _PoseTargetRobot({"init_joint": [0.0, 0.0]})
 
@@ -187,6 +225,29 @@ def test_observe_debug_exposes_target_pose(monkeypatch):
     observe = next(route.endpoint for route in app.routes if getattr(route, "path", None) == "/observe")
 
     assert observe()["pose_target"] == [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+
+
+def test_server_closes_publisher_when_env_stop_fails(monkeypatch):
+    robot = _SingleArmRobot()
+
+    def fail_stop():
+        raise TimeoutError("worker stuck")
+
+    env = SimpleNamespace(
+        robot=robot,
+        start=lambda: None,
+        stop=fail_stop,
+        health=lambda: {"ready": True},
+        on_frame=None,
+    )
+    closed = threading.Event()
+    monkeypatch.setattr(_ShmPublisher, "close", lambda _self: closed.set())
+
+    with pytest.raises(TimeoutError, match="worker stuck"):
+        with TestClient(create_app(env)):
+            pass
+
+    assert closed.is_set()
 
 
 def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatch):
@@ -474,6 +535,18 @@ def test_env_records_state_layout_in_collector_metadata(tmp_path):
     assert env._collector.meta["action_layout"] == "joint+gripper"
     assert env._collector.meta["state_dims"] == robot.state_layout()["state_dims"]
     assert env._collector.meta["action_dims"] == robot.state_layout()["action_dims"]
+    assert env.capture_status()["meta"]["state_layout"] == "joint+gripper"
+    assert env.capture_status()["meta"]["action_layout"] == "joint+gripper"
+
+
+def test_capture_status_hides_internal_recording_summary_until_public_schema_exists(tmp_path):
+    env = BaseEnv(_SingleArmRobot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
+    env._recorder._meta_snapshot["recording"] = {"accepted": {"state": 10}}
+
+    status = env.capture_status()
+
+    assert "recording" not in status["meta"]
+    assert env._recorder.meta["recording"] == {"accepted": {"state": 10}}
 
 
 def test_env_start_injects_connected_control_layout_into_collector_metadata(tmp_path, monkeypatch):
@@ -496,7 +569,9 @@ def test_env_start_injects_connected_control_layout_into_collector_metadata(tmp_
     monkeypatch.setattr("env.base_env.threading.Thread", lambda **_kwargs: thread)
     env.start()
 
-    assert env._collector.meta["control"]["follower"] == {"mode": "mit+gravity", "role": "follower"}
+    expected = {"mode": "mit+gravity", "role": "follower"}
+    assert env._collector.meta["control"]["follower"] == expected
+    assert env.capture_status()["meta"]["control"]["follower"] == expected
 
 
 def test_control_layout_uses_controller_names_for_arm_keys():
@@ -535,14 +610,17 @@ def test_capture_end_finishes_episode_without_valid_state(tmp_path):
     class RecordingCollector:
         def __init__(self):
             self.finish_calls = 0
+            self.settling = False
+            self.error = None
 
-        def finish(self):
+        def finish(self, *, wait=True, timeout=None):
+            del wait, timeout
             self.finish_calls += 1
 
     robot = _SingleArmRobot()
     env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
     collector = RecordingCollector()
-    env._collector = collector
+    env._recorder = collector
     env.capturing = True
     env._episode_open = True
     env.robot_capture_end()
@@ -553,15 +631,41 @@ def test_capture_end_finishes_episode_without_valid_state(tmp_path):
     assert env._episode_open is False
 
 
+def test_capture_cancel_discards_episode_without_valid_state(tmp_path):
+    class RecordingCollector:
+        def __init__(self):
+            self.cancel_calls = 0
+            self.settling = False
+            self.error = None
+
+        def cancel(self, *, wait=True, timeout=None):
+            del wait, timeout
+            self.cancel_calls += 1
+
+    robot = _SingleArmRobot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    collector = RecordingCollector()
+    env._recorder = collector
+    env.capturing = True
+    env._episode_open = True
+    env.robot_capture_cancel()
+
+    env.step_observe()
+
+    assert collector.cancel_calls == 1
+    assert env._episode_open is False
+
+
 def test_robot_name_falls_back_for_null_or_blank_config():
     assert _Robot({"name": None, "init_joint": [0.0, 0.0]}).name == _Robot.NAME
     assert _Robot({"name": "  ", "init_joint": [0.0, 0.0]}).name == _Robot.NAME
 
 
-@pytest.mark.parametrize("step_rad", [0.0, -0.1, float("nan"), float("inf")])
-def test_robot_rejects_invalid_step_rad(step_rad):
-    with pytest.raises(ValueError, match=r"robot\.step_rad must be finite and positive"):
-        _Robot({"init_joint": [0.0, 0.0], "step_rad": step_rad})
+@pytest.mark.parametrize("key", ["max_joint_speed_rad_s", "step_rad"])
+@pytest.mark.parametrize("value", [-0.1, float("nan"), float("inf")])
+def test_robot_rejects_invalid_joint_speed_at_construction(key, value):
+    with pytest.raises(ValueError, match=rf"robot\.{key} must be finite and non-negative"):
+        _Robot({"init_joint": [0.0, 0.0], key: value})
 
 
 def test_required_devices_reject_missing_or_blank_values():
@@ -711,6 +815,33 @@ def test_teleop_maps_joint_and_gripper_segments_atomically(monkeypatch):
     master["gripper"][:] = 0.8
     robot._refresh_teleop_target(robot.action)
     np.testing.assert_allclose(robot.target_action, [0.6] * robot.JOINT + [0.6])
+
+
+def test_step_can_interpolate_cached_teleop_target_without_rereading_master(monkeypatch):
+    robot = _SingleArmRobot()
+    master = {"joint": np.array([0.3] * robot.JOINT), "gripper": np.array([0.6])}
+    reads = {"joint": 0, "gripper": 0}
+
+    def read_joint():
+        reads["joint"] += 1
+        return master["joint"].copy()
+
+    def read_gripper():
+        reads["gripper"] += 1
+        return master["gripper"].copy()
+
+    monkeypatch.setattr(robot, "_get_teleop_target", read_joint)
+    monkeypatch.setattr(robot, "_get_teleop_gripper", read_gripper)
+    assert robot.enable_teleop(robot.TELEOP_MODE_ABSOLUTE)
+
+    robot.step(refresh_teleop=True)
+    master["joint"][:] = 0.9
+    master["gripper"][:] = 0.2
+    robot.step(refresh_teleop=False)
+
+    assert reads == {"joint": 1, "gripper": 1}
+    np.testing.assert_allclose(robot.target_action, [0.3] * robot.JOINT + [0.6])
+    np.testing.assert_allclose(robot.action, [0.2] * robot.JOINT + [0.6])
 
 
 @pytest.mark.parametrize(

@@ -44,3 +44,19 @@ def test_load_config_prefers_runtime_config(monkeypatch, tmp_path):
     (config_dir / "test_robot.yml").write_text("robot:\n  type: local_robot\n", encoding="utf-8")
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
     assert load_config("test_robot.yml")["robot"]["type"] == "local_robot"
+
+
+def test_dual_piper_capture_profile_is_three_640x480_30hz_streams(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
+
+    config = load_config("dual_piper.yml")
+    profiles = config["streams"]["cameras"]["profiles"]
+
+    assert set(profiles) == {"cam_head", "cam_left_wrist", "cam_right_wrist"}
+    assert all(
+        profile == {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for profile in profiles.values()
+    )
+    assert config["streams"]["cameras"] == {"profiles": profiles}
+    assert config["streams"]["recording"] == {"buffer_seconds": 1.0}
+    assert config["collector"]["jpeg_quality"] == 90
+    assert config["robot"]["max_joint_speed_rad_s"] == 3.0

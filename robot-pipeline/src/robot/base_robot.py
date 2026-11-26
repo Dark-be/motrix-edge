@@ -30,12 +30,9 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   adapter 契约常量（``KEY_QPOS`` / ``KEY_POSE`` / ``KEY_POSE_TARGET`` / ``CAMERA_PREFIX`` /
   ``KEY_TIMESTAMP``）；
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
-- **控制 / 观测分线程（env 双线程序列）**：控制线程每拍 ``step()`` 限速推进 +
-  ``sample_state()`` 采样机械臂状态（关节角 / 夹爪 / action）缓存进 ``motion_state``；观测线程每拍
-  ``build_observation()``（= 缓存状态 + 本拍相机帧），观测帧的 ``timestamp`` 由**观测线程**在打帧时
-  写入（不是控制拍的采样时刻）。
-  机械臂读取与相机取帧因此分处两线程，相机卡顿只会让观测丢帧，不会拖慢机械臂步进；
-  单线程脚本仍可用 ``get_observation()`` 一次取整帧。
+- **多频运行时**：控制线程按低频主臂目标逐拍 ``step()`` 限速推进，并在同一 worker 的状态拍
+  调用 ``sample_state()``；逐相机 worker 读取 raw RGB，观测线程用 ``build_observation(images)``
+  组合最新缓存。兼容模式仍由控制线程采样状态、观测线程现场取整帧。
 - **名字**：展示名取配置 ``robot.name``，缺省回退类常量 ``NAME``（机型默认名）——同型号多机在
   配置里命名区分（如 ``dual_piper_pc16``）。
 - **硬件接线只在配置里**：控制器端口 / 相机设备来自 ``robot.ports`` / ``robot.cameras``（键清单
@@ -114,6 +111,7 @@ class BaseRobot:
     ARM_CONTROLLERS: dict[str, str] = {}
     JOINTS_PER_ARM = 0
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
+    INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
@@ -147,6 +145,11 @@ class BaseRobot:
     # ---- 状态向量（``observations/qpos`` / ``action``）的布局 ----
     # 状态 / 实际执行向量 = 每臂「**关节 + 夹爪**」交错展开（双臂 7 + 7 = 14、单臂 7）。
 
+    @classmethod
+    def state_observation(cls, observation: dict) -> dict:
+        """Return the non-image part of a complete observation for the state queue."""
+        return {key: value for key, value in observation.items() if not key.startswith(cls.CAMERA_PREFIX)}
+
     # ---- 遥操作模式（取值与 /v1/teleop 的 mode 同名；子类一般不用覆盖）----
     TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target（示教采集）
     TELEOP_MODE_DELTA = "delta"  # 锚点增量：target = slave_ref + (master_now − master_ref)（人工接管）
@@ -156,10 +159,23 @@ class BaseRobot:
         self.robot_config = dict(robot_config or {})
         # 展示名：配置 ``robot.name`` 覆盖，None / 空串回退类常量 ``NAME``（机型默认名）
         self.name = str(self.robot_config.get("name") or self.NAME).strip() or self.NAME
-        # 每帧最大关节增量（rad）：限速插值步长，可经配置 step_rad 修改
-        self.step_rad = float(self.robot_config.get("step_rad", 0.1))
-        if not np.isfinite(self.step_rad) or self.step_rad <= 0:
-            raise ValueError(f"{self.name}: robot.step_rad must be finite and positive")
+        # 速度配置与控制频率解耦；兼容旧 step_rad 时按历史 30Hz 换算。
+        if "max_joint_speed_rad_s" in self.robot_config:
+            self._joint_speed_config_key = "robot.max_joint_speed_rad_s"
+            configured_speed = self.robot_config["max_joint_speed_rad_s"]
+            speed_scale = 1.0
+        else:
+            self._joint_speed_config_key = "robot.step_rad"
+            configured_speed = self.robot_config.get("step_rad", 0.1)
+            speed_scale = 30.0
+        if isinstance(configured_speed, bool):
+            raise ValueError(f"{self._joint_speed_config_key} must be finite and non-negative")
+        try:
+            self.max_joint_speed_rad_s = float(configured_speed) * speed_scale
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{self._joint_speed_config_key} must be finite and non-negative") from exc
+        self._validate_joint_speed_config()
+        self.step_rad = self.max_joint_speed_rad_s / 30.0
         self.ready = False
         self.last_error = None
 
@@ -190,8 +206,9 @@ class BaseRobot:
         # 控制器 / 传感器（真实机器人填充；虚拟机器人可为空）
         self.controllers: dict = {}
         self.sensors: dict = {}
+        self.camera_profiles: dict[str, dict] = {}
 
-        # 机械臂侧状态缓存（控制线程每拍 sample_state() 原子替换；观测线程在锁内选取）
+        # 机械臂侧状态缓存（状态采样路径原子替换；观测线程在锁内选取）
         self.motion_state: dict | None = None
         self._motion_lock = threading.Lock()
 
@@ -913,6 +930,18 @@ class BaseRobot:
         return tuple(segments)
 
     # ---- 每帧推进 --------------------------------------------------------------------
+    def _validate_joint_speed_config(self) -> None:
+        if not np.isfinite(self.max_joint_speed_rad_s) or self.max_joint_speed_rad_s < 0:
+            raise ValueError(f"{self._joint_speed_config_key} must be finite and non-negative")
+
+    def configure_control_hz(self, control_hz: float) -> None:
+        """按实际控制频率把 rad/s 限速换算为每拍最大关节增量。"""
+        control_hz = float(control_hz)
+        if not np.isfinite(control_hz) or control_hz <= 0:
+            raise ValueError("control_hz must be finite and positive")
+        self._validate_joint_speed_config()
+        self.step_rad = self.max_joint_speed_rad_s / control_hz
+
     def _read_control_state(self) -> np.ndarray:
         """同拍读取并校验底层 ``[joint | gripper]`` 状态，用于控制重建与 delta 锚点。"""
         joints = np.asarray(self.get_observation_joint(), dtype=np.float64)
@@ -927,8 +956,8 @@ class BaseRobot:
             raise RuntimeError(f"{self.name}: refusing non-finite initial control state (dim={observed.shape[0]})")
         return observed
 
-    def step(self):
-        """每拍：刷新遥操作 target（若开启）→ 关节段限速前进、夹爪段直接跟随，然后下发。
+    def step(self, *, refresh_teleop: bool = True):
+        """每拍：按需刷新遥操作 target → 关节段限速前进、夹爪段直接跟随，然后下发。
 
         **本 MR 的底层始终是关节控制**：本方法只碰
         ``action / target_action`` 这一条 ``[关节段 | 夹爪段]`` 向量，下发走 ``set_joint``。
@@ -942,7 +971,9 @@ class BaseRobot:
             if not self.teleop_enabled and self.target_action is None:
                 return
             control_state = self._read_control_state()
-        if self.teleop_enabled:
+        # 多频 env 只在 leader_read_hz 对应的控制拍读主臂；其余控制拍继续对缓存 target
+        # 做限速推进。直接调用 step() 与兼容调度保留逐拍刷新的既有行为。
+        if self.teleop_enabled and refresh_teleop:
             self._refresh_teleop_target(control_state)
         if self.target_action is None:
             return
@@ -993,7 +1024,7 @@ class BaseRobot:
     def _sample_motion_state(self) -> dict:
         """采样机械臂侧状态并缓存：状态、实际执行向量及可选实测 / 目标位姿。
 
-        **由 env 控制线程每拍调用**（本线程是控制器唯一写者 / 读者）；seq 自增，供 server 上报。
+        由 env 状态采样路径调用（兼容与多频模式都在控制 worker）；seq 自增，供 server 上报。
         〚observations/qpos〛= **状态向量**（每臂「值 + 夹爪」交错：关节角 + 夹爪，与动作空间无关——
         数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
         执行时回退状态）；实测位姿由**同一拍关节角**正解，支持位姿动作时另发布目标关节段的
@@ -1048,7 +1079,24 @@ class BaseRobot:
             f"{self.CAMERA_PREFIX}{name}": img for name, img in zip(self.IMAGE_NAMES, self.get_observation_images())
         }
 
-    def build_observation(self) -> dict | None:
+    def get_observation_image(self, name: str):
+        """读取单个相机；支持多频读取的子类必须实现单 sensor 访问。"""
+        if name not in self.IMAGE_NAMES:
+            raise KeyError(f"unknown camera {name!r}")
+        raise NotImplementedError(f"{type(self).__name__} does not implement independent camera reads")
+
+    def images_observation(self, images: dict) -> dict:
+        """把按相机名缓存的图像组装为契约键，不访问硬件。"""
+        return {f"{self.CAMERA_PREFIX}{name}": image for name, image in images.items()}
+
+    def configure_camera_profiles(self, profiles: dict | None) -> None:
+        """绑定逐相机硬件 profile；具体机器人在 connect 时消费。"""
+        values = {str(name): dict(profile or {}) for name, profile in (profiles or {}).items()}
+        if values and set(values) != set(self.IMAGE_NAMES):
+            raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
+        self.camera_profiles = values
+
+    def build_observation(self, images: dict | None = None) -> dict | None:
         """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
 
         首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
@@ -1058,7 +1106,7 @@ class BaseRobot:
         with self._motion_lock:
             if self.motion_state is None:
                 return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
-        images = self.capture_images()
+        images = self.capture_images() if images is None else self.images_observation(images)
         with self._motion_lock:
             state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
             if state is None:
@@ -1072,9 +1120,7 @@ class BaseRobot:
     def get_observation(self) -> dict:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。
 
-        ⚠️ 相机取帧会阻塞，故**勿在控制线程调用**（会拖慢机械臂步进）；env 双线程序列下
-        控制线程用 ``sample_state()``、观测线程用 ``build_observation()``，
-        本方法供单线程脚本 / 调试整体取一帧。
+        ⚠️ 相机取帧会阻塞，故**勿在控制 worker 调用**。本方法只供单线程脚本 / 调试整体取一帧。
         """
         state = self.sample_state()
         images = self.capture_images()

@@ -25,11 +25,12 @@ src/                      # robot-pipeline 包（src 布局，包名 config/env/
   config/                 # robot server 配置 + 加载逻辑
     __init__.py           # 运行目录解析与配置加载（现场配置优先，包内示例兜底）
     *.yml                 # test_robot / dual_piper / dual_alicia_piper / single_piper
-  env/                    # BaseEnv：控制线程（30Hz 限速步进）/ 观测线程（取帧发布）/ 命令队列 / 采集控制
+  env/                    # BaseEnv：控制/状态/逐相机/预览线程 + 命令队列 + 采集控制
   robot/                  # BaseRobot + 具体机器人 + controller / sensor
     kinematics/           # MotrixSim + Piper MJCF：正解 / 雅可比 / 逆解
   server/                 # robot_server.py 入口 + contract_server.py（/v1 契约服务器）
   collector/              # 数据采集（act_mcap：MCAP 流式写入 + 元信息 JSON）
+  streams/                # 有界录制队列 + 后端锁串行化 collector 的异步 writer
   utils/                  # 工具（data_handler / load_file）
 pyproject.toml / uv.lock
 ```
@@ -47,19 +48,23 @@ Edge adapter（HTTP 指令下行 + 共享内存观测上行）   ← motrix_edge
 robot server（contract_server：HTTP + 共享内存发布）
         │
         ▼
-env（BaseEnv：控制线程 / 观测线程 + 命令队列 + 采集控制）
-        │  控制拍 step() + sample_state()；观测拍 build_observation()
+env（BaseEnv：控制状态拍 / 逐相机 / 预览线程 + 命令队列）
+        │  30Hz 主臂目标 → 100Hz step() + 同拍 sample_state()；逐相机 raw RGB
         ▼
 robot（BaseRobot：关节限速逼近 / 夹爪直接跟随）
-        │  get_observation_joint() + get_observation_gripper()（控制线程）
-        │  get_observation_images()（观测线程）
+        │  原子 state 事件 + 每路 image 事件
         ▼
-collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
+streams（独立有界队列 → recorder writer）
+        │  writer 内 JPEG 编码 / episode 写入；无 writer 时后端锁串行化 metadata / cleanup
+        ▼
+collector（act_mcap：写 {uuid}.mcap + 同名 JSON）
 ```
 
-**控制 / 观测分线程**：`BaseEnv` 起**控制线程**（`HZ`=30Hz：运动指令 → `step()` 限速步进 →
-`sample_state()` 采样机械臂状态）与**观测线程**（`OBS_HZ`=10Hz，**真实取观测的频率**：取相机帧 + 拼装观测 →
-共享内存发布 → 采集落盘）；相机或磁盘卡顿只表现为观测丢帧，机械臂仍按 30Hz 稳定步进。
+**多频采集 / 异步落盘**：启用 `streams` 后，控制 worker 按低频主臂目标逐拍限速，并在状态拍末尾
+原子采样 qpos/action；每路相机读取和预览分别调度。recorder writer 独占 episode 数据写入，相机
+worker 只把 raw RGB 放进各自队列；writer 不存活时的 metadata / cleanup 由 recorder 的后端锁
+串行化。JPEG 编码与 MCAP/JSON 落盘都在 writer 中完成，因此磁盘抖动不会占住控制循环。未启用
+`streams` 的机型保留兼容调度，但也通过 recorder 异步落盘。
 **队列 / 单写者 / 频率与诊断 / 停机语义等设计细节**见
 [robot-pipeline 运行时](../wiki/design/robot_pipeline_runtime.md)（单一事实来源）。
 
@@ -103,8 +108,9 @@ collector（act_mcap：流式写 {uuid}.mcap + 元信息 JSON）
 
 `src/config/*.yml` 是**随包分发的示例**（只读、不含现场值），实际运行配置在 `<根>/config/`
 （见 [机器档案](#机器档案每台机器一份)）。顶层键为 `INFO_LEVEL`（日志级别 DEBUG / INFO / WARNING /
-ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`（name / type / step_rad /
-`init_joint` / `init_gripper` / `ports` / `cameras`）、`collector`：
+ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`（name / type /
+`max_joint_speed_rad_s` / `step_rad` / `init_joint` / `init_gripper` / `ports` / `cameras`）、
+`collector` 与可选的 `streams`：
 
 -   `test_robot.yml` —— `robot.type: test_robot`（默认，虚拟机器人无硬件）
 -   `dual_piper.yml` —— `robot.type: dual_piper_robot`
@@ -180,7 +186,7 @@ ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`�
 3.  在 `src/robot/__init__.py` 的 `ROBOT_REGISTRY` 中注册；在 `src/config/*.yml` 配置
     `robot.type` 即按此自动匹配。
 
-机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `step_rad` / `init_joint` /
+机器人控制配置见配置文件的 `robot` 段（`name` / `type` / `max_joint_speed_rad_s` / `step_rad` / `init_joint` /
 `init_gripper` / `cartesian` / `mit`）。Piper 执行臂的 MIT 参数统一放在 `robot.mit`：`profile` 可写一个档案名，
 也可按执行臂名精确选择（双臂为 `left` / `right`，单臂为 `follower`）；`profiles` 定义自定义档案。每个档案必须依次提供六个
 关节的 `vel_ref` / `kp` / `kd` / `t_ref`，数值须有限且 `kp` / `kd` 非负。配置在机器人构造时一次
@@ -317,30 +323,45 @@ robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
 ```yaml
 collector:
     type: act_mcap # 采集器类型：act_mcap（当前唯一；act_hdf5 已移除）
-    save_dir: ./data/test_robot # 采集数据保存目录
+    save_dir: ./data/dual_piper # dual_piper 三路多频采集数据保存目录
     image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
-    jpeg_quality: 95 # raw RGB 转 JPEG 的质量（1–100）；已是 JPEG bytes 时不重复编码
+    jpeg_quality: 90 # JPEG 编码质量（1..100）；由 recorder writer 真正传入编码器
+
+streams:
+    enabled: true
+    control_hz: 100
+    follower_state_hz: 100
+    leader_read_hz: 30
+    recording:
+        buffer_seconds: 1.0
+    cameras:
+        profiles:
+            cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+            cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+            cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
 ```
+
+`streams` 是运行时严格 schema：`enabled` 只能是 bool，段及其 `recording` / `cameras` / 逐相机 profile
+拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
+不会静默回退兼容频率。
+未启用时不下发相机 profile，RealSense 保持兼容路径的 JPEG 输出。
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为
     `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos`（**状态向量**
     = 每臂「值 + 夹爪」交错）/ `action`（**实际执行向量**，同维同布局）用
     `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
-    `sensor_msgs/msg/CompressedImage`（JPEG）。帧时间取 obs 内 `timestamp` 作
-    `log_time`，可在 Foxglove 中按时间轴查看；该 `timestamp` 是**观测拍时刻**（观测线程
-    `build_observation()` 在取帧完成、且选定最新完整状态后打点，故帧内状态不晚于该时间戳），
-    qpos / action 来自最近完整控制拍——控制循环健康时通常相差约 1/`HZ`（≈ 33ms），但偏移会逐帧
-    波动，控制线程调度停顿时还可能更久，**不能按固定滞后做时间平移校正，也不能把一个控制周期当作
-    硬上界**。每拍 qpos/action 作为同一个 state 写入事件处理并使用相同 sequence/timestamp；MCAP 中仍是两条
-    独立消息，任一条写入失败都会使当前 episode 失效，`finish` 会删除本轮 MCAP/JSON，避免保留孤立的
-    qpos 或 action。**流式写入**：`start` → `collect` 直接落盘 → `finish`。
+    `sensor_msgs/msg/CompressedImage`（JPEG）。qpos 与 action 作为一个 state 事件原子入队和写入；
+    两条消息使用相同 sequence/timestamp，任一写入失败都会使当前 episode 失效并删除本轮产物。
+    每路相机独立读取并入队，不能把预览观测的组合节奏当成录制节奏。
 
--   `jpeg_quality` 仅控制 raw RGB 帧编码为 JPEG 时的质量，必须是 1–100 的整数，缺省为 95；输入
-    已是 JPEG bytes 时直接写入，不重复编码，因此该配置不会改变已有 JPEG 的质量。
-
--   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 结束并落盘（在观测线程
-    生效，≤ 1/`OBS_HZ`；与运动指令**跨队列顺序不保证**，见
-    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」）。
+-   队列拓扑、容量计算、满队列与停机语义以
+    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「录制队列与落盘边界」为单一事实来源。
+-   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
+    线程重复编码。
+-   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。
+-   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 排空并落盘；命令在
+    观测线程生效（≤ 1/`OBS_HZ`），与运动指令**跨队列顺序不保证**，见
+    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」。
 
 ### 采集元信息（meta）
 
@@ -350,24 +371,43 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 ```json
 {
     "relative_path": "383af95f31d744f5b49630125c5f0caf.mcap",
-    "robot_name": "test_001",
-    "robot_type": "test_robot",
+    "robot_name": "dual_piper_001",
+    "robot_type": "dual_piper",
     "operator": "Yu Hongzhen",
     "task_name": "put bowls",
-    "frames": 370,
+    "frames": 1200,
     "size_bytes": 12345678,
     "duration": 12.34,
     "sha256": "e3f0c1b8a2d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8g9h0i1j2k3l4m5n6o7p8q9r0",
-    "created_at": "2026-09-01T10:00:00"
+    "created_at": "2026-09-01T10:00:00",
+    "recording": {
+        "started_ns": 1788237600000000000,
+        "stopped_ns": 1788237612340000000,
+        "accepted": {
+            "state": 1200,
+            "image:cam_head": 360,
+            "image:cam_left_wrist": 360,
+            "image:cam_right_wrist": 360,
+            "meta": 1
+        },
+        "dropped": {},
+        "data_loss": false,
+        "errors": [],
+        "cancelled": false
+    }
 }
 ```
 
 -   自动统计：`relative_path`（mcap 文件名）、`robot_name` / `robot_type`（env 注入）、
     `frames`（成功完整写入的 qpos/action state 事件数）、`size_bytes`（文件字节）、`duration`
-    （秒）、`sha256`（文件哈希）、`created_at`（采集开始时间，ISO）。
+    （秒）、`sha256`（文件哈希）、`created_at`（采集开始时间，ISO）以及 recorder 的 `recording`
+    摘要（`started_ns` /
+    `stopped_ns`、各流 accepted/dropped、data_loss、errors、cancelled；`accepted.meta` 表示本轮已接收
+    的元信息更新次数）。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge
     侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
-    在采集开始前或采集中同步均可；结束写 JSON 时附加。
+    在采集开始前或采集中同步均可；结束写 JSON 时附加。`recording` 是 recorder 保留字段，不能用作
+    自定义同步字段。
 
 ## 位姿与作用域动作
 
@@ -383,8 +423,10 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 -   `dual_piper` / `dual_alicia_piper`：master 主手（alicia）+ slave 从手（piper），
     左 → 左、右 → 右。
 
-`POST /v1/teleop` `{"enabled": true}` 开启后，robot 的 `step()` 每帧从主臂读取目标并限速
-跟随（`robot.step_rad`）；遥操作默认关闭（adapter 通讯控制中暂时均为 false）。`mode` 选映射模式：
+`POST /v1/teleop` `{"enabled": true}` 开启后，多频模式按 `leader_read_hz` 从主臂读取目标，兼容模式
+则每个控制拍读取；控制拍继续对最近目标限速跟随。限速优先使用与控制频率解耦的
+`robot.max_joint_speed_rad_s`，旧 `robot.step_rad` 仅按历史 30 Hz 换算为速度以兼容已有配置。遥操作默认关闭
+（adapter 通讯控制中暂时均为 false）。`mode` 选映射模式：
 
 -   `absolute`（缺省）：主臂**绝对**位姿直连从臂 target——主从同构、位姿已对齐的示教采集；
 -   `delta`（**人工接管**）：`target = slave_ref + (master_now − master_ref)`——锚点在接管后

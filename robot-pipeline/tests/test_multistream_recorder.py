@@ -375,6 +375,27 @@ def test_metadata_after_seal_waits_for_writer_and_applies_to_next_episode(tmp_pa
     assert collector.calls[-2:] == ["finish", ("meta", {"operator": "next"})]
 
 
+def test_try_set_meta_does_not_wait_for_sealed_writer(tmp_path):
+    collector = Collector(tmp_path)
+    collector.block_state = threading.Event()
+    recorder = MultiStreamRecorder(collector, capacities={"state": 2})
+    recorder.start()
+    assert recorder.publish_state({"seq": 0})
+    assert collector.state_started.wait(1)
+    recorder.finish(wait=False)
+    assert _wait_until(lambda: recorder.settling)
+
+    started = time.monotonic()
+    accepted = recorder.try_set_meta({"operator": "next"})
+
+    assert accepted is False
+    assert time.monotonic() - started < 0.1
+    collector.block_state.set()
+    assert _wait_until(lambda: not recorder.settling)
+    recorder.set_meta({"operator": "next"})
+    assert collector.meta["operator"] == "next"
+
+
 def test_cancel_persists_queued_capture_metadata(tmp_path):
     collector = Collector(tmp_path)
     collector.block_state = threading.Event()

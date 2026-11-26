@@ -444,8 +444,36 @@ def test_startup_block_reports_effective_paths(server, capsys, tmp_path, monkeyp
     assert not (tmp_path / "root" / "config" / "test_robot.yml").exists()
     assert "machine   " in out and "（无档案 → 按机型默认）" in out
     assert "robot     test_robot（TestRobot）" in out
+    assert "runtime   compatibility" in out
     assert "log       INFO" in out
     assert "collect   save_dir=/" in out  # 绝对路径
+
+
+def test_runtime_note_reports_effective_multirate_schedule(server):
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+
+    note = server._runtime_note(
+        {
+            "enabled": True,
+            "control_hz": 100,
+            "follower_state_hz": 100,
+            "leader_read_hz": 30,
+            "cameras": {"profiles": {"head": profile, "wrist": profile}},
+        }
+    )
+
+    assert note == "multirate | control=100Hz | state=100Hz | leader=30Hz | cameras=head=30Hz, wrist=30Hz"
+
+
+def test_runtime_note_reuses_env_default_rate_resolution(server):
+    note = server._runtime_note({"enabled": True, "control_hz": 20})
+
+    assert note == "multirate | control=20Hz | state=20Hz | leader=20Hz | cameras=none"
+
+
+def test_runtime_note_reuses_strict_stream_schema(server):
+    with pytest.raises(ValueError, match="streams contains unknown keys"):
+        server._runtime_note({"enabled": True, "contrl_hz": 100})
 
 
 def test_app_attribute_built_once_under_concurrent_first_access(server, monkeypatch):

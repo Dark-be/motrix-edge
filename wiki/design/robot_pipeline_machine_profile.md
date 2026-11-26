@@ -126,6 +126,7 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 | `can.bindings`           | `{USB 物理口 bus-info: "<角色>:<波特率>"}`（CAN 脚本后续 MR 起消费）                                                                                                                    |
 | `robot.name`             | 展示名 / discover 上报名（可选；缺省用机器人类 `NAME`）                                                                                                                                 |
 | `collector.save_dir`     | 每机数据目录（缺键 / `null` / 空串 / 全空白 → `./data`；其它类型报错）。档案只写这一个键也安全：采集配置按**键**补默认值（`type` 缺省 `act_mcap`），不会因为「段里没有 `type`」而起不来 |
+| `streams`                | 多频调度覆盖：`enabled`、控制/状态/主臂/预览频率、逐相机 profile 与录制缓冲。该段由运行时严格校验，未知键、非映射或非 bool 的 `enabled` 均在启动时报错                                  |
 | `machine`（顶层）        | 档案名（写档工具默认 `default`），与文件名对齐即可                                                                                                                                      |
 
 档案名与机型配置名都只能是文件名（不含路径分隔符，不以 `-` 开头，不能是 `.` / `..`；`.yml` 后缀可省）：路径由它
@@ -143,7 +144,7 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 
 ## 启动清单
 
-`build_app()` 在构建时打一行标题 + 五行清单（清单以 `INFO` 输出，`INFO_LEVEL` 取 `DEBUG` / `INFO`
+`build_app()` 在构建时打一行标题 + 六行清单（清单以 `INFO` 输出，`INFO_LEVEL` 取 `DEBUG` / `INFO`
 时才可见；`WARNING` / `ERROR` 会整段被抑制；`INFO_LEVEL` 的值必须是字符串，写成 `5` / `true` 会在启动时
 报带键名的 `ValueError`，不静默降级）：
 
@@ -152,15 +153,18 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 [INFO][SERVER]   config    dual_piper.yml → <实际读到的文件：现场副本或包内示例>
 [INFO][SERVER]   machine   default（档案 <根>/config/robot/default.yml）   # 无档案 → 「按机型默认」
 [INFO][SERVER]   robot     dual_piper_robot（DualPiperRobot） | ports 4 路 | cameras 3 路
+[INFO][SERVER]   runtime   multirate | control=100Hz | state=100Hz | leader=30Hz | cameras=cam_head=30Hz, ...
 [INFO][SERVER]   log       INFO（yml 的 INFO_LEVEL；不写 → 代码缺省 INFO）
 [INFO][SERVER]   collect   save_dir=<绝对路径> | image_format=jpeg（MCAP 落盘；配置值 jpeg）
 ```
 
 即 `config`（实际读到的文件）、`machine`（档案路径或「无档案 → 按机型默认」）、`robot`（类型 + 实现
-类 + 接线路数）、`log`（生效级别）、`collect`（**绝对**落盘目录，相对路径按启动时 cwd 解析）。
+类 + 接线路数）、`runtime`（`compatibility` 或多频实际调度）、`log`（生效级别）、`collect`
+（**绝对**落盘目录，相对路径按启动时 cwd 解析）。
 `collect` 行里的 `image_format` 报的是**实际落盘编码**（`OUTPUT_IMAGE_FORMAT`，恒为 JPEG）：`collector.image_format`
 只是输入侧的兼容字段，写 `raw` 也照收、不影响输出，所以配置值只作为括号里的附加信息。
-选择这五项是因为现场两个高频误判——「改了包内示例不生效」和「以为加载了档案」——看前两行即可判定。
+选择这六项既覆盖配置/档案来源与数据去向，也让操作者直接确认兼容或多频调度是否实际生效；其中现场
+两个高频误判——「改了包内示例不生效」和「以为加载了档案」——看前两行即可判定。
 
 `scripts/start.sh` **不预演**档案行：它只把 `--machine` 原样交给 server，机器档案的归一、缺档语义与
 实际叠加结果都由上面这份清单报告（名字规则只在 `config` 与启动清单各一份，见「整体原则」第 2 条）。
@@ -172,9 +176,10 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
     读侧**没有**内置的「默认档案名」——目录里只有一份就自动叠加，一份都没有就不叠加；`default.yml`
     只是写档工具的默认文件名（一键部署时不必起名字）。
 -   档案目前需手写（格式见上）：设备探测 + 交互填档工具在后续 MR 提供，本层不承担。
--   **未知键静默合并**：档案里写错段名 / 键名（`robots:`、`robot: {port: …}`、`collector.save_dirx`）
-    不会报错——深合并只是把它当成一个新键放进配置，下游按自己的白名单忽略它，清单照常打印机型配置的
-    值，现场看不出档案没生效。排障时先核对上表的键名。
+-   **未知键通常静默合并**：档案里写错段名 / 键名（`robots:`、`robot: {port: …}`、
+    `collector.save_dirx`）不会在深合并阶段报错；下游若没有自己的严格 schema，就会按白名单忽略它。
+    `streams` 是例外：运行时会拒绝该段及其 `recording` / `cameras` / profile 内的未知键，避免频率笔误
+    静默回落。其它段排障时仍需先核对上表键名。
 -   **machine 行的两种「无档案」**：`（无档案 → 按机型默认）` 表示压根没给档案名；若
     `$MOTRIX_ROBOT_PIPELINE_MACHINE` 给了名字却没有这份档案，server 静默不叠加，清单会把那个名字
     一并打出来（`…；MOTRIX_ROBOT_PIPELINE_MACHINE=<名> 未匹配，已忽略`）——这是「以为加载了档案」最
@@ -182,6 +187,6 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 
 ## 相关文档
 
--   [robot-pipeline 运行时（env / robot 双线程）](./robot_pipeline_runtime.md)
+-   [robot-pipeline 运行时：多频采集与异步录制](./robot_pipeline_runtime.md)
 -   [robot-pipeline MIT 参数档案（robot.mit）](./robot_pipeline_mit_profiles.md)
 -   运维步骤：[robot-pipeline README](../../robot-pipeline/README.md)

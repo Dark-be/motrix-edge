@@ -580,6 +580,76 @@ def test_dual_piper_resolves_and_forwards_per_arm_mit_profiles(piper_modules):
     assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "default"
 
 
+def test_dual_piper_camera_pixel_format_preserves_compatibility_mode(piper_modules):
+    _, robot_module = piper_modules
+    config = _dual_piper_config(robot_module, {"profile": "default"})
+
+    compatibility_robot = robot_module.DualPiperRobot(config)
+    compatibility_robot.controllers = {name: _RecordingConnect() for name in compatibility_robot.controllers}
+    compatibility_robot.sensors = {name: _RecordingConnect() for name in compatibility_robot.IMAGE_NAMES}
+    compatibility_robot.connect()
+
+    assert all(
+        sensor.calls[0]["pixel_format"] == robot_module.RealsenseSensor.PIXEL_FORMAT_JPG
+        for sensor in compatibility_robot.sensors.values()
+    )
+
+    multirate_robot = robot_module.DualPiperRobot(config)
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    multirate_robot.configure_camera_profiles({name: profile for name in multirate_robot.IMAGE_NAMES})
+    multirate_robot.controllers = {name: _RecordingConnect() for name in multirate_robot.controllers}
+    multirate_robot.sensors = {name: _RecordingConnect() for name in multirate_robot.IMAGE_NAMES}
+    multirate_robot.connect()
+
+    assert all(
+        sensor.calls[0]
+        == {
+            "device": multirate_robot.camera_devices[name],
+            "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
+            "color_size": (640, 480),
+            "color_fps": 30,
+        }
+        for name, sensor in multirate_robot.sensors.items()
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("color_size", ("640", 480)),
+        ("color_size", (640.5, 480)),
+        ("color_size", ()),
+        ("color_size", 640),
+        ("color_fps", "30"),
+        ("color_fps", 30.5),
+    ],
+)
+def test_realsense_rejects_non_integer_color_profile(piper_modules, field, value):
+    _, robot_module = piper_modules
+    sensor = robot_module.RealsenseSensor("test")
+
+    with pytest.raises(ValueError, match=f"Invalid {field}"):
+        sensor.connect(device="unused", **{field: value})
+
+
+def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_modules, monkeypatch):
+    _, robot_module = piper_modules
+    robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    sensor = SimpleNamespace(
+        pixel_format="realsense-jpeg",
+        get_information=lambda: {"color": b"jpeg"},
+    )
+    robot.sensors = {"head": sensor}
+    monkeypatch.setattr(robot_module.RealsenseSensor, "PIXEL_FORMAT_JPG", "realsense-jpeg")
+    monkeypatch.setattr(robot_module.V4l2Sensor, "PIXEL_FORMAT_JPG", "v4l2-jpeg")
+    decoded = np.zeros((1, 1, 3), dtype=np.uint8)
+    monkeypatch.setattr(robot_module.cv2, "imdecode", lambda color, mode: decoded)
+
+    result = robot.get_observation_image("head")
+
+    assert result.shape == (1, 1, 3)
+
+
 def test_dual_piper_rejects_incomplete_arm_mapping_before_connecting(piper_modules):
     _, robot_module = piper_modules
     config = _dual_piper_config(robot_module, {"profile": {"left": "default"}})

@@ -20,7 +20,7 @@
 - 机器人：由配置 ``robot.type`` 经 robot 注册表懒加载实例化（``get_robot``）。
 - 运行环境：由 ``get_env(cfg)`` 自动构造（BaseEnv + 对应机器人 + 采集配置）。
 - HTTP / 共享内存契约：``server.contract_server``（create_app / serve）。
-- 启动清单：``build_app`` 打一段 ``config`` / ``machine`` / ``robot`` / ``log`` / ``collect``
+- 启动清单：``build_app`` 打一段 ``config`` / ``machine`` / ``robot`` / ``runtime`` / ``log`` / ``collect``
   （现场排障先看这几行；清单以 INFO 输出，``INFO_LEVEL`` 设成 WARNING / ERROR 时整段不打）。
 
 新增机器人只需在 ``ROBOT_REGISTRY`` 注册 + 写一个 yml 配置，无需新增 server/env 文件。
@@ -44,7 +44,7 @@ from config import (  # noqa: E402
     load_config_resolved,
     machine_path,
 )
-from env import get_env  # noqa: E402
+from env import BaseEnv, get_env  # noqa: E402
 from robot import ROBOT_REGISTRY  # noqa: E402
 from robot.dynamics.gravity import DEFAULT_ALPHA, T_FF_LIMIT_NM, resolve_arm_config  # noqa: E402
 from server.contract_server import create_app, serve  # noqa: E402
@@ -150,6 +150,19 @@ def _collector_note(collector_cfg: dict | None) -> str:
     return f"save_dir={save_dir} | image_format={OUTPUT_IMAGE_FORMAT}（MCAP 落盘；配置值 {want}）"
 
 
+def _runtime_note(stream_cfg) -> str:
+    """启动清单的运行时行；复用 BaseEnv 归一化后的有效调度，避免与实际运行分叉。"""
+    config = BaseEnv.validate_stream_config(stream_cfg)
+    if not config.get("enabled", False):
+        return "compatibility"
+    profiles = config.get("cameras", {}).get("profiles", {})
+    cameras = ", ".join(f"{name}={float(profile['read_hz']):g}Hz" for name, profile in profiles.items())
+    return (
+        f"multirate | control={config['control_hz']:g}Hz | state={config['follower_state_hz']:g}Hz | "
+        f"leader={config['leader_read_hz']:g}Hz | cameras={cameras or 'none'}"
+    )
+
+
 def _log_startup(name: str, machine: str | None, cfg: dict, level: str) -> None:
     """启动清单：一次把**实际生效**的上下文列全（现场排障先看这几行）。
 
@@ -167,6 +180,7 @@ def _log_startup(name: str, machine: str | None, cfg: dict, level: str) -> None:
         ("config", config_source(name)),
         ("machine", _machine_note(machine)),
         ("robot", _robot_note(cfg.get("robot"), present="robot" in cfg)),
+        ("runtime", _runtime_note(cfg.get("streams"))),
         ("log", f"{level}（yml 的 INFO_LEVEL；不写 → 代码缺省 INFO）"),
         ("collect", _collector_note(cfg.get("collector"))),
     ):

@@ -1,20 +1,26 @@
-# robot-pipeline 运行时（控制 / 观测双线程）
+# robot-pipeline 运行时（多频采集与异步录制）
 
 ## 摘要
 
 robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot server 进程内由 `BaseEnv`
-驱动机器人：**机械臂控制与相机观测跑在两条独立线程**，相机或磁盘卡顿只让观测丢帧，不会拖慢
-机械臂的限速步进。本文只描述 env / robot 这一层运行时；项目结构、硬件接入与 /v1 契约见
+驱动机器人。多频模式把主臂目标读取、控制状态拍、每路相机读取、预览组装与磁盘写入分层调度；相机
+或磁盘抖动不会占住机械臂控制循环。本文只描述 env / robot 这一层运行时；项目结构、硬件接入与 /v1 契约见
 [robot-pipeline README](../../robot-pipeline/README.md) 与 [机器人适配器（adapter）](./motrix_edge_adapter.md)。
 
 ## 目标与约束
 
 -   **控制节拍必须稳定**：`step_rad` 限速步进按固定频率下发，掉拍会让机械臂运动不连续。
     相机取帧（RealSense `wait_for_frames` 最长 5s、V4L2 `select` 0.2s）与 MCAP 落盘都可能阻塞。
--   **观测 = 最近一拍机械臂状态 + 本拍相机帧**：采集 / 推理需要「下发命令时的 qpos + action +
-    画面」，而两部分分处两线程（见「观测组装」）；控制循环健康时通常相差约一个控制周期，
-    调度停顿时可能更久。
--   **每个硬件组件单写者**：控制器 SDK、collector 都不是线程安全的，写者必须唯一。
+-   **控制与状态同拍**：多频模式下，主臂只按 `leader_read_hz` 更新目标；控制 worker 以
+    `control_hz` 对缓存目标限速推进，并在同一 worker 的状态拍紧接着读取从臂 qpos。刚成功下发的
+    action 与 qpos 组成一个原子 state 事件；`follower_state_hz` 不得高于 `control_hz`。
+-   **相机频率独立**：每路相机按自己的 `read_hz` 读取 raw RGB，并进入各自独立队列。预览观测只是
+    最新缓存的组合，不决定录制频率。
+-   **硬件访问边界明确**：控制器 SDK 只由控制 worker 访问；每路相机由自己的 worker 读取；collector
+    的 episode 数据只由 recorder writer 写入；writer 不存活时的 metadata / cleanup 也必须经 recorder
+    后端锁串行化。
+-   **磁盘抖动有明确预算**：队列容量为 `ceil(频率 × buffer_seconds)`；队列满时只丢该流新到事件，
+    不阻塞生产者，也不挤占其它相机容量。
 -   **不新增 edge 侧契约**：观测键、health 字段继续复用 `motrix_edge.adapter` 的单点定义。
 
 ## 拓扑
@@ -24,28 +30,47 @@ flowchart LR
     H["HTTP 线程（server handler）<br/>运动指令入队并等待回执 / 只读缓存"] -->|运动指令| Q1["commands 队列"]
     H -->|采集指令| Q2["capture_commands 队列"]
     H -->|只读| OBS[("env.observation")]
-    subgraph ENV["BaseEnv 双线程"]
-        Q1 --> C["控制线程 HZ（默认 30Hz）"]
-        Q2 --> OB["观测线程 OBS_HZ（默认 10Hz）"]
+    subgraph ENV["BaseEnv 多频运行时"]
+        Q1 --> C["控制 worker control_hz<br/>低频主臂目标 → action/qpos"]
+        Q2 --> OB["观测线程 OBS_HZ"]
+        CAM["逐相机线程 read_hz"]
     end
-    C -->|"step() / sample_state()"| R["BaseRobot（控制器 + 传感器）"]
-    OB -->|"build_observation()"| R
+    C -->|"step()"| R["BaseRobot（控制器 + 传感器）"]
+    C -->|"sample_state()"| R
+    CAM -->|"get_observation_image(name)"| R
+    C -->|"原子 state 事件"| SQ["state 有界队列"]
+    CAM -->|"raw RGB"| IQ["逐相机有界队列"]
+    SQ --> W["recorder writer"]
+    IQ --> W
+    W -->|"JPEG 编码 + 单线程写"| COL["collector：MCAP + JSON"]
+    C --> CACHE["最新状态/图像缓存"]
+    CAM --> CACHE
+    CACHE --> OB
     OB -->|"on_frame(observation)"| PUB["server：写观测共享内存"]
-    OB -->|"collect()"| COL["collector：MCAP 流式落盘"]
 ```
 
 -   **HTTP 线程**（server handler）把 `execute` / `rollout` 入队并等待控制线程同步回执（不直接碰
     robot），读取 env 缓存（`observe()` / `health()` / `capture_status()`）；其它控制指令仍只入队。
--   **控制线程**：消费运动指令 → `robot.step()` 限速接近 target → `robot.sample_state()` 采样机械臂状态。
--   **观测线程**：消费采集指令 → `robot.build_observation()`（缓存状态 + 本拍相机帧）→ 帧钩子
-    `on_frame`（server 据此发布共享内存）→ 采集落盘。
+-   **多频控制 worker**：按 `leader_read_hz` 刷新遥操作目标，每个控制拍执行 `robot.step()`；到状态拍时
+    立即调用 `sample_state()`，把 qpos 与该拍实际 action 作为一个不可拆分事件更新缓存并送入 state 队列。
+-   **逐相机线程**：每路 worker 独占一台相机，更新最新 raw RGB；录制开启时送入该相机队列。
+-   **观测线程**：消费采集指令、管理 episode 生命周期，把最新状态与相机缓存组合成共享内存预览。
+-   **writer 线程**：排空所有录制队列，按 `jpeg_quality` 编码图像并串行调用 collector。
 
 ## 线程职责
 
-| 线程     | 频率             | 唯一写者                                                           | 消费队列           | 每拍动作                                       |
-| -------- | ---------------- | ------------------------------------------------------------------ | ------------------ | ---------------------------------------------- |
-| 控制线程 | `HZ`（30Hz）     | 机器人控制器 / `action` / `target_action` / `motion_state` / `seq` | `commands`         | 运动指令 → `step()` → `sample_state()`         |
-| 观测线程 | `OBS_HZ`（10Hz） | collector / `observation`                                          | `capture_commands` | 采集指令 → `build_observation()` → 发布 → 落盘 |
+| 线程        | 频率                               | 独占资源 / 输出                                | 消费队列           | 每拍动作                                                     |
+| ----------- | ---------------------------------- | ---------------------------------------------- | ------------------ | ------------------------------------------------------------ |
+| 控制 worker | `control_hz` / `follower_state_hz` | 控制器、实际 action、最新完整状态与 state 事件 | `commands`         | 低频刷新主臂目标 → `step()` → 到期则 `sample_state()` / 入队 |
+| 每路相机    | 相机自己的 `read_hz`               | 对应相机读取与最新帧、该相机录制事件           | —                  | 取 raw RGB → 缓存 / 入队                                     |
+| 观测线程    | `OBS_HZ`                           | 预览 `observation`、episode 生命周期           | `capture_commands` | 组合缓存 → `on_frame`                                        |
+| writer 线程 | 尽快排空                           | collector、JPEG 编码、MCAP/JSON 文件           | 所有录制队列       | 公平轮询 → 编码/写入 → finish 或 cancel                      |
+
+未开启 `streams.enabled` 时保留兼容调度：控制线程同时采样状态，观测线程取整帧；提供 `collect()`
+的兼容 collector 把完整观测作为一个原子事件交给 recorder，保持同拍 state/image 共用 sequence。
+仅提供拆分接口的 collector 才回退为 state/image 两个事件。观测线程不直接写传感器事件；无存活
+writer 时的 `capture_sync` 只把 metadata 委托给 recorder，由 recorder 在后端锁内更新 collector。
+兼容模式不下发多频相机 profile，并继续让 RealSense 输出 JPEG；raw RGB 只用于启用 profile 的多频路径。
 
 `step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
 不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
@@ -53,29 +78,32 @@ flowchart LR
 
 指令分类固定：`robot_reset` / `robot_execute` / `robot_rollout` / `robot_safe_stop` /
 `robot_set_teleop` 入 `commands`；`robot_capture_start` / `robot_capture_end` /
-`robot_capture_sync` 入 `capture_commands`。两条队列各自只有一个消费者线程，FIFO 只保证
+`robot_capture_cancel` / `robot_capture_sync` 入 `capture_commands`。两条队列各自只有一个消费者线程，FIFO 只保证
 **队列内**顺序（`capture sync` 先于 `capture end` 生效）；**跨队列顺序不保证**，见下。
+正常停机时，观测线程退出后由 `stop()` 顺序接管并排空尚未生效的采集命令，确保已接受的 cancel / sync
+不会被改写成默认 finish 或静默丢失；不会与观测线程并发消费。
 
 控制线程每拍**取空** `commands`：同一拍内多条运动指令按序应用后只 `step()` 一次，表现为
 「最新目标优先」——中间目标不各占一拍（限速仍由 `step()` 统一约束）。观测线程同理取空
-`capture_commands`，而 `capturing` 在该拍**开头**统一应用，故采集起止的**落点**决定产出：
+`capture_commands`，而 `capturing` 在该拍**开头**统一应用：
 
 -   **同一拍**内 drain 到 `capture start` + `capture end`（`capturing` 先真后假、`_episode_open`
     从未置位）→ **不产出任何文件**（静默丢弃，连空 episode 都没有）；
--   **相邻两拍**各自生效 → **只含 1 帧**的 episode（start 那拍记 1 帧，end 在下一拍开头生效并立即收尾）。
+-   兼容调度在相邻两拍分别生效时只接收 start 拍的一份完整观测；多频调度则在 admission 开启期间
+    分别接收状态与各相机 producer 的独立事件，数量由各流频率和实际调度决定，不等同于预览拍数。
 
 ### 跨队列顺序（有意弱化）
 
-采集指令在**观测拍**生效（≤ 1/`OBS_HZ`，默认 ≈ 100ms），运动指令在**控制拍**生效（≤ 1/`HZ`，
-默认 ≈ 33ms）——两类指令的相对顺序**没有保证**：同一批下发的 `capture start` 可能**晚于**
-`execute` 生效，于是 episode 首尾最多 ~0.1s 的运动不落盘（单队列旧实现下窗口 ~33ms 且严格
-有序）。
+采集指令在**观测拍**生效（≤ 1/`OBS_HZ`），运动指令在**控制拍**生效（≤ 1/`HZ`）——两类
+指令的相对顺序**没有保证**：同一批下发的 `capture start` 可能晚于 `execute` 生效。
 
-这是**有意**的取舍：采集落盘必须跟着观测拍走（`collector` 的单写者 = 观测线程），才能让相机 /
-磁盘卡顿不拖慢机械臂节拍（见「目标与约束」）。
+这是采集控制面的调度边界；数据面的状态、相机与 writer 都独立运行。`capture start/end/cancel`
+由观测线程改变 recorder 生命周期；episode 数据只由 writer 写 collector，writer 不存活时的 metadata /
+cleanup 则由 recorder 的后端锁串行化。传感器生产者不等待这些后端操作，磁盘卡顿不会拖慢机械臂控制
+节拍。
 
-**当前范围只支持外部驱动采集**：调用方是人在 console / HTTP 上点击 `capture start` / `capture end`，
-与后续动作的间隔远大于 100ms，实际影响可忽略；env **不在控制流程内自行启动采集**，故 `capture start`
+**当前范围只支持外部驱动采集**：调用方是人在 console / HTTP 上点击 `capture start` / `capture end`；
+env **不在控制流程内自行启动采集**，故 `capture start`
 与动作的相对顺序不需要强保证。后续若要支持「**在控制流程中启动采集**」（程序化：`capture start`
 后立即下发动作），**必须先解决这个同步点**——可选方向：把采集开关归拢到控制线程消费，或由调用方
 等待开关生效（如 `/v1/capture/start` 同步等生效后再回执）之后才下发动作。
@@ -85,11 +113,11 @@ flowchart LR
 `BaseRobot` 持有观测键常量（`KEY_QPOS` / `CAMERA_PREFIX` / `KEY_TIMESTAMP`）与三个**取数
 钩子**（返回原始数据，不含契约键 / 时间戳）：
 
-| 钩子                        | 实现方                   | 取数内容                                  | 所属线程 |
-| --------------------------- | ------------------------ | ----------------------------------------- | -------- |
-| `get_observation_joint()`   | 各机器人子类             | 控制器读出的扁平关节段                    | 控制线程 |
-| `get_observation_gripper()` | 基类通用实现或机器人子类 | 控制器读出的扁平夹爪段                    | 控制线程 |
-| `get_observation_images()`  | 各机器人子类             | 各相机 raw RGB 帧（顺序 = `IMAGE_NAMES`） | 观测线程 |
+| 钩子                          | 实现方                   | 取数内容               | 多频模式所属线程     |
+| ----------------------------- | ------------------------ | ---------------------- | -------------------- |
+| `get_observation_joint()`     | 各机器人子类             | 控制器读出的扁平关节段 | 控制 worker 的状态拍 |
+| `get_observation_gripper()`   | 基类通用实现或机器人子类 | 控制器读出的扁平夹爪段 | 控制 worker 的状态拍 |
+| `get_observation_image(name)` | 各机器人子类             | 指定相机 raw RGB 帧    | 对应相机线程         |
 
 在钩子之上，`BaseRobot` 提供按线程划分的入口：
 
@@ -101,20 +129,18 @@ flowchart LR
     选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。机器人提供
     位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与 qpos
     **同拍**，下游不会读到错拍的组合。
--   `capture_images()`（观测线程）：调 `get_observation_images()`，组装为
+-   `images_observation()`：把逐相机线程提供的 `{name: raw_rgb}` 组装为
     `observations/images/<cam_name>`。
--   `build_observation()`（观测线程）：`motion_state` + 本拍相机帧，并写入帧时刻 `timestamp`
-    （**本线程打点**，观测拍取帧完成、且在锁内选定最新完整 `motion_state` 之后）；`motion_state`
-    为空（首个快照尚未产生，或最近一次控制 / 采样失败）时返回 `None`，该拍不出观测，下一拍重试。
+-   `build_observation(images)`（观测线程）：把最新完整 `motion_state` 与相机缓存组成预览观测，
+    并写入预览帧 `timestamp`；`motion_state` 为空时返回 `None`，该拍不发布预览。
 -   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
     （同样在取帧完成后打点 `timestamp`）。
 
-⚠️ 相机取帧会阻塞，**控制线程不得调用取相机的方法**（`capture_images` / `get_observation` /
-`build_observation`）；机械臂读取只在控制线程，观测线程只读 `motion_state` 快照。
+⚠️ 相机取帧会阻塞，**控制 worker 不得调用取相机的方法**。多频模式由每路相机线程读硬件，
+观测线程只组合缓存；兼容模式才由观测线程调用 `build_observation()` 现场取整帧。
 
-⚠️ 观测里的 `timestamp` 由**观测线程**在取帧完成并选定状态后打点，**不是**控制拍的采样时刻。
-`motion_state` 来自最近完整控制拍；控制循环健康时偏移通常约一个控制周期，但会随线程调度变化，
-控制线程停顿时也可能更久。因此下游不要按固定滞后做时间平移校正。
+⚠️ `timestamp` 是兼容字段：预览观测由观测线程打点，当前录制事件不包含逐流源时间戳，不能从
+这个字段推导状态与相机的固定相位差。
 
 ## 观测（`observations/qpos` / `pose`）+ 实际执行向量 `action`
 
@@ -149,7 +175,7 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
 **为什么不用 `move_p`**（SDK 约束，与实现选择无关）：
 
 -   piper SDK 的 `move_mit` / `move_j` / `move_p` 是**互斥的运动模式**，且默认“自动切模式”
-    （`_maybe_set_motion_mode`）——两套指令交替下发会**每帧互切运动模式**，30Hz 的力矩环会把
+    （`_maybe_set_motion_mode`）——两套指令交替下发会**每帧互切运动模式**，高频力矩环会把
     位姿目标冲掉；
 -   引入「单一控制模式」等于给机械臂加第二套控制通路（模式切换 + 切换时锚定状态），复杂度与
     现场风险都高于「一次 IK + 单一路径」；
@@ -157,27 +183,55 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
 
 ## 频率与诊断
 
--   **频率**：`HZ`（控制线程，默认 30Hz）与 `OBS_HZ`（观测线程，默认 10Hz）是 `BaseEnv` 类常量；
-    `OBS_HZ` 是**真实取观测的频率**（取帧 + 发布 + 落盘），低一档是**有意**的——相机取帧 +
-    MCAP 落盘成本远高于机械臂步进，观测 10Hz 足够，机械臂仍按 30Hz 稳定步进。`OBS_SLOW_FRAME_S`（0.5s）为观测慢帧告警阈值。
+-   **频率**：多频模式分别配置 `control_hz`、`follower_state_hz`、`leader_read_hz`、逐相机
+    `read_hz` 和 `observation_hz`。当前 dual Piper 为主臂读取 30Hz、控制与从臂 qpos/action 状态拍
+    100Hz、三路相机硬件流和读取均 640×480@30Hz。关节 action 在两次主臂读数间按限速逐控制拍推进；
+    夹爪目标零阶保持。writer 不设人为频率，按可用磁盘吞吐排空。
+-   **硬件前提**：100Hz 是 dual Piper 默认部署目标，不是软件对 CAN/SDK 吞吐的保证。上线前必须在
+    目标机器上核对 `measured_hz` 持续接近名义控制频率，并在完成一次 episode 后检查同名 JSON 中
+    recorder 的 `dropped` / `data_loss` 摘要；达不到时应先降低机器档案中的频率，而不是把模拟时序
+    测试当作实测。
 -   **实测频率**：`measured_hz` = 控制线程最近 30 拍平均周期倒推；相机 / 落盘卡顿不影响它。
     `measured_observe_hz` = 观测线程实测频率，仅用于慢帧告警文案。
     窗口由各自线程追加、由 HTTP 线程（`/v1/health`）读取，**不额外加锁**：纯统计量，最坏读到
     相邻两拍混算的平均值（差 < 1 拍）。
--   **慢帧告警**：观测拍耗时超过 `OBS_SLOW_FRAME_S` 时 `WARNING` 一条（最多每秒一条），带上耗时与
-    当时观测实测频率，用于区分"相机卡顿"与"控制出问题"。
--   **ready 语义**：`health.ready` 要求机器人就绪、两线程存活、无指令执行错误；相机单帧异常只记日志，
-    不置 `ready=False`（避免相机抖动把 Edge 打成 ERROR）。
+-   **慢帧告警**：观测拍耗时超过 `OBS_SLOW_FRAME_S` 时限流告警；各相机错误另存于运行时状态，
+    单路失败不阻断其它相机或控制循环。
+-   **ready 语义**：`health.ready` 要求机器人就绪、控制状态采样路径与观测线程存活、多频模式下全部
+    相机至少已产出首帧，且 `last_error`、`loop_error`、`state_error`、`_camera_errors` 及
+    `robot.last_error` 均为空。多频采集要求完整相机集合，故单路读取失败会把
+    ready 降为 false，避免上层把缺相机的数据当成可采集状态；它不停止控制循环，也不做额外防抖，
+    单路相机下一次读取成功即清除该路错误并恢复 ready。
+
+## 录制队列与落盘边界
+
+-   队列固定为一个 `state` 队列加每路相机一个 `image:<name>` 队列，容量分别是
+    `ceil(follower_state_hz × buffer_seconds)` 与 `ceil(read_hz × buffer_seconds)`。dual Piper 的
+    `buffer_seconds: 1.0` 对应 state 100 个事件、每路相机各 30 帧；相机之间不共享容量。
+-   生产者用非阻塞入队。某个队列满时拒绝该流新事件并累计 `dropped`；已接收事件不会被覆盖，
+    其它流也不受影响。recorder 状态暴露各流容量、深度、accepted、dropped、错误和上轮摘要。
+-   相机队列保存 raw RGB；writer 才按 collector 的 `jpeg_quality` 编码一次并写入 MCAP，避免相机
+    worker 承担 CPU/磁盘抖动。qpos 与 action 是一个 state 事件，只能一起接收或一起丢弃。
+-   录制事件不带逐流源头时间戳：多频 state / image 事件本身不带 `timestamp`，collector 因而在
+    writer 真正写入时取 wall clock 作为 MCAP `log_time`。writer 落后后集中排空会压缩消息时间间隔与
+    episode `duration`；这些时间不能当作采样时刻，后续时间戳工作需另行定义源头时间语义。
+-   正常 `capture/end` 先封闭入队，由 writer 在后台排空所有已接收事件，最后写 footer 与同名 JSON；
+    观测线程不等待收尾，预览继续发布。收尾期间的新 start 等 writer 完成后再开下一轮，capture-sync
+    暂存为下一轮元信息。`capture/cancel` 封闭入队、丢弃尚未写出的传感器事件并删除本轮 MCAP/JSON。
+-   MCAP 与同名 JSON 是一对 episode 产物；JSON 自身先写同目录临时文件再原子替换。进程可捕获的
+    writer 启动、MCAP 收尾、哈希或 JSON 写入失败会尝试回滚本轮文件，关闭 `running` 并把原始/
+    清理错误提升到 health/recorder 诊断。清理失败时保留残留路径与 sticky 错误，不在观测线程同步
+    重试删除（失效文件系统可能无界阻塞预览）；下一次 writer 启动会防御性清理，仍失败则交运维处理。
 
 ## 停机与安全停止
 
--   `stop()`：置运行位为假 → join 控制线程（2s）→ join 观测线程（6s，可能正阻塞在相机取帧，
-    最长 5s）→ `robot.disconnect()`。超时未退出的线程是 daemon，随进程退出。
+-   `stop()`：置运行位为假 → join 控制、逐相机、观测线程 → 若 episode 已打开或正在收尾则让 recorder
+    在有界等待内排空并结束 → `robot.disconnect()`。相机/观测线程给更长 join 预算以覆盖阻塞取帧；
+    任一 worker 超时都会拒绝断开硬件并要求先重试 `stop()`，避免残留线程访问已释放的 SDK 或被
+    后续 `start()` 复活成重复读者。
 -   `safe_stop` 语义不变：清空 `target_action`，`step()` 不再下发；线程与观测继续运行，可直接恢复。
--   **采集落盘边界**：`capture start/end` 都在观测拍**开头**（`_drain_capture_commands()`）生效，
-    `capture end` 使**本拍** `capturing=False` → **本拍帧不写入**，并在构建本拍观测前立即调用
-    `finish()`（写 footer + 元信息 JSON）；收尾不依赖机械臂状态或相机取帧成功。与运动指令的相对
-    顺序不保证，见「跨队列顺序（有意弱化）」。
+-   **采集控制边界**：`capture start/end/cancel` 都在观测拍开头生效；end/cancel 的收尾不依赖
+    本拍状态或相机成功。已进入 recorder 的事件按上一节的 drain/discard 语义处理。
 
 ## 与 Edge 的交互
 

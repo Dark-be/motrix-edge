@@ -26,15 +26,17 @@ START_TIMEOUT_SECONDS = 5.0
 
 
 class MultiStreamRecorder:
-    """Own one collector on a writer thread and admit state/image events independently.
+    """Own one collector behind a writer thread and backend lock; admit sensor events independently.
 
-    Producers never call the collector and never wait for disk writes. A recording session opens
-    one bounded state queue and independently bounded image queues, rejects new events when sealed,
-    drains accepted events on normal finish, and discards them on cancel. The wrapped collector
+    Producers never call the collector and never wait for disk writes. Split recording opens one
+    bounded state queue and independently bounded image queues; atomic compatibility recording uses
+    one state queue carrying complete observations. Both reject new events when sealed, drain
+    accepted events on normal finish, and discard them on cancel. Episode data stays on the writer;
+    metadata and cleanup without a live writer use the same backend lock. The wrapped collector
     remains the schema/metadata single source.
     """
 
-    def __init__(self, collector, capacities: dict[str, int]):
+    def __init__(self, collector, capacities: dict[str, int], *, split_events: bool | None = None):
         values = {str(kind): capacity for kind, capacity in capacities.items()}
         if "state" not in values:
             raise ValueError("recording capacities must define a state queue")
@@ -51,10 +53,14 @@ class MultiStreamRecorder:
         )
         if any(split_methods) and not all(split_methods):
             raise ValueError("collector must implement both collect_state() and collect_images()")
-        self._split_collector = all(split_methods)
+        if split_events is not None and not isinstance(split_events, bool):
+            raise TypeError("split_events must be a bool or None")
+        self._split_collector = all(split_methods) if split_events is None else split_events
+        if self._split_collector and not all(split_methods):
+            raise ValueError("split recording requires collect_state() and collect_images()")
         if not self._split_collector:
             if not callable(getattr(self.collector, "collect", None)):
-                raise ValueError("collector must implement split collect methods or collect()")
+                raise ValueError("atomic recording requires collect()")
             if set(values) != {"state"}:
                 raise ValueError("collect()-only collectors require one state queue carrying complete observations")
         self._lock = threading.Lock()
@@ -95,11 +101,49 @@ class MultiStreamRecorder:
         with self._lock:
             return self._admitting
 
+    @property
+    def settling(self) -> bool:
+        """Whether a sealed episode still has a writer draining or closing its backend."""
+        with self._lock:
+            return self._thread is not None and not self._admitting
+
     def _new_queues(self):
         queues = {kind: queue.Queue(capacity) for kind, capacity in self.capacities.items()}
         # Capture metadata is control-plane state, not a lossy sensor stream.
         queues["meta"] = queue.Queue()
         return queues
+
+    def _set_meta_locked(self, payload: dict) -> bool:
+        """Apply or enqueue metadata if no sealed writer owns the backend."""
+        if self._admitting:
+            versions = {}
+            for key in payload:
+                self._meta_version += 1
+                versions[key] = self._meta_version
+            self._put_locked("meta", (payload, versions))
+            self._pending_meta.update(payload)
+            self._pending_meta_versions.update(versions)
+            self._meta_snapshot.update(payload)
+            return True
+        if self._thread is not None:
+            return False
+        # Keep start() behind the same lock until the persistent next-episode metadata is updated.
+        # Otherwise a new writer could open and finish between this check and the backend call.
+        with self._backend_lock:
+            self.collector.set_meta(payload)
+        for key in payload:
+            self._pending_meta.pop(key, None)
+            self._pending_meta_versions.pop(key, None)
+        self._meta_snapshot.update(payload)
+        return True
+
+    def try_set_meta(self, meta: dict) -> bool:
+        """Set metadata without waiting for a sealed writer; return whether it was accepted."""
+        payload = copy.deepcopy(dict(meta or {}))
+        if not payload:
+            return True
+        with self._lock:
+            return self._set_meta_locked(payload)
 
     def set_meta(self, meta: dict) -> None:
         payload = copy.deepcopy(dict(meta or {}))
@@ -107,31 +151,27 @@ class MultiStreamRecorder:
             return
         while True:
             with self._lock:
-                if self._admitting:
-                    versions = {}
-                    for key in payload:
-                        self._meta_version += 1
-                        versions[key] = self._meta_version
-                    self._put_locked("meta", (payload, versions))
-                    self._pending_meta.update(payload)
-                    self._pending_meta_versions.update(versions)
-                    self._meta_snapshot.update(payload)
+                if self._set_meta_locked(payload):
                     return
                 thread = self._thread
-                if thread is None:
-                    # Keep start() behind the same lock until the persistent next-episode
-                    # metadata is updated. Otherwise a new writer could open and finish between
-                    # the post-join check and this backend call.
-                    with self._backend_lock:
-                        self.collector.set_meta(payload)
-                    for key in payload:
-                        self._pending_meta.pop(key, None)
-                        self._pending_meta_versions.pop(key, None)
-                    self._meta_snapshot.update(payload)
-                    return
+                assert thread is not None
             # Once sealing starts, metadata belongs to the next episode. Wait for the current
             # writer to close, then re-check whether that next episode has started meanwhile.
             thread.join()
+
+    def set_control_layout(self, layout: dict | None) -> None:
+        """Update backend control metadata and the status snapshot while no writer is active."""
+        setter = getattr(self.collector, "set_control_layout", None)
+        if not callable(setter):
+            return
+        payload = copy.deepcopy(dict(layout or {}))
+        with self._lock:
+            if self._thread is not None:
+                raise RuntimeError("cannot update control layout while a recording writer exists")
+            with self._backend_lock:
+                setter(payload)
+                meta_snapshot = copy.deepcopy(self.collector.meta)
+            self._merge_meta_snapshot_locked(meta_snapshot)
 
     def start(self) -> None:
         with self._lock:
@@ -203,7 +243,13 @@ class MultiStreamRecorder:
                 target = self._queues[kind]
             except KeyError:
                 raise KeyError(f"unknown recording stream {kind!r}") from None
-        payload = copy.deepcopy(observation)
+        try:
+            payload = copy.deepcopy(observation)
+        except Exception:
+            with self._lock:
+                if self._admitting and self._queues.get(kind) is target:
+                    self._dropped[f"{kind}_publish_error"] += 1
+            raise
         with self._lock:
             # Copying a frame may overlap finish() and a subsequent start(). Only admit it if
             # the queue captured before the copy still belongs to the active episode.
@@ -221,11 +267,11 @@ class MultiStreamRecorder:
         self._accepted[kind] += 1
         return True
 
-    def finish(self) -> dict | None:
-        return self._seal(cancel=False)
+    def finish(self, *, wait: bool = True, timeout: float | None = None) -> dict | None:
+        return self._seal(cancel=False, wait=wait, timeout=timeout)
 
-    def cancel(self) -> dict | None:
-        return self._seal(cancel=True)
+    def cancel(self, *, wait: bool = True, timeout: float | None = None) -> dict | None:
+        return self._seal(cancel=True, wait=wait, timeout=timeout)
 
     def _seal(
         self,
@@ -233,6 +279,7 @@ class MultiStreamRecorder:
         *,
         expected_thread: threading.Thread | None = None,
         wait: bool = True,
+        timeout: float | None = None,
     ) -> dict | None:
         with self._lock:
             thread = self._thread
@@ -260,7 +307,9 @@ class MultiStreamRecorder:
                 self._stop.set()
         if not wait:
             return None
-        thread.join()
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            raise TimeoutError("Recorder did not finish before the shutdown timeout")
         return copy.deepcopy(result_holder.get("summary"))
 
     def _discard_queued_locked(self) -> None:

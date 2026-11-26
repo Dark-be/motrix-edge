@@ -18,7 +18,7 @@
 选择性实例化。
 
 机器人（BaseRobot 子类）是「会动」的一层：持有 action/target_action，由 env 控制线程每拍
-step() 推进（关节限速、夹爪直接跟随）、观测线程每拍 build_observation() 取帧拼装；与 adapter 协定的 obs/action
+step() 推进（关节限速、夹爪直接跟随）；状态与相机可由独立 worker 采样，再由观测线程组合；与 adapter 协定的 obs/action
 形态由类常量（JOINT / GRIPPER / POSE / IMAGE_NAMES / IMAGES）固定声明，不依赖
 motrix_edge.profile。
 

@@ -354,8 +354,10 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         debug_print("SERVER", f"{_robot_name(robot)} process server started (pid={os.getpid()})", "INFO")
         yield
         debug_print("SERVER", "shutting down ...", "INFO")
-        env.stop()
-        publisher.close()
+        try:
+            env.stop()
+        finally:
+            publisher.close()
 
     app = FastAPI(title=f"{_robot_name(robot)} robot process server", version="0.1.0", lifespan=lifespan)
     app.state.robot = robot  # 供测试/中间件访问内部机器人
@@ -542,8 +544,9 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         """采集状态（运行位 / 元信息 / 数据目录）：Edge adapter.capture_status 消费。
 
         ``{running, meta, data_dir}``——``running`` 是 **env 真实采集位**（capture/start↔end
-        之间为 True）；元信息为 ``meta`` 全集（采集员 / 任务名等是其键，不另设同义顶层
-        字段）；数据目录随状态一并上报（原 ``/v1/data_status`` 已合入本端点）。
+        之间为 True）；元信息统一放在 ``meta``（采集员 / 任务名等不另设同义顶层字段），
+        recorder 内部摘要是否公开由 env 的版本边界决定；数据目录随状态一并上报（原
+        ``/v1/data_status`` 已合入本端点）。
         """
         cs = env.capture_status()
         return {

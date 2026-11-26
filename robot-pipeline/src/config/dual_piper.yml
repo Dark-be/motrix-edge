@@ -11,7 +11,7 @@ server:
 robot:
   name: dual_piper_001
   type: dual_piper_robot # ROBOT_REGISTRY 键（get_robot 按此自动匹配）
-  step_rad: 0.1 # 每帧最大关节增量（rad），env 控制线程限速接近 target
+  max_joint_speed_rad_s: 3.0 # 保持旧 step_rad=0.1 @ 30Hz 的等效限速，与控制频率无关
   mit:
     profile: default # 自定义档案及按臂选择方式见 README 的 robot.mit 配置说明
   init_joint: [0, 0.1, 0, 0, 0, 0, 0, 0.1, 0, 0, 0, 0] # 初始关节角（rad，每臂 6）：joint 空间
@@ -35,8 +35,24 @@ robot:
     t_ff_limit: 16.0 # 单关节前馈上限（N·m）：固件硬限幅 ±16，这里只能收紧
     params: gravity/piper_6dof.json # 缺省参数（随包那份；换机械臂类型、运动学模型或负载后必须重标）
 
+# 多频运行时：30Hz 主臂目标经 100Hz 控制拍限速推进；同一控制 worker 紧接着采样从臂状态。
+streams:
+  enabled: true
+  control_hz: 100
+  follower_state_hz: 100 # qpos 与该控制拍实际 action 原子成对
+  leader_read_hz: 30 # 主臂只读 30Hz；关节 action 在控制拍之间按限速插值到 100Hz
+  recording:
+    # 队列拓扑固定为：1 个 state 队列 + 每路相机 1 个独立队列；互不挤占容量。
+    buffer_seconds: 1.0 # 允许 writer 暂时落后 1 秒：state 100、每路相机各 30 个待写事件
+  cameras:
+    profiles:
+      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:
   type: act_mcap # 采集器类型：act_mcap（act_hdf5 暂不可用）
   save_dir: ./data/dual_piper # 采集数据保存目录
   image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
+  jpeg_quality: 90 # MCAP JPEG 编码质量（1..100），只在 writer 中编码一次

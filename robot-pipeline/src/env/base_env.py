@@ -12,26 +12,30 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""BaseEnv —— 机器人运行环境（server 进程内，**控制 / 观测双线程**；只控制 robot）。
+"""BaseEnv —— 机器人运行环境（server 进程内，多频采集与异步录制；只控制 robot）。
 
 职责（不处理 HTTP / 共享内存；可引用 Edge 共享契约常量，请求解析与响应映射归
 robot server / contract_server）：
-- **控制线程**（``HZ``，默认 30Hz）：取本拍运动指令 → ``robot.step()`` 限速接近 target
-  → ``robot.sample_state()`` 采样机械臂状态（joint / gripper，并在契约边界拼成 qpos / action）缓存。
-  相机取帧与采集落盘都**不在**本线程，故相机 / 磁盘卡顿不会拖慢或中断机械臂控制。
-- **观测线程**（``OBS_HZ``，默认 10Hz = **真实取观测的频率**）：取相机帧 + 缓存状态拼装观测 → 帧钩子 ``on_frame``
-  （server 据此读取观测并发布共享内存）→ 采集落盘。
+- **控制线程**（``HZ``）：多频模式按 ``leader_read_hz``、兼容模式逐拍刷新主臂目标，逐拍
+  ``robot.step()`` 限速接近缓存目标，并在同一线程按 ``STATE_HZ`` 紧接着采样从臂 qpos 与本拍
+  action。两者作为一个 state 事件发布，不存在跨线程错拍。
+- **逐相机线程**（多频模式，每路 ``read_hz``）：各自读取 raw RGB、更新最新帧缓存，并把录制帧
+  送入该相机的独立有界队列。
+- **观测线程**（``OBS_HZ``）：消费采集命令，把最新完整状态与各路最新帧拼装为预览观测，再经
+  ``on_frame`` 发布共享内存；多频模式下不直接执行磁盘写入。
+- **录制 writer 线程**：独占 episode 数据写入，排空 state 与逐相机队列；JPEG 编码和 MCAP/JSON
+  落盘都在本线程完成。writer 不存活时的 metadata / cleanup 由 recorder 通过同一后端锁串行化。
+  因此相机或磁盘抖动不会占住控制线程。
 - **命令队列**：HTTP 线程（server handler）调用 ``robot_execute`` / ``robot_rollout`` 时把运动
   指令入队并等待控制线程回执（超时由 ``MOTION_REPLY_TIMEOUT`` 定义）；``robot_reset`` / ``robot_safe_stop`` /
   ``robot_set_teleop`` 只把运动指令入队，由控制线程每拍取出执行；``robot_capture_*`` **只把
-  采集指令入队**，由观测线程取出执行。
-  机器人只有控制线程一个写者、collector 只有观测线程一个写者，HTTP 线程不直接碰它们，
-  避免跨线程竞态。
+  采集指令入队**，由观测线程取出执行。机器人控制器只有控制线程一个写者；collector 的 episode
+  数据只有 recorder writer 一个写者，writer 不存活时的 metadata / cleanup 也只能经 recorder 的
+  后端锁进入；HTTP 与传感器线程都不直接写 collector。
 
-  ⚠️ **跨队列顺序不保证**（有意）：FIFO 只在各自队列内成立；采集指令 ≤ 1/``OBS_HZ``（默认
-  ≈100ms）在观测拍生效、运动指令 ≤ 1/``HZ``（默认 ≈33ms）在控制拍生效——``capture start``
-  可能晚于同批 ``execute`` 生效（episode 首尾最多 ~0.1s 运动不落盘）。**当前范围只支持外部
-  驱动采集**（人在 console / HTTP 点击，间隔 ≫ 100ms），env 不在控制流程内自行启动采集；
+  ⚠️ **跨队列顺序不保证**（有意）：FIFO 只在各自队列内成立；采集指令 ≤ 1/``OBS_HZ`` 在
+  观测拍生效、运动指令 ≤ 1/``HZ`` 在控制拍生效——``capture start`` 可能晚于同批 ``execute``。
+  **当前范围只支持外部驱动采集**（人在 console / HTTP 点击），env 不在控制流程内自行启动采集；
   后续若要支持「在控制流程中启动采集」，必须先解决这个同步点（见
   ``wiki/design/robot_pipeline_runtime.md``「跨队列顺序（有意弱化）」）。
 
@@ -40,7 +44,7 @@ robot server / contract_server）：
   （判据都是 ``robot.teleop_enabled``，**不分遥操作模式**）；``execute`` / ``reset`` / ``safe_stop``
   不受影响（程控 / 安全优先，执行即结束遥操作）。
 
-层次：server (HTTP + 共享内存) → env (控制 / 观测线程 + 命令队列) → robot (关节限速 / 夹爪直接跟随)
+层次：server (HTTP + 共享内存) → env (控制状态拍 / 相机 / 观测线程 + recorder) → robot
 
 env 收到采集开关的请求启动采集开关，从收到采集开始，到收到采集结束，会保存其中的一段episode（mcap）
 env 收到启动遥操作请求后，robot就会进入遥操作模式，robot会自行开始跟随遥操作。
@@ -50,10 +54,13 @@ import queue
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from math import ceil, isfinite
 
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
+from streams import MultiStreamRecorder
 from utils.data_handler import debug_print
 
 from motrix_edge.adapter.http_contract import MOTION_REPLY_TIMEOUT
@@ -101,19 +108,73 @@ _COLLECTOR_DEFAULTS = {"type": "act_mcap", "save_dir": DEFAULT_SAVE_DIR, "image_
 
 class BaseEnv:
     HZ = 30.0  # 运动控制频率（Hz，可修改；改小/大即调整限速节奏）
-    OBS_HZ = 10.0  # 观测频率（Hz，可修改）= **真实取观测**的节奏（取帧 / 发布 / 落盘）
+    STATE_HZ = 30.0  # 状态与 action 成对采样频率；多频配置可独立覆盖
+    LEADER_HZ = 30.0  # 遥操作主臂目标读取频率；控制拍之间对最近目标做限速推进
+    OBS_HZ = 10.0  # 预览观测频率；多频模式的取帧与录制频率由每路 read_hz 决定
     OBS_SLOW_FRAME_S = 0.5  # 观测慢帧告警阈值（秒）：单拍 step_observe() 超时即告警
-    # 连续 step 失败达到该次数 → 上报 loop_error（≈0.33s @30Hz）：单帧偶发失败只计数，
+    # 连续 step 失败达到该次数 → 上报 loop_error；单帧偶发失败只计数，
     # 持续失败（硬件 / 控制器已读不出来）必须降级，否则 Edge 看到 ok 会继续下发指令。
     STEP_ERROR_LIMIT = 10
+    RECORDER_STOP_TIMEOUT_S = 6.0
 
-    def __init__(self, robot, capture_config: dict | None = None):
+    _STREAM_KEYS = {
+        "enabled",
+        "control_hz",
+        "follower_state_hz",
+        "leader_read_hz",
+        "observation_hz",
+        "recording",
+        "cameras",
+    }
+    _CAMERA_KEYS = {"profiles"}
+    _PROFILE_KEYS = {"width", "height", "stream_fps", "read_hz"}
+    _RECORDING_KEYS = {"buffer_seconds"}
+
+    def __init__(self, robot, capture_config: dict | None = None, stream_config: dict | None = None):
         self.robot = robot
+        self.stream_config = self.validate_stream_config(stream_config)
+        self.multirate = self.stream_config.get("enabled", False)
+        self._camera_profiles = dict(self.stream_config.get("cameras", {}).get("profiles", {}))
+        if self.multirate:
+            self.HZ = self.stream_config["control_hz"]
+            self.STATE_HZ = self.stream_config["follower_state_hz"]
+            self.LEADER_HZ = self.stream_config["leader_read_hz"]
+            if set(self._camera_profiles) != set(self.robot.IMAGE_NAMES):
+                raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
+            if not getattr(self.robot, "INDEPENDENT_CAMERA_READS", False):
+                raise ValueError(f"{type(self.robot).__name__} does not support independent camera reads")
+            for name, profile in self._camera_profiles.items():
+                expected_size = (getattr(self.robot, "IMAGES", {}) or {}).get(name)
+                configured_size = (profile["width"], profile["height"])
+                if expected_size is not None and tuple(expected_size) != configured_size:
+                    raise ValueError(
+                        f"streams.cameras.profiles.{name} size {configured_size} "
+                        f"must match robot IMAGES {tuple(expected_size)}"
+                    )
+            self.OBS_HZ = self.stream_config["observation_hz"]
+        configure_control_hz = getattr(self.robot, "configure_control_hz", None)
+        if callable(configure_control_hz):
+            configure_control_hz(self.HZ)
+        configure_cameras = getattr(self.robot, "configure_camera_profiles", None)
+        if self.multirate and callable(configure_cameras):
+            configure_cameras(self._camera_profiles)
         self._running = False
+        self._stop_incomplete = False
         self._control_thread: threading.Thread | None = None
         self._observe_thread: threading.Thread | None = None
+        self._camera_threads: dict[str, threading.Thread] = {}
+        self._camera_lock = threading.Lock()
+        # Direct step_control() callers and the runtime share one hardware boundary. In multirate
+        # operation, control and state sampling both run on the control worker under this lock.
+        self._robot_io_lock = threading.Lock()
+        self._state_phase = 0.0
+        self._leader_phase = 0.0
+        self._camera_images: dict[str, object] = {}
+        self._camera_errors: dict[str, str] = {}
         self.loop_alive = False  # 控制线程是否存活（供 health 的 ready 组合）
         self.observe_alive = False  # 观测线程是否存活（供 health 的 ready 组合）
+        self.state_alive = False
+        self.state_error: str | None = None
         self.last_error = None  # 最近一次命令 / 控制拍异常（health 上报；**sticky**，需重启清除）
         self.loop_error = None  # 控制线程持续失败（连续 step 异常超阈值；恢复后自动清除）
         self._step_error_streak = 0  # step 连续失败计数（任一帧成功即清零）
@@ -124,13 +185,33 @@ class BaseEnv:
         self.commands: queue.Queue = queue.Queue()  # 运动指令（控制线程消费，≤1/HZ 生效）
         self.capture_commands: queue.Queue = queue.Queue()  # 采集指令（观测线程消费，≤1/OBS_HZ 生效）
 
-        # 采集：capturing=True 时观测拍记录观测；False 时保存为一条 episode
+        # 采集：观测线程管理 episode 生命周期；传感器生产者只向 recorder 发布事件。
         # collector 类型由 capture_config 里的 `type` 决定（当前支持 act_mcap，默认 mcap）
         # 默认值按**键**补，不能整段 `or`：机器档案只写 `collector.save_dir` 时（内容契约允许），
         # 合并出来的段没有 `type`，整段替换会把它当成「没配」丢掉用户写的 save_dir、或让
         # get_collector 报 `Unknown collector type 'None'`。
         self.capturing = False
         self._collector = get_collector({**_COLLECTOR_DEFAULTS, **(capture_config or {})})
+        # Compatibility mode keeps the legacy complete-frame collect() contract whenever the
+        # backend provides it. Split-only backends retain the state/image fallback, while
+        # multirate capture always requires independently writable streams.
+        self._recorder_split_events = self.multirate or not callable(getattr(self._collector, "collect", None))
+        recording_config = self.stream_config.get("recording", {})
+        buffer_seconds = self._positive_number(recording_config.get("buffer_seconds", 1.0), "recording.buffer_seconds")
+        state_rate = self.STATE_HZ if self.multirate else self.OBS_HZ
+        capacities = {"state": ceil(state_rate * buffer_seconds)}
+        if self.multirate:
+            capacities.update(
+                {
+                    f"image:{name}": ceil(
+                        self._positive_number(profile.get("read_hz"), f"cameras.profiles.{name}.read_hz")
+                        * buffer_seconds
+                    )
+                    for name, profile in self._camera_profiles.items()
+                }
+            )
+        elif self._recorder_split_events:
+            capacities["image"] = ceil(self.OBS_HZ * buffer_seconds)
         # 注入机器人身份：collector 写 JSON 元信息时附带 robot_name / robot_type
         set_robot_meta = getattr(self._collector, "set_robot_meta", None)
         if set_robot_meta is not None:
@@ -141,13 +222,21 @@ class BaseEnv:
         set_state_layout = getattr(self._collector, "set_state_layout", None)
         if set_state_layout is not None:
             set_state_layout(self.robot.state_layout())
-        # 注入控制配置（各执行控制器的 ``mit`` / ``mit+gravity`` / ``joint``）：collector 写 JSON
-        # 元信息时附带 ``control``——下游据此判断数据是否带重力前馈。重力前馈在
-        # ``robot.connect()`` 里才装载，故 ``start()`` 里连上后再注入一次（以实际生效状态为准）。
+        self._recorder = MultiStreamRecorder(
+            self._collector,
+            capacities=capacities,
+            split_events=self._recorder_split_events,
+        )
+        # 注入控制配置（各执行控制器的 ``mit`` / ``mit+gravity`` / ``joint``）：recorder
+        # 同步 collector 与 status 快照。重力前馈在 ``robot.connect()`` 里才装载，故
+        # ``start()`` 里连上后再注入一次（以实际生效状态为准）。
         self._inject_control_layout()
         self._episode_open = False  # 当前是否有未关闭的 episode
+        self._episode_finalizing = False  # 已封闭 admission，writer 正在异步排空 / 收尾
+        self._deferred_capture_meta: dict = {}  # 收尾期间收到的 sync，留给下一 episode
+        self._recorder_error_seen: str | None = None
 
-        # 实测帧率统计：两线程各自最近周期窗口（帧间隔秒），health / 慢帧告警倒推实测 Hz。
+        # 控制/观测线程各自最近周期窗口（帧间隔秒），health / 慢帧告警倒推实测 Hz。
         # 窗口由各自线程追加、由 HTTP 线程（health）读取：不额外加锁——纯统计量，最坏读到
         # 相邻两拍混算的平均值（差 < 1 拍），不影响展示与告警判定。
         self._control_periods: deque[float] = deque(maxlen=30)
@@ -155,6 +244,108 @@ class BaseEnv:
         self._observe_periods: deque[float] = deque(maxlen=30)
         self._observe_prev_t = 0.0
         self._slow_observe_warn_t = 0.0  # 观测慢帧告警上次输出时刻（限流，秒）
+
+    @staticmethod
+    def _positive_number(value, name: str) -> float:
+        if isinstance(value, bool):
+            raise ValueError(f"streams.{name} must be a positive number")
+        try:
+            value = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"streams.{name} must be a positive number") from exc
+        if not isfinite(value) or value <= 0:
+            raise ValueError(f"streams.{name} must be a positive number")
+        return value
+
+    @staticmethod
+    def _positive_integer(value, name: str) -> int:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"streams.{name} must be a positive integer")
+        return value
+
+    @staticmethod
+    def _mapping(value, name: str) -> dict:
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{name} must be a mapping")
+        return dict(value)
+
+    @staticmethod
+    def _reject_unknown_keys(value: dict, allowed: set[str], name: str) -> None:
+        unknown = sorted(set(value) - allowed, key=str)
+        if unknown:
+            raise ValueError(f"{name} contains unknown keys: {unknown}")
+
+    @classmethod
+    def validate_stream_config(cls, stream_config) -> dict:
+        """Validate ``streams`` and return one normalized config with effective schedule rates."""
+        if stream_config is None:
+            return {}
+        config = cls._mapping(stream_config, "streams")
+        cls._reject_unknown_keys(config, cls._STREAM_KEYS, "streams")
+
+        enabled = config.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError("streams.enabled must be a bool")
+
+        for key in ("control_hz", "follower_state_hz", "leader_read_hz", "observation_hz"):
+            if key in config:
+                cls._positive_number(config[key], key)
+
+        recording = cls._mapping(config["recording"], "streams.recording") if "recording" in config else {}
+        cls._reject_unknown_keys(recording, cls._RECORDING_KEYS, "streams.recording")
+        if "buffer_seconds" in recording:
+            cls._positive_number(recording["buffer_seconds"], "recording.buffer_seconds")
+
+        cameras = cls._mapping(config["cameras"], "streams.cameras") if "cameras" in config else {}
+        cls._reject_unknown_keys(cameras, cls._CAMERA_KEYS, "streams.cameras")
+        profiles = cls._mapping(cameras["profiles"], "streams.cameras.profiles") if "profiles" in cameras else {}
+        normalized_profiles = {}
+        for name, raw_profile in profiles.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("streams.cameras.profiles keys must be non-empty strings")
+            path = f"streams.cameras.profiles.{name}"
+            profile = cls._mapping(raw_profile, path)
+            cls._reject_unknown_keys(profile, cls._PROFILE_KEYS, path)
+            missing = sorted(cls._PROFILE_KEYS - set(profile))
+            if missing:
+                raise ValueError(f"{path} missing required keys: {missing}")
+            cls._positive_integer(profile["width"], f"cameras.profiles.{name}.width")
+            cls._positive_integer(profile["height"], f"cameras.profiles.{name}.height")
+            cls._positive_integer(profile["stream_fps"], f"cameras.profiles.{name}.stream_fps")
+            cls._positive_number(profile["read_hz"], f"cameras.profiles.{name}.read_hz")
+            normalized_profiles[name] = profile
+
+        normalized = dict(config)
+        normalized["enabled"] = enabled
+        if "recording" in config:
+            normalized["recording"] = recording
+        if "cameras" in config:
+            normalized["cameras"] = dict(cameras)
+            if "profiles" in cameras:
+                normalized["cameras"]["profiles"] = normalized_profiles
+        if enabled:
+            control_hz = cls._positive_number(config.get("control_hz", cls.HZ), "control_hz")
+            state_hz = cls._positive_number(
+                config.get("follower_state_hz", min(cls.STATE_HZ, control_hz)), "follower_state_hz"
+            )
+            leader_hz = cls._positive_number(
+                config.get("leader_read_hz", min(cls.LEADER_HZ, control_hz)), "leader_read_hz"
+            )
+            if state_hz > control_hz:
+                raise ValueError("streams.follower_state_hz must not exceed streams.control_hz")
+            if leader_hz > control_hz:
+                raise ValueError("streams.leader_read_hz must not exceed streams.control_hz")
+            camera_rates = [float(profile["read_hz"]) for profile in normalized_profiles.values()]
+            observation_hz = cls._positive_number(
+                config.get("observation_hz", max(camera_rates, default=cls.OBS_HZ)), "observation_hz"
+            )
+            normalized.update(
+                control_hz=control_hz,
+                follower_state_hz=state_hz,
+                leader_read_hz=leader_hz,
+                observation_hz=observation_hz,
+            )
+        return normalized
 
     # ---- 控制方法（HTTP 线程调用：运动命令可等待回执；不直接碰 robot / collector）---------
     def robot_reset(self):
@@ -263,7 +454,7 @@ class BaseEnv:
     def robot_capture_start(self):
         """开始一轮采集（episode 开始）：入队，由观测线程置 capturing=True。
 
-        ≤ 1/``OBS_HZ``（默认 ≈100ms）生效；与运动指令**无跨队列顺序保证**（见模块 docstring）。
+        ≤ 1/``OBS_HZ`` 生效；与运动指令**无跨队列顺序保证**（见模块 docstring）。
         """
         debug_print(self.robot.name, "HTTP 收到命令: capture/start（开始采集）", "INFO")
         self.capture_commands.put(("capture_start", None))
@@ -271,10 +462,15 @@ class BaseEnv:
     def robot_capture_end(self):
         """结束一轮采集（episode 结束）：入队，由观测线程置 capturing=False 并保存。
 
-        ≤ 1/``OBS_HZ``（默认 ≈100ms）生效；与运动指令**无跨队列顺序保证**（见模块 docstring）。
+        ≤ 1/``OBS_HZ`` 生效；与运动指令**无跨队列顺序保证**（见模块 docstring）。
         """
         debug_print(self.robot.name, "HTTP 收到命令: capture/end（结束采集）", "INFO")
         self.capture_commands.put(("capture_end", None))
+
+    def robot_capture_cancel(self):
+        """取消当前采集：入队，由观测线程停止录制并丢弃本轮文件。"""
+        debug_print(self.robot.name, "收到命令: capture/cancel（取消并丢弃本轮）", "INFO")
+        self.capture_commands.put(("capture_cancel", None))
 
     def robot_capture_sync(self, meta: dict):
         """同步采集元信息（operator / task_name / description 等）到 collector：入队。
@@ -286,7 +482,7 @@ class BaseEnv:
         self.capture_commands.put(("capture_sync", dict(meta or {})))
 
     def health(self) -> dict:
-        """健康检查：就绪（硬件 + 两线程存活 + 无错误）+ 最近错误 + 控制频率。
+        """健康检查：就绪（硬件 + 必需 worker 存活 + 无错误）+ 最近错误 + 控制频率。
 
         ``control_hz`` = 名义控制频率（控制线程 ``HZ``）；``measured_hz`` = 控制线程最近
         窗口实测帧率（含 step 耗时与 sleep 抖动，更能反映真实控制节奏）。相机 / 落盘
@@ -295,13 +491,23 @@ class BaseEnv:
         ``loop_error`` 覆盖「控制线程在转、但硬件已持续读不出来」的降级态（连续 step
         失败超阈值）：否则这种情况只有日志，Edge 会看到 ok 并继续下发 execute / rollout。
 
-        ``ready`` 已含**两线程存活**与无错误，故 health 不单列线程组合值（``loop_alive`` /
-        ``observe_alive`` 是各自的存活位：由两个线程在启动 / 退出时置位，只供 ``ready`` 组合消费，
-        不是对外的 health 字段）。
+        ``ready`` 已含控制/观测线程、多频状态采样路径和相机首帧就绪；这些内部状态不另设
+        同义 health 顶层字段。
         """
-        err = self.last_error or self.loop_error or self.robot.last_error
+        with self._camera_lock:
+            camera_errors = dict(self._camera_errors)
+            camera_ready = not self.multirate or set(self._camera_images) == set(self.robot.IMAGE_NAMES)
+        camera_error = next(iter(camera_errors.values()), None)
+        err = self.last_error or self.loop_error or self.state_error or camera_error or self.robot.last_error
         return {
-            "ready": self.robot.ready and self.loop_alive and self.observe_alive and err is None,
+            "ready": (
+                self.robot.ready
+                and self.loop_alive
+                and self.observe_alive
+                and (not self.multirate or self.state_alive)
+                and camera_ready
+                and err is None
+            ),
             "last_error": err,
             "control_hz": self.control_hz,
             "measured_hz": self.measured_hz,
@@ -321,7 +527,7 @@ class BaseEnv:
 
     @property
     def measured_observe_hz(self) -> float:
-        """观测线程实测帧率（相机 / 落盘卡顿时低于 ``OBS_HZ``）；无样本时回退名义 OBS_HZ。"""
+        """预览组装线程实测帧率；无样本时回退名义 OBS_HZ。"""
         return self._measured_hz(self._observe_periods, self.OBS_HZ)
 
     @staticmethod
@@ -334,22 +540,27 @@ class BaseEnv:
     def capture_status(self) -> dict:
         """采集状态：运行位 + 采集元信息 + 数据目录。
 
-        元信息为 collector 的 ``meta`` 全集（含 ``capture sync`` 同步的字段，如
-        ``operator`` / ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）；
+        元信息包含 collector identity/layout 与 ``capture sync`` 同步字段（如 ``operator`` /
+        ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）；writer 的 ``recording``
+        摘要在 !106 定义公开 schema 前不透传，但仍写入 episode JSON；
         供 server 的 ``GET /v1/capture/status`` 上报，adapter 侧 ``capture_status()``
         消费（**合并**了原 ``data_status``：数据目录随采集状态一并上报）。
         """
+        meta = self._recorder.meta or {}
+        # The writer's per-episode summary is internal until !106 defines its public status schema.
+        # It remains persisted in the JSON sidecar; only the existing HTTP passthrough is filtered.
+        meta.pop("recording", None)
         return {
             "running": self.capturing,
-            "meta": getattr(self._collector, "meta", {}) or {},
-            "data_dir": str(self._collector.save_dir.resolve()),
+            "meta": meta,
+            "data_dir": str(self._recorder.save_dir.resolve()),
         }
 
     def observe(self) -> dict:
         """最新原始观测副本（观测线程每拍保留；只读，不推进）。
 
-        ``robot.build_observation()`` **只在 env 观测线程中调用**（``OBS_HZ``）；共享内存
-        发布等其它消费方一律读本副本，避免重复触发机器人取数。
+        共享内存发布等其它消费方一律读本副本。多频模式组合状态/相机缓存，不重复触发硬件取数；
+        兼容模式仍由观测线程现场构建完整观测。
         """
         return self.observation
 
@@ -361,60 +572,193 @@ class BaseEnv:
         拿得到「未装载」的基线），角色（leader / follower）同样在 ``connect()`` 里定型——只注入
         构造期一次会漏报 ``mit+gravity``，数据里就少了一条「这一段带重力前馈」的关键事实。
         """
-        set_control_layout = getattr(self._collector, "set_control_layout", None)
         robot_control = getattr(self.robot, "control_layout", None)
-        if set_control_layout is not None and callable(robot_control):
-            set_control_layout(robot_control())
+        if callable(robot_control):
+            self._recorder.set_control_layout(robot_control())
 
     def start(self):
-        """启动：连接机器人并拉起**控制线程 + 观测线程**（server 的 lifespan 调用）。"""
+        """启动：连接机器人并事务式拉起控制、相机与观测线程。"""
         if self._running:
             return
+        if self._stop_incomplete:
+            raise RuntimeError("Previous stop did not complete; retry stop() before start()")
         self.robot.connect()
         self._inject_control_layout()  # 控制配置在 connect() 后才定型（重力前馈此时装载）
+        with self._camera_lock:
+            self._camera_images.clear()
+            self._camera_errors.clear()
+        self._state_phase = self.HZ - self.STATE_HZ
+        self._leader_phase = self.HZ - self.LEADER_HZ
         self._running = True
-        self._control_thread = threading.Thread(
-            target=self._control_loop, daemon=True, name=f"{self.robot.name}-control"
-        )
-        self._observe_thread = threading.Thread(
-            target=self._observe_loop, daemon=True, name=f"{self.robot.name}-observe"
-        )
-        self._control_thread.start()
-        self._observe_thread.start()
+        started = []
+        try:
+            self._control_thread = threading.Thread(
+                target=self._control_loop, daemon=True, name=f"{self.robot.name}-control"
+            )
+            self._observe_thread = threading.Thread(
+                target=self._observe_loop, daemon=True, name=f"{self.robot.name}-observe"
+            )
+            if self.multirate:
+                self._camera_threads = {
+                    name: threading.Thread(
+                        target=self._camera_loop,
+                        args=(name, profile),
+                        daemon=True,
+                        name=f"{self.robot.name}-camera-{name}",
+                    )
+                    for name, profile in self._camera_profiles.items()
+                }
+            workers = [("control", self._control_thread, 2.0)]
+            workers.extend((f"camera:{name}", thread, 6.0) for name, thread in self._camera_threads.items())
+            workers.append(("observe", self._observe_thread, 6.0))
+            for worker in workers:
+                worker[1].start()
+                started.append(worker)
+        except BaseException as start_error:  # noqa: BLE001 thread startup can fail after earlier workers started
+            self._running = False
+            alive = []
+            for name, thread, timeout in reversed(started):
+                thread.join(timeout=timeout)
+                if thread.is_alive():
+                    alive.append((name, thread))
+            if alive:
+                self._stop_incomplete = True
+                self._control_thread = next((thread for name, thread in alive if name == "control"), None)
+                self._observe_thread = next((thread for name, thread in alive if name == "observe"), None)
+                self._camera_threads = {
+                    name.removeprefix("camera:"): thread for name, thread in alive if name.startswith("camera:")
+                }
+                raise RuntimeError(
+                    "Worker startup failed and cleanup timed out; refusing to disconnect hardware: "
+                    + ", ".join(name for name, _thread in alive)
+                ) from start_error
+            self._control_thread = None
+            self._observe_thread = None
+            self._camera_threads = {}
+            try:
+                self.robot.disconnect()
+            except Exception as disconnect_error:
+                self._stop_incomplete = True
+                raise RuntimeError("Worker startup failed and hardware disconnect also failed") from disconnect_error
+            raise
 
     def stop(self):
-        """停止：退出两线程并断开机器人（共享内存写者由 server 关闭）。
+        """停止：排空已打开的 episode，退出各线程并断开机器人。
 
-        观测线程可能正阻塞在相机取帧（RealSense ``wait_for_frames`` 最长 5s），故给其
-        更长的 join 超时；仍超时则留作 daemon 线程随进程退出。
+        观测或相机线程可能正阻塞在取帧，故给其更长的 join 超时。任何仍可能访问硬件的
+        worker 超时都拒绝断开硬件，调用方可稍后重试 stop，避免后台线程访问已释放的 SDK。
+        观测线程正常退出后，本线程先消费已接受的采集命令，再决定 finish / cancel。
         """
         self._running = False
+        alive = []
         if self._control_thread is not None:
             self._control_thread.join(timeout=2.0)
-            self._control_thread = None
+            if self._control_thread.is_alive():
+                alive.append("control")
+            else:
+                self._control_thread = None
+        remaining_cameras = {}
+        for name, thread in self._camera_threads.items():
+            thread.join(timeout=6.0)
+            if thread.is_alive():
+                alive.append(f"camera:{name}")
+                remaining_cameras[name] = thread
+        self._camera_threads = remaining_cameras
         if self._observe_thread is not None:
             self._observe_thread.join(timeout=6.0)
-            self._observe_thread = None
-        self.robot.disconnect()
+            if self._observe_thread.is_alive():
+                alive.append("observe")
+            else:
+                self._observe_thread = None
+        # Once the observe worker has stopped, this thread becomes the sole capture-command
+        # consumer. Honour commands already accepted before shutdown (especially cancel and
+        # metadata sync) before choosing the episode's terminal operation.
+        if self._observe_thread is None:
+            self._drain_capture_commands()
+            self.capturing = False
+            if self._episode_open:
+                self._episode_open = False
+                self._episode_finalizing = True
+            if self._episode_finalizing:
+                try:
+                    self._recorder.finish(timeout=self.RECORDER_STOP_TIMEOUT_S)
+                except TimeoutError:
+                    alive.append("recorder")
+                else:
+                    try:
+                        self._flush_deferred_capture_meta()
+                    except Exception:
+                        self._stop_incomplete = True
+                        raise
+                    else:
+                        self._episode_finalizing = False
+                self._record_recorder_error()
+        if alive:
+            self._stop_incomplete = True
+            raise TimeoutError(f"Shutdown did not complete; refusing to disconnect hardware: {', '.join(alive)}")
+        try:
+            self.robot.disconnect()
+        except Exception:
+            self._stop_incomplete = True
+            raise
+        else:
+            self._stop_incomplete = False
 
     def _control_loop(self):
-        """控制线程：以 HZ 频率驱动 ``step_control()``；单次异常不退出，记录后继续。
+        """控制线程：以 HZ 推进 action，并在同一拍末尾按 STATE_HZ 采样 qpos/action。
 
         本线程是机械臂控制回路的唯一执行者（不碰相机 / 采集）；相机或磁盘卡顿只表现为
         观测线程丢帧（慢帧告警），机械臂仍按 HZ 稳定步进。
         """
         interval = 1.0 / self.HZ
         self.loop_alive = True
+        self.state_alive = self.multirate
         debug_print(self.robot.name, f"env control loop started @ {self.HZ:.1f}Hz", "INFO")
         self._control_prev_t = time.perf_counter()
         try:
             while self._running:
                 t0 = time.perf_counter()
-                try:
-                    self.step_control()
+                # Compatibility scheduling samples every control tick, as it did before the
+                # multirate runtime. Multirate scheduling may independently lower STATE_HZ.
+                state_due = not self.multirate or self._rate_due("_state_phase", self.STATE_HZ)
+                leader_due = not self.multirate or self._rate_due("_leader_phase", self.LEADER_HZ)
+                step_error = None
+                state_error = None
+                state = None
+                # Keep the successful action write and its follower feedback read inside one
+                # controller critical section. They are sequential SDK operations, but no other
+                # env caller can insert a control access between them.
+                with self._robot_io_lock:
+                    try:
+                        self._step_robot_locked(refresh_teleop=leader_due)
+                    except Exception as exc:  # noqa: BLE001 单帧异常不拖垮循环
+                        step_error = exc
+                    else:
+                        if state_due:
+                            try:
+                                state = self.robot.sample_state()
+                            except Exception as exc:  # noqa: BLE001 下一次状态拍重试
+                                state_error = exc
+                compatibility_error = state_error if not self.multirate else None
+                if step_error is None and compatibility_error is None:
                     self._step_ok()
-                except Exception as exc:  # noqa: BLE001 单帧异常不拖垮循环
-                    self._step_failed(exc)
+                else:
+                    self._step_failed(step_error or compatibility_error)
+                if state_due:
+                    if step_error is not None:
+                        if self.multirate:
+                            self._recorder.record_source_drop("state")
+                    elif state_error is not None:
+                        if self.multirate:
+                            self.state_error = f"state sample failed: {state_error}"
+                            self._recorder.record_source_drop("state")
+                    else:
+                        self.state_error = None
+                        if self.multirate and self._recorder.active:
+                            try:
+                                self._recorder.publish_state(state)
+                            except Exception as exc:  # noqa: BLE001 recorder failure must not stop control
+                                self.last_error = f"recording state publish failed: {type(exc).__name__}: {exc}"
                 now = time.perf_counter()
                 # 帧间隔（含 step + sleep 补偿，首帧仅 step 无 sleep，窗口平均可忽略）
                 self._control_periods.append(now - self._control_prev_t)
@@ -425,6 +769,46 @@ class BaseEnv:
 
         finally:
             self.loop_alive = False
+            self.state_alive = False
+
+    def _rate_due(self, phase_name: str, rate: float) -> bool:
+        """把低频任务确定性映射到控制拍；不补发错过的控制拍。"""
+        phase = getattr(self, phase_name) + rate
+        if phase + 1e-12 < self.HZ:
+            setattr(self, phase_name, phase)
+            return False
+        setattr(self, phase_name, phase - self.HZ)
+        return True
+
+    def _camera_loop(self, name: str, profile: dict):
+        """每个 worker 独占一台相机，按 read_hz 更新最新帧并独立送入 recorder。"""
+        interval = 1.0 / self._positive_number(profile.get("read_hz"), f"cameras.profiles.{name}.read_hz")
+        deadline = time.monotonic()
+        while self._running:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            if not self._running:
+                break
+            try:
+                image = self.robot.get_observation_image(name)
+            except Exception as exc:  # noqa: BLE001 单路失败不得拖垮其它相机/控制流
+                with self._camera_lock:
+                    self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
+                self._recorder.record_source_drop(f"image:{name}")
+            else:
+                with self._camera_lock:
+                    self._camera_images[name] = image
+                    self._camera_errors.pop(name, None)
+                if self._recorder.active:
+                    try:
+                        self._recorder.publish_image(self.robot.images_observation({name: image}), name=name)
+                    except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
+                        self.last_error = f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
+            deadline += interval
+            late = time.monotonic() - deadline
+            if late > 0:
+                deadline += (int(late / interval) + 1) * interval
 
     def _step_ok(self):
         """step 成功：清零连续失败计数；已上报的 loop_error 随之清除（health 复位）。"""
@@ -448,9 +832,9 @@ class BaseEnv:
             self.loop_error = f"env step failed {self._step_error_streak}x consecutively: {exc}"
 
     def _observe_loop(self):
-        """观测线程：以 OBS_HZ 频率驱动 ``step_observe()``（取帧 + 发布 + 落盘）。
+        """观测线程：以 OBS_HZ 驱动预览组合/发布并管理 episode 生命周期。
 
-        相机 / 磁盘卡顿只影响本线程（丢帧 + 慢帧告警），不会拖慢控制线程的机械臂步进。
+        多频模式下相机读取和磁盘写入不在本线程；兼容模式仍可能在现场取帧时变慢。
         """
         interval = 1.0 / self.OBS_HZ
         self.observe_alive = True
@@ -475,7 +859,7 @@ class BaseEnv:
             self.observe_alive = False
 
     def _warn_slow_observe(self, elapsed: float):
-        """观测慢帧告警（相机 / 落盘卡顿诊断）：超过阈值告警，最多每秒一条。"""
+        """预览观测慢帧告警：超过阈值告警，最多每秒一条。"""
         if elapsed < self.OBS_SLOW_FRAME_S:
             return
         now = time.perf_counter()
@@ -648,7 +1032,7 @@ class BaseEnv:
                     state["open"] = False
 
     def _drain_capture_commands(self):
-        """取出本拍所有待执行采集指令（观测线程内，collector 单写者）。"""
+        """取出本拍全部采集指令；数据写入委托 writer，metadata / cleanup 委托 recorder。"""
         while True:
             try:
                 cmd, payload = self.capture_commands.get_nowait()
@@ -659,33 +1043,48 @@ class BaseEnv:
                     self.capturing = True
                 elif cmd == "capture_end":
                     self.capturing = False
+                elif cmd == "capture_cancel":
+                    self.capturing = False
+                    self._cancel_capture()
                 elif cmd == "capture_sync":
-                    self._collector.set_meta(payload)
+                    if self._episode_finalizing or not self._recorder.try_set_meta(payload):
+                        self._deferred_capture_meta.update(payload)
                 else:
                     debug_print(self.robot.name, f"unknown capture command '{cmd}' ignored", "WARNING")
             except Exception as exc:  # noqa: BLE001 单条命令失败不阻断其余
                 self.last_error = f"capture command '{cmd}' failed: {exc}"
                 debug_print(self.robot.name, f"capture command '{cmd}' failed: {exc}", "ERROR")
 
-    def step_control(self):
-        """控制拍（控制线程，HZ）：执行本拍运动指令 → 驱动机器人限速步进 → 采样机械臂状态。
-
-        采样结果缓存进 ``robot.motion_state``，供观测线程拼装观测；本拍不读相机，
-        故相机 / 磁盘卡顿不会占住控制回路。
-        """
+    def _step_robot_locked(self, *, refresh_teleop: bool) -> None:
+        """在已持有控制器锁时执行一拍；多频模式可只在指定拍读取主臂目标。"""
         try:
             self._drain_commands()
-            self.robot.step()
+            if self.multirate:
+                self.robot.step(refresh_teleop=refresh_teleop)
+            else:
+                self.robot.step()
         except Exception:
-            # 正常更新期间保留上一份完整快照；控制失败后使共享缓存失效。观测线程会在取帧完成后
-            # 重新选取状态，因而不会发布本次失败前的快照；当前不检测无异常的控制停滞。
             self.robot.invalidate_motion_state()
             raise
-        # sample_state() 自己只在采样失败时清空快照，成功时完整构造后一次性替换。
-        self.robot.sample_state()
+
+    def _step_robot(self, *, refresh_teleop: bool) -> None:
+        """串行进入控制器边界并执行一个控制拍。"""
+        with self._robot_io_lock:
+            self._step_robot_locked(refresh_teleop=refresh_teleop)
+
+    def step_control(self):
+        """控制拍：执行本拍运动指令并驱动机器人限速步进。
+
+        兼容模式随后采样状态；多频运行时由控制循环在同一 worker 的状态拍紧接着采样。
+        本拍始终不读相机、不落盘。
+        """
+        self._step_robot(refresh_teleop=True)
+        if not self.multirate:
+            with self._robot_io_lock:
+                self.robot.sample_state()
 
     def step_observe(self):
-        """观测拍（观测线程，OBS_HZ）：取相机帧 + 缓存状态 → 观测副本 → 帧回调 → 采集落盘。
+        """观测拍：组装最新状态/帧 → 更新预览副本 → 帧回调，并管理 episode 生命周期。
 
         ``robot.build_observation()`` 只在本方法调用；帧回调（如共享内存发布）读
         ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
@@ -698,7 +1097,21 @@ class BaseEnv:
         self._drain_capture_commands()
         # episode 收尾不依赖本拍机械臂状态或相机取帧成功。
         self._finish_capture_if_needed()
-        observation = self.robot.build_observation()
+        self._reconcile_recorder_finalization()
+        # writer 可能在上一拍之后异步失败；错误收敛不能依赖本拍仍能取得状态/相机。
+        if self._stop_failed_capture_if_needed():
+            return
+        # 多频 producer 只依赖 recorder admission，不依赖预览是否已凑齐全部相机首帧。
+        # 兼容调度仍在首个完整观测到来时启动，避免扩大既有空 episode 边界。
+        if self.multirate:
+            self._start_capture_if_needed()
+        images = None
+        if self.multirate:
+            with self._camera_lock:
+                if set(self._camera_images) != set(self.robot.IMAGE_NAMES):
+                    return
+                images = dict(self._camera_images)
+        observation = self.robot.build_observation(images) if self.multirate else self.robot.build_observation()
         if observation is None:
             return  # 当前无有效状态快照：本拍不出观测，下一拍重试
         self.observation = observation  # 保留最新原始观测副本
@@ -711,23 +1124,96 @@ class BaseEnv:
 
         ⚠️ 采集开关在同一拍**开头**（``_drain_capture_commands``）统一生效：同一拍内 drain 到
         ``capture_start`` + ``capture_end``（``capturing`` 先真后假、``_episode_open`` 从未置位）
-        → **不产出任何文件**；相邻两拍各自生效则只含 1 帧。
+        → **不产出任何文件**。兼容调度在相邻两拍分别生效时只接收 start
+        拍的一份完整观测；多频调度在 admission 开启期间独立接收状态与相机事件，
+        数量不由预览循环拍数决定。
 
-        流式 collector（实现了 start()，如 ActMcapCollector）在 capture 开始时由观测线程
-        调用 start() 打开文件（UUID 命名），之后每拍 collect 直接落盘；缓冲式 collector
-        （如缓冲式 collector）无 start，仍按 collect→finish 一次性保存。
+        多频模式在观测拍处理 start 命令后立即启动 recorder，状态/图像由各生产线程独立入队；
+        兼容模式仍在首个完整观测到来时启动；优先沿用 collector 的整帧 ``collect()`` 契约，
+        只有 split-only collector 才把它拆成 state 与 image 两个事件。
+        writer 排空队列并独占 episode 数据写入，生产线程不会等待磁盘写入。
         """
         if not self.capturing:
             return
-        if not self._episode_open:
-            self._episode_open = True
-            start = getattr(self._collector, "start", None)
-            if start is not None:
-                start()
-        self._collector.collect(self.observation)
+        # Keep direct step/update callers compatible; step_observe starts earlier so multirate
+        # producers do not wait for a complete preview frame.
+        self._start_capture_if_needed()
+        if not self.multirate:
+            if self._recorder_split_events:
+                self._recorder.publish_state(self.robot.state_observation(self.observation))
+                self._recorder.publish_image(self.observation)
+            else:
+                self._recorder.publish_state(self.observation)
+
+    def _start_capture_if_needed(self) -> None:
+        """Start admission once per requested episode, independently of preview readiness."""
+        if not self.capturing or self._episode_open or self._episode_finalizing:
+            return
+        self._flush_deferred_capture_meta()
+        try:
+            self._recorder.start()
+        except Exception as exc:
+            # start() has reclaimed its writer. Close the request to avoid retrying every observe
+            # tick, and keep the failure sticky for health/capture status. A timed-out writer may
+            # still be cleaning up; reuse the finalization state so capture_sync stays non-blocking.
+            self.capturing = False
+            self._episode_finalizing = self._recorder.settling
+            self._recorder_error_seen = getattr(self._recorder, "error", None)
+            self.last_error = f"recording failed to start: {exc}"
+            raise
+        self._recorder_error_seen = None
+        self._episode_open = True
 
     def _finish_capture_if_needed(self) -> None:
-        """结束已打开的 episode；必须在尝试构建本拍观测之前调用。"""
+        """封闭已打开 episode 的 admission；writer 在后台排空，不阻塞预览。"""
         if not self.capturing and self._episode_open:
             self._episode_open = False
-            self._collector.finish()  # 写 footer + 同名 JSON 元信息（文件列表不经契约上报）
+            self._episode_finalizing = True
+            self._recorder.finish(wait=False)
+
+    def _reconcile_recorder_finalization(self) -> None:
+        """writer 收尾完成后收敛错误；收尾期间预览和采集命令继续运行。"""
+        if not self._episode_finalizing or self._recorder.settling:
+            return
+        self._record_recorder_error()
+        # Do not retry backend deletion on the observation thread: an unhealthy filesystem can
+        # block unlink indefinitely and stop preview/capture-command progress. Keep the sticky
+        # error and residual artifact for the next writer's defensive cleanup or operator action.
+        self._flush_deferred_capture_meta()
+        self._episode_finalizing = False
+
+    def _flush_deferred_capture_meta(self) -> None:
+        """Apply metadata received while the previous writer was sealing to the next episode."""
+        if not self._deferred_capture_meta:
+            return
+        payload = dict(self._deferred_capture_meta)
+        self._recorder.set_meta(payload)
+        self._deferred_capture_meta.clear()
+
+    def _stop_failed_capture_if_needed(self) -> bool:
+        """收敛异步 writer 失败，包括 seal 超时后才产生的终态错误。"""
+        error = getattr(self._recorder, "error", None)
+        if error is None or error == self._recorder_error_seen:
+            return False
+        self.capturing = False
+        if self._episode_open:
+            self._episode_open = False
+            self._episode_finalizing = True
+            self._recorder.finish(wait=False)
+        self._record_recorder_error()
+        return True
+
+    def _record_recorder_error(self) -> None:
+        """把 recorder 终态错误提升为 env sticky error，供 health/status 明确上报。"""
+        error = getattr(self._recorder, "error", None)
+        if error is not None:
+            self._recorder_error_seen = error
+            self.last_error = f"recording failed: {error}"
+
+    def _cancel_capture(self) -> None:
+        """丢弃当前 episode；recorder 清空队列并让 writer 删除本轮文件。"""
+        if not self._episode_open:
+            return
+        self._episode_open = False
+        self._episode_finalizing = True
+        self._recorder.cancel(wait=False)
