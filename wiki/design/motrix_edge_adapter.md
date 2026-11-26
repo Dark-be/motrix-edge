@@ -53,7 +53,8 @@ adapter/
     `adapter config set` 回 rejected；先 `session quit` 再改。
 -   查询：`adapter config current` / `GET /v1/adapters/current` 回执 adapter **实际生效**的启用臂 /
     相机 / 动作维度 / 位姿坐标系 / home；**未绑定 → rejected / 404**（能力布局是 adapter 类常量、
-    discover 不传，未绑定就没有机型信息——不猜、不回退某个 adapter 的默认）。
+    discover 不传，未绑定就没有机型信息——
+    不猜、不回退某个 adapter 的默认）。
 
 **运行时配置（不写 edge.yml）**：由命令 `adapter config set <json>` 或前端
 `POST /v1/adapters/config`（受控操作，须租约）设置，存于节点运行时状态 `adapter_config`，在
@@ -69,20 +70,20 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 
 经适配器共享 HTTP 客户端转发的指令共用客户端超时，由各适配器的 `HTTP_TIMEOUT` 类常量定义（当前实现为 3 秒）。
 
-| 职责面          | 方法                                      | 说明                                                                                                                                                               |
-| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| discover/health | `health()`                                | 健康检查；实时 `GET /v1/health`，缓存 `running`，包含 `control_hz` / `measured_hz`；新版 SDK 的 `enabled` / `mode` 用于纠正遥操作本地镜像，旧 SDK 缺字段时保留镜像 |
-|                 | `release()`                               | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                                    |
-| capabilities    | `capabilities`（属性）                    | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                                       |
-| observe         | `observe()`                               | 读取**最新观测缓存**（键集见下方观测键契约）；**不推进 / 不影响运行**                                                                                              |
-| execute         | `execute(action, layout=None, arms=None)` | 按布局与可选臂作用域下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                                              |
-| teleop          | `set_teleop(enabled, mode=None)`          | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False`                |
-| capture status  | `capture_status()`                        | 采集状态：运行位（是否正在采集）+ 元信息（`meta`）+ 数据目录（默认 None）                                                                                          |
-| capture sync    | `sync_capture_meta(meta)`                 | 把采集元信息同步到进程（保存一轮数据时附加）；默认 no-op                                                                                                           |
-| capture episode | `start_capture()` / `end_capture()`       | 通知进程开始 / 结束一轮采集（episode）；默认 no-op                                                                                                                 |
-| rollout         | `rollout(action, layout=None, arms=None)` | 推理闭环：按布局与可选臂作用域转发 action 并等待最终同步回执；遥操作中进程拒收 → 返回 `False`                                                                      |
-| safe_stop       | `safe_stop()`                             | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                                  |
-| 生命周期辅助    | `reset()`                                 | 程序复位到 home（非阻塞）                                                                                                                                          |
+| 职责面          | 方法                                                     | 说明                                                                                                                                                |
+| --------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| discover/health | `health()`                                               | 健康检查；实时 `GET /v1/health`，缓存 `running`，频率、遥操作与逐流诊断字段见 `http_contract.py`                                                    |
+|                 | `release()`                                              | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                     |
+| capabilities    | `capabilities`（属性）                                   | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                        |
+| observe         | `observe()`                                              | 读取**最新观测缓存**（键集见下方观测键契约）；**不推进 / 不影响运行**                                                                               |
+| execute         | `execute(action, layout=None, arms=None)`                | 按布局与可选臂作用域下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                               |
+| teleop          | `set_teleop(enabled, mode=None)`                         | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False` |
+| capture status  | `capture_status()`                                       | 采集状态；响应字段以 `http_contract.py` 为单一事实来源                                                                                              |
+| capture sync    | `sync_capture_meta(meta)`                                | 把采集元信息同步到进程（保存一轮数据时附加）；默认 no-op                                                                                            |
+| capture episode | `start_capture()` / `end_capture()` / `cancel_capture()` | 通知进程开始 / 结束 / 取消一轮采集；前两者保留兼容 no-op，CAPTURE 适配器必须显式实现 cancel，否则失败                                               |
+| rollout         | `rollout(action, layout=None, arms=None)`                | 推理闭环：按布局与可选臂作用域转发 action 并等待最终同步回执；遥操作中进程拒收 → 返回 `False`                                                       |
+| safe_stop       | `safe_stop()`                                            | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                   |
+| 生命周期辅助    | `reset()`                                                | 程序复位到 home（非阻塞）                                                                                                                           |
 
 ### 观测键契约（standard_obs 键名）
 
@@ -124,7 +125,7 @@ Edge operator command 的参数形状、缺省值与迁移规则统一见
 
 -   **observe 只读缓存、不采集**：观测由适配器自身持续运行更新；`observe()` 只取出缓存供
     「预览 + policy 推理」消费。数据采集（录制写盘）由适配器 / 进程自维护，**不驱动回合**，
-    adapter 只预留 `capture_status()` 上报（运行位 + 元信息 `meta` + 数据目录）。
+    adapter 只预留 `capture_status()` 上报；字段契约见 `http_contract.py`。
 -   **观测图像为 JPEG**（adapter 提供原图，如 640x480）；Edge 侧可解码 / 降采样后用于预览与 WebRTC。
 
 ### 能力模型（AdapterCapability）
@@ -188,20 +189,11 @@ adapter:
 
 ## 进程契约（adapter ↔ SDK）
 
--   **HTTP 指令下行**（`http_contract.py`）：端点路径 + body 字段**单点定义**。端点一览（前缀 `/v1`）：
-
-| 方法 | 路径                                    | 请求 body                  | 响应 body                                                                           |
-| ---- | --------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------- |
-| POST | `/v1/discover`                          | —                          | `{status, robot}`（身份 + 连接参数 `endpoint` / `shm_name` + `supported_adapters`） |
-| GET  | `/v1/health`                            | —                          | `{ok, detail, control_hz, measured_hz, enabled, mode}`                              |
-| POST | `/v1/reset`                             | —                          | `{status}`                                                                          |
-| POST | `/v1/execute`                           | `{action, layout?, arms?}` | `{status}`                                                                          |
-| POST | `/v1/rollout`                           | `{action, layout?, arms?}` | `{status}`；**遥操作中 → 409**（推理让位）                                          |
-| POST | `/v1/teleop`                            | `{enabled, mode?}`         | `{status}`（`absolute` 缺省 / `delta` 人工接管）                                    |
-| POST | `/v1/safe_stop`                         | —                          | `{status}`                                                                          |
-| GET  | `/v1/capture/status`                    | —                          | `{running, meta, data_dir}`                                                         |
-| POST | `/v1/capture/sync`                      | `{meta}`                   | `{status}`                                                                          |
-| POST | `/v1/capture/start` / `/v1/capture/end` | —                          | `{status}`                                                                          |
+-   **HTTP 指令下行**：端点路径、请求字段与响应字段由
+    [`http_contract.py`](../../src/motrix_edge/adapter/http_contract.py) **单点定义**。该控制面覆盖
+    自描述、健康诊断、动作、遥操作、安全停止与采集控制；设计文档只描述职责和跨层约束，不复制字段清单。
+    采集控制的 writer 终态语义统一见
+    [robot-pipeline 运行时设计](./robot_pipeline_runtime.md#录制队列与落盘边界)。
 
 `layout` / `arms` 的请求语义、`action_layouts` 词表、历史缺省值与 422 错误行为统一见
 [robot-pipeline 下发动作布局契约](./robot_pipeline_action_layouts.md)，本文不再复述。该 robot HTTP

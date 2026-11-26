@@ -16,6 +16,7 @@ import time
 
 from motrix_edge.adapter import AdapterCapability
 from motrix_edge.command import (
+    CMD_CAPTURE_EPISODE_CANCEL,
     CMD_CAPTURE_EPISODE_END,
     CMD_CAPTURE_EPISODE_START,
     CMD_CAPTURE_META_ADD,
@@ -126,6 +127,15 @@ class CaptureSession(BaseSession):
                     self._reply_upstream_error(cmd, "capture end", exc)
                     continue
                 self._reply(cmd, ok_result(state="ready", episode="end"))
+            elif name == CMD_CAPTURE_EPISODE_CANCEL:  # 取消本轮采集并丢弃文件
+                if self._reject_expired_control(cmd, "capture cancel"):
+                    continue
+                try:
+                    self.adapter.cancel_capture()
+                except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
+                    self._reply_upstream_error(cmd, "capture cancel", exc)
+                    continue
+                self._reply(cmd, ok_result(state="ready", episode="cancel"))
 
             elif name in (  # 配置级命令：任务态也可用（capture meta list/add/edit/delete/delete-key）
                 CMD_CAPTURE_META_LIST,

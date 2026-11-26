@@ -17,6 +17,7 @@ import time
 
 from motrix_edge.adapter import AdapterCapability
 from motrix_edge.command import (
+    CMD_CAPTURE_EPISODE_CANCEL,
     CMD_CAPTURE_EPISODE_END,
     CMD_CAPTURE_EPISODE_START,
     CMD_CAPTURE_META_ADD,
@@ -69,7 +70,7 @@ class InferSession(BaseSession):
     生命周期由 EdgeNode 管理（session_start → run → session_finish）。**无「多步推理」模式**：
     推理由单步 ``infer rollout`` / 持续 ``infer rollout continuous`` 驱动；**动作块切分与
     时序平滑由 RTCManager 负责**（策略只提供原始动作块：``policy.infer_chunk``）。**推理时
-    rollout 录制** = 像采集一样经 ``capture episode start/end`` 控制一轮 episode——robot 不关心
+    rollout 录制** = 像采集一样经 ``capture episode start/end/cancel`` 控制一轮 episode——robot 不关心
     是推理还是采集（capturing 期间按帧录 mcap，含 action）。**prompt 仅语言条件策略需要**：
     需要 prompt 的策略（openpi）在推理/录制开始前必须已 ``infer prompt <text>`` 预置非空文本，
     否则拒绝；非语言条件策略（lerobot-act）不需要 prompt，不参与门控。录制时由调用方显式
@@ -121,7 +122,7 @@ class InferSession(BaseSession):
             self.rtc = build_rtc(self.policy, control_hz=(1.0 / self.step_interval) if self.step_interval > 0 else None)
 
         self.state = SessionState.INIT  # 实时状态（供外部查询）
-        # 录制状态：推理会话内是否开启了一轮 rollout 录制（capture episode start/end）。
+        # 录制状态：推理会话内是否开启了一轮 rollout 录制（capture episode start/end/cancel）。
         # 录制本身由机器人进程自维护（capturing=True 按帧录 mcap）；本标记只作会话侧
         # 上报（server /v1/infers status 的 recording 字段）。
         self._recording = False
@@ -684,7 +685,7 @@ class InferSession(BaseSession):
         - ``infer rtc(set)``：RTC 参数查询 / 设置（应用到运行中的 manager，下一块起生效）；
         - ``capture episode start``：开始一轮 rollout 录制——**录制 task_name = prompt**，故对需要
           prompt 的策略同样门控（持续循环里 prompt 必然非空，门控自然通过）；
-        - ``capture episode end`` / ``capture sync``：结束录制 / 同步采集元信息。
+        - ``capture episode end`` / ``cancel`` / ``capture sync``：结束录制 / 取消并丢弃 / 同步采集元信息。
 
         ``runtime=False`` 的配置项（host / port 等）在**进入会话时**固化：会话内设置只写内存态
         配置（回执 ``deferred``），下次会话生效——不额外拒绝，也不需要单独一条命令。
@@ -710,6 +711,9 @@ class InferSession(BaseSession):
             return True
         if name == CMD_CAPTURE_EPISODE_END:  # 推理时 rollout 录制结束
             self._end_recording(cmd)
+            return True
+        if name == CMD_CAPTURE_EPISODE_CANCEL:  # 推理时取消 rollout 录制并丢弃文件
+            self._cancel_recording(cmd)
             return True
         if name == CMD_CAPTURE_SYNC:  # 同步采集元信息（operator / task_name 等）到机器人进程
             self._sync_capture_meta_cmd(cmd)
@@ -805,6 +809,19 @@ class InferSession(BaseSession):
         debug_print(self.name, "Rollout recording ended (capture episode end).", "INFO")
         self._reply(cmd, ok_result(state="ready", episode="end", recording=False))
 
+    def _cancel_recording(self, cmd) -> None:
+        """capture episode cancel：停止录制并丢弃当前 rollout episode。"""
+        if self._reject_expired_control(cmd, "capture cancel"):
+            return
+        try:
+            self.adapter.cancel_capture()
+        except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
+            self._reply_upstream_error(cmd, "capture cancel", exc)
+            return
+        self._recording = False
+        debug_print(self.name, "Rollout recording cancelled (episode discarded).", "INFO")
+        self._reply(cmd, ok_result(state="ready", episode="cancel", recording=False))
+
     def _sync_capture_meta_cmd(self, cmd) -> None:
         """capture sync --meta <json>：同步采集元信息（operator/task_name 等）到机器人进程。
 
@@ -852,7 +869,7 @@ class InferSession(BaseSession):
         启动命令已回执 started（prompt 已在启动前校验非空）；持续直到 ``infer rollout
         stop``（**回到会话主循环，会话保持 ACTIVE / READY，策略连接不断**）/ session quit
         （FINISHED）/ robot estop（ERROR）/ node 失联（ERROR）。持续期间接受
-        ``capture episode start/end``（录制 rollout）与 ``capture sync``（同步元信息）——
+        ``capture episode start/end/cancel``（录制 rollout）与 ``capture sync``（同步元信息）——
         录制与持续推理正交（robot 不关心模式）。返回 ``None`` = 回到会话主循环。
         """
         debug_print(self.name, "Continuous rollout started (infer rollout stop to stop).", "INFO")

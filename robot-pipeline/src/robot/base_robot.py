@@ -67,6 +67,15 @@ from robot.kinematics import wrap_angles
 CommitGuard = Callable[[Callable[[], None]], None]
 
 
+class CameraReadError(RuntimeError):
+    """A compatibility-mode camera read failed, preserving the source camera name."""
+
+    def __init__(self, camera_name: str, cause: Exception):
+        self.camera_name = camera_name
+        self.cause = cause
+        super().__init__(f"camera {camera_name} read failed: {type(cause).__name__}: {cause}")
+
+
 def step_toward(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
     """逐元素限速插值：每拍最多向目标推进 ``max_step``。"""
     current = np.asarray(current, dtype=np.float64)
@@ -1173,6 +1182,7 @@ class BaseRobot:
         """读取各相机 raw RGB 帧（list，顺序对齐 IMAGE_NAMES；子类实现）。
 
         由 ``capture_images()`` 组装为 observations/images/<cam_name> 成员（观测线程调用）。
+        读取异常必须包装为 ``CameraReadError(name, cause)``，供兼容调度精确上报故障相机。
         """
         raise NotImplementedError
 

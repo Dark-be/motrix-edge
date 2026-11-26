@@ -35,7 +35,7 @@ import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 
-from robot.base_robot import BaseRobot, CartesianActionError
+from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.dynamics.gravity import validate_gravity_config
@@ -292,19 +292,24 @@ class DualPiperRobot(BaseRobot):
         """
         images = []
         for name in self.IMAGE_NAMES:
-            sensor = self.sensors[name]
-            info = sensor.get_information()
-            color = info.get("color") if info else None
-            if color is None:
-                raise RuntimeError(f"DualPiperRobot.get_observation_images: 相机 {name} 无帧")
-            if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
-                images.append(color)  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
-                continue
-            decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-            if decoded is None:
-                debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
-                decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
-            images.append(decoded[:, :, ::-1])  # BGR → RGB
+            try:
+                sensor = self.sensors[name]
+                info = sensor.get_information()
+                color = info.get("color") if info else None
+                if color is None:
+                    raise RuntimeError(f"DualPiperRobot.get_observation_images: 相机 {name} 无帧")
+                if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
+                    images.append(color)  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
+                    continue
+                decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+                if decoded is None:
+                    debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
+                    decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
+                images.append(decoded[:, :, ::-1])  # BGR → RGB
+            except CameraReadError:
+                raise
+            except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
+                raise CameraReadError(name, exc) from exc
         return images
 
     def get_observation_image(self, name: str):

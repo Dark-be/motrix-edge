@@ -20,7 +20,7 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
-from robot.base_robot import BaseRobot
+from robot.base_robot import BaseRobot, CameraReadError
 
 
 @pytest.fixture(scope="module")
@@ -88,6 +88,35 @@ class _JointRobot:
 
     def move_j(self, joint):
         self.commands.append(joint)
+
+
+class _FailingCameraSensor:
+    def get_information(self):
+        raise OSError("camera offline")
+
+
+def _assert_compatibility_camera_error_preserves_name(robot):
+    first_camera = robot.IMAGE_NAMES[0]
+    robot.sensors = {first_camera: _FailingCameraSensor()}
+
+    with pytest.raises(CameraReadError, match=first_camera) as raised:
+        robot.get_observation_images()
+
+    assert raised.value.camera_name == first_camera
+    assert isinstance(raised.value.cause, OSError)
+
+
+def test_dual_piper_compatibility_camera_error_preserves_name(piper_modules):
+    _, robot_module = piper_modules
+    robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+
+    _assert_compatibility_camera_error_preserves_name(robot)
+
+
+def test_dual_alicia_compatibility_camera_error_preserves_name(dual_alicia_module):
+    robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
+
+    _assert_compatibility_camera_error_preserves_name(robot)
 
 
 class _MitRobot:

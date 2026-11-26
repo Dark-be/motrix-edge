@@ -82,6 +82,13 @@ def test_legacy_and_canonical_resolve_to_same_command():
     assert resolve_capability("reset").command == resolve_capability("node/reset").command == CMD_NODE_RESET
 
 
+def test_new_capture_cancel_has_no_unneeded_legacy_alias():
+    assert "capture_episode_cancel" not in LEGACY_CAPABILITIES
+    ref = resolve_capability("capture/episode/cancel")
+    assert ref is not None
+    assert ref.deprecated is False
+
+
 def test_blank_capability_resolves_to_none():
     """空 capability → None（HTTP 调用方据此显式拒绝；不当作命令词）。"""
     assert resolve_capability(None) is None

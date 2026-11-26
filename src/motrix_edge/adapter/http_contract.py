@@ -25,26 +25,36 @@
 | 方法 | 路径                     | 请求 body              | 响应 body                                      |
 | ---- | ------------------------ | ---------------------- | ---------------------------------------------- |
 | POST | ``/v1/discover``         | —                      | ``{status, robot}``（robot 自描述见下）    |
-| GET  | ``/v1/health``           | —                      | ``{ok, detail, control_hz, measured_hz, enabled, mode}`` |
+| GET  | ``/v1/health``           | —                      | 健康状态（含 ``streams`` 诊断）                 |
 | POST | ``/v1/reset``            | —                      | ``{status}``                                   |
 | POST | ``/v1/execute``          | ``{action, layout?, arms?}`` | ``{status}``                                   |
 | POST | ``/v1/rollout``          | ``{action, layout?, arms?}`` | ``{status}``                                   |
 | POST | ``/v1/teleop``           | ``{enabled, mode?}``   | ``{status}``                                   |
 | POST | ``/v1/safe_stop``        | —                      | ``{status}``                                   |
-| GET  | ``/v1/capture/status``   | —                      | 采集状态（运行位 / 元信息 / 数据目录）        |
+| GET  | ``/v1/capture/status``   | —                      | 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断） |
 | POST | ``/v1/capture/sync``     | ``{meta}``             | ``{status}``                                   |
 | POST | ``/v1/capture/start``    | —                      | ``{status}``                                   |
 | POST | ``/v1/capture/end``      | —                      | ``{status}``                                   |
+| POST | ``/v1/capture/cancel``   | —                      | ``{status}``                                   |
 
-- ``/v1/discover``：机器人进程**自描述探活**（不初始化）——声明身份与它支持被哪些
-  adapter 类型操作（``supported_adapters``），edge 据此把 adapter 标记为可用并选择。
+- ``/v1/discover``：机器人进程**自描述探活**（不初始化）——声明身份、它支持被哪些
+  adapter 类型操作（``supported_adapters``）及连接参数；edge 据此把 adapter 标记为可用。
+- ``/v1/health`` 的 ``streams`` 字段实时上报录制源调度：``enabled``（是否启用多频运行时）、``state_hz`` /
+  ``measured_state_hz`` / ``state_last_sample_age_s``（机械臂状态目标/实测/样本年龄）、
+  ``leader_read_hz``、``observation_hz`` / ``measured_observation_hz`` /
+  ``observation_last_sample_age_s``，以及逐相机 ``cameras.<name>`` 的 ``stream_hz``（硬件流配置）、
+  ``read_hz``（应用读取目标）、``measured_hz``（成功读取实测）、``last_sample_age_s`` 与
+  ``error``。未产生完整样本间隔时实测值为 ``null``；``camera_errors`` 保留错误索引视图。
 - ``/v1/capture/status`` 响应字段：``running``（进程是否正在采集）/ ``meta``（``capture sync``
-  同步的元信息全集）/ ``data_dir``——**合并**了原 ``/v1/data_status``（已删除，避免两处
-  状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
+  同步的元信息全集）/ ``data_dir`` / ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
+  ——**合并**了原 ``/v1/data_status``（已删除，避免两处状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
   [上传会话（UploadSession）](../../../wiki/design/motrix_edge_upload_session.md)。
+- capture status 的 ``recording`` 是 recorder **诊断对象**；它不同于 ``/v1/infers`` 顶层及命令
+  回执 ``data.recording`` 中表示推理录制开关的布尔值。消费方必须按所属端点 / 层级解释该字段。
 - **元信息只有 ``meta`` 一个载体**：采集员 / 任务名等是 ``meta`` 里的键（分类可拓展），
   不再另设同义顶层字段——消费方按需取 ``meta["operator"]`` / ``meta["task_name"]``。
 - ``status`` 取值 ``accepted`` 表示指令已被 SDK 接受。
+- capture start/end/cancel 是异步命令；``accepted`` 只表示进入机器人进程执行队列。
 - ``/v1/teleop`` 的 ``mode``（取值 ``absolute`` / ``delta``，缺省 ``absolute``）：``absolute``
   把主臂绝对位姿直连从臂 target（示教采集）；``delta`` 为**人工接管**——以接管瞬间的主 / 从
   位姿为锚点，只把主臂**增量**叠加到从臂 target（从臂不突变）。只发 ``{enabled}`` 的调用方
@@ -71,10 +81,11 @@ PATH_EXECUTE = "/v1/execute"  # 直接下发 raw 动作
 PATH_ROLLOUT = "/v1/rollout"  # 推理闭环：模型 action（按 layout / arms 下发）
 PATH_TELEOP = "/v1/teleop"  # 设置遥操作（enabled=true 遥操作 / false 程控；mode 可选）
 PATH_SAFE_STOP = "/v1/safe_stop"  # 安全停止（软停：停发指令并保持位姿，不断电）
-PATH_CAPTURE_STATUS = "/v1/capture/status"  # 采集状态（运行位 / 元信息 / 数据目录）
+PATH_CAPTURE_STATUS = "/v1/capture/status"  # 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断）
 PATH_CAPTURE_SYNC = "/v1/capture/sync"  # 同步采集元信息到进程（保存数据时附加）
 PATH_CAPTURE_START = "/v1/capture/start"  # 开始一轮采集（episode 开始）
 PATH_CAPTURE_END = "/v1/capture/end"  # 结束一轮采集（episode 结束）
+PATH_CAPTURE_CANCEL = "/v1/capture/cancel"  # 取消尚未封闭的当前采集（停止并丢弃本轮文件）
 
 # ---- 请求 body 字段 ----
 FIELD_ACTION = "action"  # execute / rollout：动作数据（按 layout 的段序逐臂块拼接）
@@ -86,6 +97,7 @@ FIELD_TELEOP_ENABLED = "enabled"  # teleop：是否启用遥操作（bool）
 FIELD_TELEOP_MODE = "mode"  # teleop：遥操作映射模式（absolute | delta；缺省 absolute）
 FIELD_DATA_DIR = "data_dir"  # capture status：数据目录（SDK 进程自维护；edge 只收集 / 上传）
 FIELD_META = "meta"  # capture sync：采集元信息（dict，保存数据时附加）
+FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列、丢帧与错误诊断
 
 # ---- 响应 body 字段 ----
 FIELD_STATUS = "status"  # 指令是否被接受（accepted）
@@ -93,6 +105,7 @@ FIELD_OK = "ok"  # health：是否健康
 FIELD_DETAIL = "detail"  # health：详情
 FIELD_CONTROL_HZ = "control_hz"  # health：名义控制频率（robot env 控制线程 HZ，Hz）
 FIELD_MEASURED_HZ = "measured_hz"  # health：实测控制线程帧率（最近窗口，Hz）
+FIELD_STREAMS = "streams"  # health：机械臂/预览/逐相机的目标与实测频率、错误诊断
 FIELD_ROBOT = "robot"  # discover：机器人自描述块
 FIELD_NAME = "name"  # robot：名称（展示）
 FIELD_TYPE = "type"  # robot：adapter 类型（entry point 名，用于实例化）
@@ -143,6 +156,7 @@ __all__ = [
     "FIELD_NAME",
     "FIELD_OBSERVATION_KEYS",
     "FIELD_OK",
+    "FIELD_RECORDING",
     "FIELD_ROBOT",
     "FIELD_ROBOT_MODEL_ID",
     "FIELD_ROBOT_MODEL_VERSION",
@@ -151,11 +165,13 @@ __all__ = [
     "FIELD_SHM_NAME",
     "FIELD_STATE_ARMS",
     "FIELD_STATUS",
+    "FIELD_STREAMS",
     "FIELD_SUPPORTED_ADAPTERS",
     "FIELD_TELEOP_ENABLED",
     "FIELD_TELEOP_MODE",
     "FIELD_TYPE",
     "MOTION_REPLY_TIMEOUT",
+    "PATH_CAPTURE_CANCEL",
     "PATH_CAPTURE_END",
     "PATH_CAPTURE_START",
     "PATH_CAPTURE_STATUS",

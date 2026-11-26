@@ -23,7 +23,7 @@
   capabilities    声明能力（动作维度 / 观测布局 / 相机）
   observe         读取最新观测缓存（JPEG 图像 + qpos / action / 可选 pose；**不推进 / 不影响适配器运行**）
   execute         执行动作指令（直接下发）
-  capture_status  采集状态（运行位 + 元信息 + 数据目录/列表；进程自维护）
+  capture_status  采集状态（字段由 HTTP 契约定义；进程自维护）
   rollout         推理闭环（被推理任务消费）
   safe_stop       安全停止（幂等、失败安全）
 
@@ -36,8 +36,8 @@
     Edge 侧可解码 / 降采样后用于预览与 WebRTC 推流。
   - **采集下沉、无回合控制**：数据采集（录制写盘）由适配器 / 机器人进程自维护——Edge
     进入采集会话后只读共享内存观测并展示，**不驱动回合**。adapter 只预留一个**采集状态**
-    接口（``capture_status()``）返回运行位（进程是否正在采集）+ 元信息 + 数据目录 / 列表，
-    供 server 状态上报。观测键契约（KEY_QPOS / KEY_ACTION / KEY_POSE / KEY_POSE_TARGET /
+    接口（``capture_status()``），字段由 HTTP 契约定义，供 server 状态上报。观测键契约
+    （KEY_QPOS / KEY_ACTION / KEY_POSE / KEY_POSE_TARGET /
     CAMERA_PREFIX）在此单点定义。
 """
 
@@ -115,18 +115,20 @@ class HealthStatus:
     """健康检查结果：ok=False 时 detail 说明原因。
 
     ``control_hz`` = 机器人名义控制频率（env 控制线程 ``HZ``）；``measured_hz`` = 实测
-    控制线程帧率（robot server 最近窗口统计）；未知时为 None。
+    控制线程帧率（robot server 最近窗口统计）；未知时为 None。``streams`` 保留
+    SDK 上报的机械臂状态、预览与逐相机目标/实测频率及错误诊断。
     """
 
     ok: bool
     detail: str = ""
     control_hz: float | None = None  # 名义控制频率（Hz）
     measured_hz: float | None = None  # 实测控制线程帧率（Hz）
+    streams: dict = field(default_factory=dict)  # 多频状态与逐相机错误诊断；旧 SDK 缺失时为空
 
 
 @dataclass
 class CaptureStatus:
-    """采集状态（合并原「采集数据状态」+「采集元信息」）：运行位 + 元信息 + 数据目录。
+    """采集状态：运行位、元信息、数据目录与 recorder 诊断。
 
     数据采集（录制写盘）由适配器 / 机器人进程自维护（Edge **不承担保存职责**）；
     元信息由 ``capture sync --meta`` 从 console / web 同步到进程，进程保存一轮数据时
@@ -134,11 +136,15 @@ class CaptureStatus:
     同义顶层字段。Edge 周期查询（``capture_status()``）并缓存，供 server 状态上报与前端
     展示；**数据文件列表不在本状态里**——本地数据的扫描 / 选择 / 打包由
     [UploadSession](../session/upload_session.py) 直接读目录完成。
+
+    ``recording`` 透传 robot writer 的阶段、逐流队列、accepted/dropped 与错误摘要，供 Edge
+    状态接口诊断采集完整性；它不是第二个运行位。
     """
 
     running: bool = False  # 进程当前是否正在采集（episode 开→关）
     meta: dict = field(default_factory=dict)  # 采集元信息全集（capture sync 同步；含 operator / task_name 等键）
     data_dir: str | None = None  # 数据目录（进程自维护；edge 只读）
+    recording: dict = field(default_factory=dict)  # writer phase / accepted / dropped / error / last summary
 
 
 def image_names_of(keys) -> list[str]:
@@ -643,7 +649,7 @@ class RobotAdapter(ABC):
     # Edge 进入采集会话后只读共享内存观测并展示，不驱动回合；adapter 只预留一个
     # capture_status() 接口（供 server 周期轮询上报）。
     def capture_status(self) -> CaptureStatus | None:
-        """采集状态：运行位（是否正在采集）+ 元信息（采集员 / 任务名等）+ 数据目录 / 列表。
+        """查询由机器人进程维护的采集状态。
 
         数据采集与元信息均由适配器 / 机器人进程自维护，本方法只查询 / 上报结果。
         未启用采集 / 未知 → 返回 ``None``。子类按需覆盖。
@@ -658,7 +664,7 @@ class RobotAdapter(ABC):
         """
         pass
 
-    # ---- 采集回合控制（capture episode start / end）---------------------------
+    # ---- 采集回合控制（capture episode start / end / cancel）------------------
     def start_capture(self) -> None:
         """开始一轮采集（episode 开始）：通知适配器 / 机器人进程开启录制。
 
@@ -674,6 +680,13 @@ class RobotAdapter(ABC):
         机器人进程 /v1/capture/end）。
         """
         pass
+
+    def cancel_capture(self) -> None:
+        """取消当前采集：停止录制并通知机器人进程丢弃尚未封闭的本轮文件。
+
+        CAPTURE 适配器必须显式实现；默认失败，避免命令层把未执行的取消伪报为成功。
+        """
+        raise NotImplementedError("capture cancel is not implemented by this adapter")
 
     # ---- rollout（推理闭环，被推理任务消费）-----------------------------------
     @abstractmethod

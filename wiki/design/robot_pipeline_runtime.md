@@ -192,16 +192,27 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     recorder 的 `dropped` / `data_loss` 摘要；达不到时应先降低机器档案中的频率，而不是把模拟时序
     测试当作实测。
 -   **实测频率**：`measured_hz` = 控制线程最近 30 拍平均周期倒推；相机 / 落盘卡顿不影响它。
-    `measured_observe_hz` = 观测线程实测频率，仅用于慢帧告警文案。
-    窗口由各自线程追加、由 HTTP 线程（`/v1/health`）读取，**不额外加锁**：纯统计量，最坏读到
-    相邻两拍混算的平均值（差 < 1 拍）。
+    顶层 `control_hz` / `measured_hz` 暴露控制目标 / 实测频率；`/v1/health.streams` 的
+    `leader_read_hz` 只暴露主臂读取目标频率，状态、预览和逐相机则暴露目标 / 实测频率及样本年龄，
+    其中实测频率不足两个成功样本时为 null。状态 /
+    预览统计由 `_metrics_lock` 保护，相机帧、错误与统计由 `_camera_lock` 保护，HTTP 线程在各自锁内
+    取得一致快照。
 -   **慢帧告警**：观测拍耗时超过 `OBS_SLOW_FRAME_S` 时限流告警；各相机错误另存于运行时状态，
-    单路失败不阻断其它相机或控制循环。
+    告警中的频率明确标为最近成功样本 cadence，并同时给出最后成功样本年龄；单路失败不阻断其它相机
+    或控制循环。
 -   **ready 语义**：`health.ready` 要求机器人就绪、控制状态采样路径与观测线程存活、多频模式下全部
     相机至少已产出首帧，且 `last_error`、`loop_error`、`state_error`、`_camera_errors` 及
-    `robot.last_error` 均为空。多频采集要求完整相机集合，故单路读取失败会把
-    ready 降为 false，避免上层把缺相机的数据当成可采集状态；它不停止控制循环，也不做额外防抖，
-    单路相机下一次读取成功即清除该路错误并恢复 ready。
+    `robot.last_error` 均为空。多频模式的单路读取失败，以及兼容模式整帧读取中的单路失败 / 缺帧，
+    都会记录到 `_camera_errors` 并把 ready 降为 false，避免上层把缺相机的数据当成可采集状态；它不
+    停止 robot-pipeline 控制循环，也不做额外防抖。多频模式下单路相机下一次成功读取即清除该路
+    错误；兼容模式以完整观测为成功边界，须整帧成功后才清除相机错误并恢复 ready。Edge 在 READY /
+    ACTIVE 轮询到该非就绪状态时会执行软停、终止当前会话并进入 ERROR；因此兼容模式的单帧相机失败
+    也可能触发该安全路径。兼容模式的一帧是不可拆分的原子观测，任一路失败或缺帧都会使该帧直接
+    丢弃；这里选择立即降 ready，以数据完整性优先于瞬时可用性，不在诊断层用连续失败阈值掩盖已知坏帧。
+    若未来需要容忍瞬时故障，应作为独立的采集策略定义阈值、窗口与恢复语义。进入 ERROR 后 Edge
+    会话命令通路已终止，`capture episode cancel` 不再可达
+    （节点级命令分发见 [Edge 节点](./motrix_edge_node.md#命令分发)）；若仍需丢弃机器人进程中尚未封闭的
+    episode，运维方可直接调用该进程的 `POST /v1/capture/cancel`，该端点不受 `health.ready` 限制。
 
 ## 录制队列与落盘边界
 
@@ -210,6 +221,9 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     `buffer_seconds: 1.0` 对应 state 100 个事件、每路相机各 30 帧；相机之间不共享容量。
 -   生产者用非阻塞入队。某个队列满时拒绝该流新事件并累计 `dropped`；已接收事件不会被覆盖，
     其它流也不受影响。recorder 状态暴露各流容量、深度、accepted、dropped、错误和上轮摘要。
+-   `dropped` / `data_loss` 覆盖 recorder 拒收、写入错误和多频 producer 显式上报的源头读取错误。
+    兼容模式的整帧读取失败发生在 recorder 之前，不进入这两个字段，产物也无法独立还原这类丢帧；
+    该过渡路径将由多频模式替代，本设计不再为其新增源头丢帧统计机制。
 -   相机队列保存 raw RGB；writer 才按 collector 的 `jpeg_quality` 编码一次并写入 MCAP，避免相机
     worker 承担 CPU/磁盘抖动。qpos 与 action 是一个 state 事件，只能一起接收或一起丢弃。
 -   录制事件不带逐流源头时间戳：多频 state / image 事件本身不带 `timestamp`，collector 因而在

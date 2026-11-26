@@ -60,6 +60,7 @@ from math import ceil, isfinite
 
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
+from robot.base_robot import BaseRobot, CameraReadError
 from streams import MultiStreamRecorder
 from utils.data_handler import debug_print
 
@@ -164,6 +165,7 @@ class BaseEnv:
         self._observe_thread: threading.Thread | None = None
         self._camera_threads: dict[str, threading.Thread] = {}
         self._camera_lock = threading.Lock()
+        self._metrics_lock = threading.Lock()
         # Direct step_control() callers and the runtime share one hardware boundary. In multirate
         # operation, control and state sampling both run on the control worker under this lock.
         self._robot_io_lock = threading.Lock()
@@ -171,6 +173,8 @@ class BaseEnv:
         self._leader_phase = 0.0
         self._camera_images: dict[str, object] = {}
         self._camera_errors: dict[str, str] = {}
+        self._camera_periods: dict[str, deque[float]] = {name: deque(maxlen=30) for name in self.robot.IMAGE_NAMES}
+        self._camera_prev_t: dict[str, float] = {name: 0.0 for name in self.robot.IMAGE_NAMES}
         self.loop_alive = False  # 控制线程是否存活（供 health 的 ready 组合）
         self.observe_alive = False  # 观测线程是否存活（供 health 的 ready 组合）
         self.state_alive = False
@@ -236,11 +240,12 @@ class BaseEnv:
         self._deferred_capture_meta: dict = {}  # 收尾期间收到的 sync，留给下一 episode
         self._recorder_error_seen: str | None = None
 
-        # 控制/观测线程各自最近周期窗口（帧间隔秒），health / 慢帧告警倒推实测 Hz。
-        # 窗口由各自线程追加、由 HTTP 线程（health）读取：不额外加锁——纯统计量，最坏读到
-        # 相邻两拍混算的平均值（差 < 1 拍），不影响展示与告警判定。
+        # 控制/状态/观测线程的最近周期窗口（帧间隔秒）。HTTP health 与生产者线程
+        # 共享时由 _metrics_lock 快照，避免迭代 deque 期间并发追加导致诊断请求偶发失败。
         self._control_periods: deque[float] = deque(maxlen=30)
         self._control_prev_t = 0.0
+        self._state_periods: deque[float] = deque(maxlen=30)
+        self._state_prev_t = 0.0
         self._observe_periods: deque[float] = deque(maxlen=30)
         self._observe_prev_t = 0.0
         self._slow_observe_warn_t = 0.0  # 观测慢帧告警上次输出时刻（限流，秒）
@@ -468,7 +473,7 @@ class BaseEnv:
         self.capture_commands.put(("capture_end", None))
 
     def robot_capture_cancel(self):
-        """取消当前采集：入队，由观测线程停止录制并丢弃本轮文件。"""
+        """取消尚未封闭的当前采集：入队，由观测线程停止录制并丢弃本轮文件。"""
         debug_print(self.robot.name, "收到命令: capture/cancel（取消并丢弃本轮）", "INFO")
         self.capture_commands.put(("capture_cancel", None))
 
@@ -492,11 +497,34 @@ class BaseEnv:
         失败超阈值）：否则这种情况只有日志，Edge 会看到 ok 并继续下发 execute / rollout。
 
         ``ready`` 已含控制/观测线程、多频状态采样路径和相机首帧就绪；这些内部状态不另设
-        同义 health 顶层字段。
+        同义 health 顶层字段。``streams`` 同时提供机械臂状态与逐相机的目标/实测采样频率；
+        这是源头运行诊断，不代替 MCAP 的落盘时间戳。
         """
+        with self._metrics_lock:
+            metrics_now = time.perf_counter()
+            measured_state_hz = self._measured_hz_or_none(self._state_periods)
+            measured_observation_hz = self._measured_hz_or_none(self._observe_periods)
+            state_last_sample_age_s = round(metrics_now - self._state_prev_t, 3) if self._state_prev_t else None
+            observation_last_sample_age_s = (
+                round(metrics_now - self._observe_prev_t, 3) if self._observe_prev_t else None
+            )
         with self._camera_lock:
+            camera_now = time.perf_counter()
             camera_errors = dict(self._camera_errors)
             camera_ready = not self.multirate or set(self._camera_images) == set(self.robot.IMAGE_NAMES)
+            cameras = {}
+            for name in self.robot.IMAGE_NAMES:
+                # Disabled profiles are retained only as configuration. Compatibility mode reads
+                # every camera on the observation tick and does not apply profile stream/read rates.
+                profile = self._camera_profiles.get(name, {}) if self.multirate else {}
+                last_sample = self._camera_prev_t.get(name, 0.0)
+                cameras[name] = {
+                    "stream_hz": float(profile["stream_fps"]) if "stream_fps" in profile else None,
+                    "read_hz": float(profile.get("read_hz", self.OBS_HZ)),
+                    "measured_hz": self._measured_hz_or_none(self._camera_periods.get(name, ())),
+                    "last_sample_age_s": round(camera_now - last_sample, 3) if last_sample else None,
+                    "error": camera_errors.get(name),
+                }
         camera_error = next(iter(camera_errors.values()), None)
         err = self.last_error or self.loop_error or self.state_error or camera_error or self.robot.last_error
         return {
@@ -513,6 +541,18 @@ class BaseEnv:
             "measured_hz": self.measured_hz,
             "teleop_enabled": bool(self.robot.teleop_enabled),
             "teleop_mode": self.robot.teleop_mode if self.robot.teleop_enabled else None,
+            "streams": {
+                "enabled": self.multirate,
+                "state_hz": self.STATE_HZ if self.multirate else self.HZ,
+                "measured_state_hz": measured_state_hz,
+                "state_last_sample_age_s": state_last_sample_age_s,
+                "leader_read_hz": self.LEADER_HZ if self.multirate else self.HZ,
+                "observation_hz": self.OBS_HZ,
+                "measured_observation_hz": measured_observation_hz,
+                "observation_last_sample_age_s": observation_last_sample_age_s,
+                "cameras": cameras,
+                "camera_errors": camera_errors,
+            },
         }
 
     @property
@@ -523,12 +563,14 @@ class BaseEnv:
     @property
     def measured_hz(self) -> float:
         """控制线程实测帧率（最近窗口平均周期倒推）；无样本时回退名义 HZ。"""
-        return self._measured_hz(self._control_periods, self.HZ)
+        with self._metrics_lock:
+            return self._measured_hz(self._control_periods, self.HZ)
 
     @property
     def measured_observe_hz(self) -> float:
         """预览组装线程实测帧率；无样本时回退名义 OBS_HZ。"""
-        return self._measured_hz(self._observe_periods, self.OBS_HZ)
+        with self._metrics_lock:
+            return self._measured_hz(self._observe_periods, self.OBS_HZ)
 
     @staticmethod
     def _measured_hz(periods: deque[float], nominal_hz: float) -> float:
@@ -537,23 +579,30 @@ class BaseEnv:
             return float(nominal_hz)
         return 1.0 / (sum(periods) / len(periods))
 
+    @staticmethod
+    def _measured_hz_or_none(periods) -> float | None:
+        """Return an observed rate only after at least one complete sample interval."""
+        if not periods:
+            return None
+        return 1.0 / (sum(periods) / len(periods))
+
     def capture_status(self) -> dict:
         """采集状态：运行位 + 采集元信息 + 数据目录。
 
         元信息包含 collector identity/layout 与 ``capture sync`` 同步字段（如 ``operator`` /
-        ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）；writer 的 ``recording``
-        摘要在 !106 定义公开 schema 前不透传，但仍写入 episode JSON；
-        供 server 的 ``GET /v1/capture/status`` 上报，adapter 侧 ``capture_status()``
-        消费（**合并**了原 ``data_status``：数据目录随采集状态一并上报）。
+        ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）。已落盘的
+        ``meta.recording`` 摘要从 meta 视图过滤，当前 writer 诊断单独以顶层 ``recording`` 上报，
+        避免上一 episode 摘要与当前运行态混淆。本端点同时**合并**原 ``data_status`` 的数据目录。
         """
         meta = self._recorder.meta or {}
-        # The writer's per-episode summary is internal until !106 defines its public status schema.
-        # It remains persisted in the JSON sidecar; only the existing HTTP passthrough is filtered.
+        # The persisted previous-episode summary remains in the JSON sidecar. The HTTP status uses
+        # recorder.status() below for the current writer and filters the duplicate stale meta view.
         meta.pop("recording", None)
         return {
             "running": self.capturing,
             "meta": meta,
             "data_dir": str(self._recorder.save_dir.resolve()),
+            "recording": self._recorder.status(),
         }
 
     def observe(self) -> dict:
@@ -587,6 +636,16 @@ class BaseEnv:
         with self._camera_lock:
             self._camera_images.clear()
             self._camera_errors.clear()
+            for periods in self._camera_periods.values():
+                periods.clear()
+            self._camera_prev_t = {name: 0.0 for name in self.robot.IMAGE_NAMES}
+        with self._metrics_lock:
+            self._control_periods.clear()
+            self._control_prev_t = 0.0
+            self._state_periods.clear()
+            self._state_prev_t = 0.0
+            self._observe_periods.clear()
+            self._observe_prev_t = 0.0
         self._state_phase = self.HZ - self.STATE_HZ
         self._leader_phase = self.HZ - self.LEADER_HZ
         self._running = True
@@ -754,6 +813,11 @@ class BaseEnv:
                             self._recorder.record_source_drop("state")
                     else:
                         self.state_error = None
+                        state_now = time.perf_counter()
+                        with self._metrics_lock:
+                            if self._state_prev_t:
+                                self._state_periods.append(state_now - self._state_prev_t)
+                            self._state_prev_t = state_now
                         if self.multirate and self._recorder.active:
                             try:
                                 self._recorder.publish_state(state)
@@ -761,8 +825,9 @@ class BaseEnv:
                                 self.last_error = f"recording state publish failed: {type(exc).__name__}: {exc}"
                 now = time.perf_counter()
                 # 帧间隔（含 step + sleep 补偿，首帧仅 step 无 sleep，窗口平均可忽略）
-                self._control_periods.append(now - self._control_prev_t)
-                self._control_prev_t = now
+                with self._metrics_lock:
+                    self._control_periods.append(now - self._control_prev_t)
+                    self._control_prev_t = now
                 sleep = interval - (now - t0)
                 if sleep > 0:
                     time.sleep(sleep)
@@ -797,9 +862,14 @@ class BaseEnv:
                     self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
                 self._recorder.record_source_drop(f"image:{name}")
             else:
+                sample_now = time.perf_counter()
                 with self._camera_lock:
                     self._camera_images[name] = image
                     self._camera_errors.pop(name, None)
+                    previous = self._camera_prev_t[name]
+                    if previous:
+                        self._camera_periods[name].append(sample_now - previous)
+                    self._camera_prev_t[name] = sample_now
                 if self._recorder.active:
                     try:
                         self._recorder.publish_image(self.robot.images_observation({name: image}), name=name)
@@ -839,7 +909,8 @@ class BaseEnv:
         interval = 1.0 / self.OBS_HZ
         self.observe_alive = True
         debug_print(self.robot.name, f"env observe loop started @ {self.OBS_HZ:.1f}Hz", "INFO")
-        self._observe_prev_t = time.perf_counter()
+        with self._metrics_lock:
+            self._observe_prev_t = 0.0
         try:
             while self._running:
                 t0 = time.perf_counter()
@@ -848,8 +919,6 @@ class BaseEnv:
                 except Exception as exc:  # noqa: BLE001 单帧异常不拖垮循环（如相机无帧）
                     debug_print(self.robot.name, f"env observe step error: {exc}", "ERROR")
                 now = time.perf_counter()
-                self._observe_periods.append(now - self._observe_prev_t)
-                self._observe_prev_t = now
                 self._warn_slow_observe(now - t0)
                 sleep = interval - (now - t0)
                 if sleep > 0:
@@ -866,9 +935,19 @@ class BaseEnv:
         if now - self._slow_observe_warn_t < 1.0:
             return
         self._slow_observe_warn_t = now
+        with self._metrics_lock:
+            last_sample_at = self._observe_prev_t
+            has_successful_interval = bool(self._observe_periods)
+        if has_successful_interval and last_sample_at:
+            sample_context = (
+                f"recent successful cadence {self.measured_observe_hz:.1f}Hz, "
+                f"last sample {now - last_sample_at:.2f}s ago"
+            )
+        else:
+            sample_context = "no successful observation samples"
         debug_print(
             self.robot.name,
-            f"observe frame took {elapsed:.2f}s (camera / disk stall, observed {self.measured_observe_hz:.1f}Hz)",
+            f"observe frame took {elapsed:.2f}s (camera / disk stall; {sample_context})",
             "WARNING",
         )
 
@@ -1111,10 +1190,41 @@ class BaseEnv:
                 if set(self._camera_images) != set(self.robot.IMAGE_NAMES):
                     return
                 images = dict(self._camera_images)
-        observation = self.robot.build_observation(images) if self.multirate else self.robot.build_observation()
+        try:
+            observation = self.robot.build_observation(images) if self.multirate else self.robot.build_observation()
+        except CameraReadError as exc:
+            if not self.multirate:
+                with self._camera_lock:
+                    self._camera_errors[exc.camera_name] = f"{type(exc.cause).__name__}: {exc.cause}"
+            raise
         if observation is None:
             return  # 当前无有效状态快照：本拍不出观测，下一拍重试
-        self.observation = observation  # 保留最新原始观测副本
+        observation_now = time.perf_counter()
+        if not self.multirate:
+            # Compatibility mode acquires every camera as one complete observation. A successful
+            # frame advances all cameras at the complete-observation cadence. A short image list
+            # is an invalid atomic frame: record missing cameras, keep prior errors for present
+            # cameras, and do not publish or record the partial observation.
+            camera_prefix = getattr(self.robot, "CAMERA_PREFIX", BaseRobot.CAMERA_PREFIX)
+            with self._camera_lock:
+                missing_cameras = [
+                    name for name in self.robot.IMAGE_NAMES if f"{camera_prefix}{name}" not in observation
+                ]
+                if missing_cameras:
+                    for name in missing_cameras:
+                        self._camera_errors[name] = "camera sample missing from compatibility observation"
+                    return
+                for name in self.robot.IMAGE_NAMES:
+                    self._camera_errors.pop(name, None)
+                    previous = self._camera_prev_t[name]
+                    if previous:
+                        self._camera_periods[name].append(observation_now - previous)
+                    self._camera_prev_t[name] = observation_now
+        self.observation = observation  # 保留最新完整观测副本
+        with self._metrics_lock:
+            if self._observe_prev_t:
+                self._observe_periods.append(observation_now - self._observe_prev_t)
+            self._observe_prev_t = observation_now
         if self.on_frame is not None:
             self.on_frame(self.observation)
         self._update_capture()

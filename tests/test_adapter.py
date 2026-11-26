@@ -53,13 +53,20 @@ from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
     FIELD_ARMS,
+    FIELD_DATA_DIR,
     FIELD_DETAIL,
     FIELD_LAYOUT,
+    FIELD_META,
     FIELD_OK,
+    FIELD_RECORDING,
+    FIELD_RUNNING,
+    FIELD_STREAMS,
     FIELD_TELEOP_ENABLED,
     FIELD_TELEOP_MODE,
+    PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
+    PATH_CAPTURE_STATUS,
     PATH_CAPTURE_SYNC,
     PATH_EXECUTE,
     PATH_HEALTH,
@@ -145,7 +152,11 @@ def test_discover_adapter_uses_reported_connection_params(monkeypatch):
 
     回归：曾只取 name / type，导致换端口后「discover 成功、指令仍发往写死的 8090」。
     """
-    robot = dict(_ROBOT_DICT, endpoint="http://127.0.0.1:8091", shm_name="reported_obs")
+    robot = dict(
+        _ROBOT_DICT,
+        endpoint="http://127.0.0.1:8091",
+        shm_name="reported_obs",
+    )
     _patch_discover_client(monkeypatch, payload={"status": "accepted", "robot": robot})
     adapter = discover_adapter(host="127.0.0.1", port=8091)
     assert adapter is not None
@@ -552,6 +563,7 @@ def test_health_reconciles_teleop_state_reported_by_sdk():
                     FIELD_DETAIL: "",
                     FIELD_TELEOP_ENABLED: False,
                     FIELD_TELEOP_MODE: None,
+                    FIELD_STREAMS: {"enabled": True, "camera_errors": {"head": "disconnected"}},
                 },
             )
 
@@ -560,7 +572,9 @@ def test_health_reconciles_teleop_state_reported_by_sdk():
     adapter.teleop_mode = "delta"
     adapter._http = _HealthHttp()
 
-    assert adapter.health().ok is True
+    health = adapter.health()
+    assert health.ok is True
+    assert health.streams == {"enabled": True, "camera_errors": {"head": "disconnected"}}
     assert adapter.teleop_enabled is False
     assert adapter.teleop_mode is None
 
@@ -582,6 +596,25 @@ def test_health_keeps_teleop_mirror_for_legacy_sdk_response():
     assert adapter.health().ok is True
     assert adapter.teleop_enabled is True
     assert adapter.teleop_mode == "delta"
+
+
+@pytest.mark.parametrize("streams", [None, [], "invalid"])
+def test_health_normalizes_missing_or_invalid_streams(streams):
+    """旧 SDK 缺失 streams 或异常类型不得泄漏到公开 HealthStatus。"""
+
+    class _HealthHttp:
+        @staticmethod
+        def get(url):
+            assert url == PATH_HEALTH
+            payload = {FIELD_OK: True, FIELD_DETAIL: ""}
+            if streams is not None:
+                payload[FIELD_STREAMS] = streams
+            return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    adapter = test_adapter_mod.TestRobotAdapter()
+    adapter._http = _HealthHttp()
+
+    assert adapter.health().streams == {}
 
 
 # ---- rollout（推理闭环：遥操作中 SDK 拒绝）------------------------------------
@@ -693,12 +726,18 @@ def test_rollout_layout_returns_false_when_sdk_refuses_teleop():
 # ---- capture episode（采集回合控制）------------------------------------------
 
 
-def test_start_end_capture_forwards_to_sdk():
-    """start_capture / end_capture：HTTP 转发 SDK /v1/capture/start、/v1/capture/end。"""
+def test_start_end_cancel_capture_forwards_to_sdk():
+    """采集生命周期完整转发到 SDK。"""
     adapter = _exec_adapter()
     adapter.start_capture()
     adapter.end_capture()
-    assert [p[0] for p in adapter._http.posts] == [PATH_CAPTURE_START, PATH_CAPTURE_END]
+    adapter.cancel_capture()
+    assert [p[0] for p in adapter._http.posts] == [PATH_CAPTURE_START, PATH_CAPTURE_END, PATH_CAPTURE_CANCEL]
+
+
+def test_base_capture_cancel_fails_when_adapter_does_not_implement_it():
+    with pytest.raises(NotImplementedError, match="capture cancel is not implemented"):
+        RobotAdapter.cancel_capture(SimpleNamespace())
 
 
 def test_capture_commands_raise_when_sdk_rejects():
@@ -708,12 +747,18 @@ def test_capture_commands_raise_when_sdk_rejects():
     for call in (
         adapter.start_capture,
         adapter.end_capture,
+        adapter.cancel_capture,
         lambda: adapter.sync_capture_meta({"task_name": "test"}),
     ):
         with pytest.raises(RuntimeError, match="HTTP 500"):
             call()
 
-    assert [path for path, _ in adapter._http.posts] == [PATH_CAPTURE_START, PATH_CAPTURE_END, PATH_CAPTURE_SYNC]
+    assert [path for path, _ in adapter._http.posts] == [
+        PATH_CAPTURE_START,
+        PATH_CAPTURE_END,
+        PATH_CAPTURE_CANCEL,
+        PATH_CAPTURE_SYNC,
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -945,6 +990,42 @@ def test_fake_robot_reports_default_layout_dimension():
     assert KEY_POSE_TARGET in adapter.capabilities.observation_keys
 
 
+def test_fake_robot_capture_status_exposes_configurable_recorder_diagnostics():
+    adapter = FakeRobotAdapter()
+    adapter.capture_recording = {"phase": "recording", "dropped": {"image:head": 1}}
+
+    status = adapter.capture_status()
+
+    assert status.recording == {"phase": "recording", "dropped": {"image:head": 1}}
+
+
+@pytest.mark.parametrize("recording", [None, [], "invalid", 1])
+def test_http_capture_status_normalizes_missing_or_invalid_recording(recording):
+    class _CaptureStatusHttp:
+        @staticmethod
+        def get(url):
+            assert url == PATH_CAPTURE_STATUS
+            body = {
+                FIELD_RUNNING: True,
+                FIELD_META: {"operator": "tester"},
+                FIELD_DATA_DIR: "/data/captures",
+            }
+            if recording is not None:
+                body[FIELD_RECORDING] = recording
+            return SimpleNamespace(status_code=200, json=lambda: body, raise_for_status=lambda: None)
+
+    adapter = test_adapter_mod.TestRobotAdapter()
+    adapter._http = _CaptureStatusHttp()
+
+    status = adapter.capture_status()
+
+    assert status is not None
+    assert status.running is True
+    assert status.meta == {"operator": "tester"}
+    assert status.data_dir == "/data/captures"
+    assert status.recording == {}
+
+
 # ---- node：_probe_adapter 应用运行时 adapter 配置（命令 / 前端设置，非 edge.yml）----
 
 
@@ -1038,7 +1119,7 @@ def test_adapter_config_command_query_and_set():
 
 
 def test_adapter_config_current_reports_effective():
-    """adapter config current：返回当前绑定 adapter 实际生效的启用臂 / 相机 / 动作维度 / home。"""
+    """adapter config current：返回当前绑定 adapter 实际生效能力。"""
     from motrix_edge.command import build_command_registry
     from motrix_edge.node import EdgeNode
 
@@ -1065,6 +1146,7 @@ def test_adapter_config_current_reports_effective():
     assert data["action_dim"] == 7
     assert data["action_dims"] == {"joint": 6, "gripper": 1}
     assert data["pose_frame"] == "fk"
+    assert "endpoints" not in data
     assert data["home"] == {"joint": [0.0] * 12, "gripper": [1.0] * 2}  # 类常量 HOME（全臂）
 
 

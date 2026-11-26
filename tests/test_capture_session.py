@@ -99,6 +99,30 @@ def test_capture_sdk_error_replies_upstream_error_and_keeps_session(tmp_path):
     assert "HTTP 500" in replies[0].error
 
 
+def test_capture_cancel_error_replies_upstream_error_and_keeps_session(tmp_path):
+    """取消失败须回 upstream_error，且会话继续处理后续退出。"""
+    adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+
+    def fail_cancel():
+        raise RuntimeError("HTTP 500")
+
+    adapter.cancel_capture = fail_cancel
+    replies = []
+    cancel = Command("capture episode cancel", reply_to=replies.append)
+    session = capture_session.CaptureSession(
+        make_config(tmp_path),
+        command_source=make_signals(cancel, "session quit"),
+        frame_manager=FrameManager(),
+        adapter=adapter,
+    )
+    session.session_start()
+
+    assert session.run() == RunResult.FINISHED
+    assert replies[0].status == "error"
+    assert replies[0].code == ErrorCode.UPSTREAM_ERROR
+    assert "capture cancel failed: HTTP 500" in replies[0].error
+
+
 def test_capture_estop_during_observe_safe_stops(tmp_path):
     """观测期间急停：safe_stop 后回 ERROR。"""
     session = capture_session.CaptureSession(
@@ -202,18 +226,24 @@ def test_capture_robot_teleop_during_observe(tmp_path):
     session.session_finish()
 
 
-def test_capture_episode_start_end_during_observe(tmp_path):
-    """观测期间 capture episode start / end：adapter.start_capture / end_capture。"""
+def test_capture_episode_start_end_cancel_during_observe(tmp_path):
+    """采集会话转发 episode 的开始、结束与取消。"""
     adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
     session = capture_session.CaptureSession(
         make_config(tmp_path),
-        command_source=make_signals("capture episode start", "capture episode end", "session quit"),
+        command_source=make_signals(
+            "capture episode start",
+            "capture episode end",
+            "capture episode start",
+            "capture episode cancel",
+            "session quit",
+        ),
         frame_manager=FrameManager(),
         adapter=adapter,
     )
     session.session_start()
     assert session.run() == RunResult.FINISHED
-    assert adapter.capture_episodes == ["start", "end"]  # 开启一轮 → 结束一轮
+    assert adapter.capture_episodes == ["start", "end", "start", "cancel"]
     session.session_finish()
 
 

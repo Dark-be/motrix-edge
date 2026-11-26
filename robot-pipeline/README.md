@@ -285,22 +285,11 @@ server 启动失败时可能是 `1` 或 traceback 对应的码）——此时退
 
 ## HTTP 指令契约（/v1）
 
-robot server 提供以下端点（前缀 `/v1`，字段/端点单点定义见
-`motrix_edge.adapter.http_contract`）：
-
-| 方法 | 路径                 | 请求 body                                     | 说明                                                                            |
-| ---- | -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------- |
-| POST | `/v1/discover`       | —                                             | 自描述探活：身份 + 连接参数（`endpoint` / `shm_name`），Edge adapter 据此实例化 |
-| GET  | `/v1/health`         | —                                             | 健康检查 `{ok, detail, control_hz, measured_hz, enabled, mode}`                 |
-| POST | `/v1/reset`          | —                                             | 复位到 home（非阻塞）                                                           |
-| POST | `/v1/execute`        | `{action: [...], layout?: str, arms?: [str]}` | 直接下发 raw 动作（`pose` / `pose_delta` 由机器人侧解算）                       |
-| POST | `/v1/rollout`        | `{action: [...], layout?: str, arms?: [str]}` | 推理动作（遥操作中 → 409；IK 失败 → 422）                                       |
-| POST | `/v1/teleop`         | `{enabled: bool, mode?: str}`                 | 遥操作 / 人工接管（`absolute` / `delta`）                                       |
-| POST | `/v1/safe_stop`      | —                                             | 安全停止（软停：停发指令 + 保持位姿，不断电）                                   |
-| POST | `/v1/capture/start`  | —                                             | 开始一轮采集（episode 开始）                                                    |
-| POST | `/v1/capture/end`    | —                                             | 结束一轮采集（episode 结束）                                                    |
-| POST | `/v1/capture/sync`   | `{meta: {...}}`                               | 同步采集元信息（operator / task_name 等）                                       |
-| GET  | `/v1/capture/status` | —                                             | 采集状态（运行位 / 元信息 / 数据目录）                                          |
+robot server 提供自描述、健康诊断、动作、遥操作、安全停止和采集控制面；端点、请求字段与响应字段
+统一由 [`http_contract.py`](../src/motrix_edge/adapter/http_contract.py) 定义，README 不维护第二份枚举。
+采集者可据健康诊断判断是否开始或继续采集；逐流诊断、录制完整性、时间语义以及采集控制的异步回执
+与 end/cancel 终态语义见
+[录制队列与落盘边界](../wiki/design/robot_pipeline_runtime.md#录制队列与落盘边界)。
 
 `execute` / `rollout` 请求体中的 `layout` / `arms`、`/v1/discover` 广播的可用布局以及校验与错误语义，
 统一见 [layout + arms 下发契约](../wiki/design/robot_pipeline_action_layouts.md)。
@@ -359,8 +348,10 @@ streams:
 -   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
     线程重复编码。
 -   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。
--   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 排空并落盘；命令在
-    观测线程生效（≤ 1/`OBS_HZ`），与运动指令**跨队列顺序不保证**，见
+-   采集由 HTTP 异步控制，精确端点与字段见
+    [`http_contract.py`](../src/motrix_edge/adapter/http_contract.py)：开始命令开放一轮，结束命令排空并落盘，
+    取消命令丢弃尚未封闭的当前轮；命令在观测线程生效（≤ 1/`OBS_HZ`），与运动指令
+    **跨队列顺序不保证**，见
     [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」。
 
 ### 采集元信息（meta）

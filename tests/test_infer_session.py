@@ -15,7 +15,7 @@
 """InferSession 推理循环测试 —— fake adapter + fake policy + fake signal source。
 
 覆盖：单步 / 持续推理（经 RTCManager 步进）、prompt 门控（为空不能推理/录制）、推理时
-rollout 录制（capture episode start/end + capture sync）、多步 & drain 已取消、急停安全停止、
+rollout 录制（capture episode start/end/cancel + capture sync）、多步 & drain 已取消、急停安全停止、
 ready 前退出，无网络无硬件可跑。
 """
 
@@ -135,9 +135,10 @@ class _FakeAdapter:
         self.action_dim = action_dim  # 启用臂 qpos 维数
         self.capabilities = SimpleNamespace(supports=lambda cap: True)  # EXECUTE 能力校验通过
         self._observations = iter(observations) if observations is not None else None
-        # 录制（capture episode start/end）+ 采集元信息同步记录
+        # 录制（capture episode start/end/cancel）+ 采集元信息同步记录
         self.start_capture_calls = 0
         self.end_capture_calls = 0
+        self.cancel_capture_calls = 0
         self.synced_meta: list[dict] = []
 
     def release(self):
@@ -178,6 +179,9 @@ class _FakeAdapter:
 
     def end_capture(self):
         self.end_capture_calls += 1
+
+    def cancel_capture(self):
+        self.cancel_capture_calls += 1
 
     def sync_capture_meta(self, meta):
         self.synced_meta.append(meta)
@@ -480,27 +484,66 @@ def test_infer_prompt_requires_text(monkeypatch):
 
 
 def test_infer_capture_episode_recording_toggles(monkeypatch):
-    """推理时 rollout 录制：capture episode start → adapter.start_capture + recording；
-    episode end → adapter.end_capture，recording 复位。"""
+    """推理时 rollout 录制的 start、cancel 与 end 均转发并同步 recording 状态。"""
     adapter = _FakeAdapter(ready=True)
     policy = _FakePolicy()
     _patch(monkeypatch, policy)
     replies = []
     start = _REGISTRY.parse_argv(["capture", "episode", "start"])
+    cancel = _REGISTRY.parse_argv(["capture", "episode", "cancel"])
+    restart = _REGISTRY.parse_argv(["capture", "episode", "start"])
     end = _REGISTRY.parse_argv(["capture", "episode", "end"])
     start.reply_to = replies.append
+    cancel.reply_to = replies.append
+    restart.reply_to = replies.append
     end.reply_to = replies.append
-    session = _build_session(adapter, policy, ("infer prompt 把零件放好", start, end, "session quit"))
+    session = _build_session(
+        adapter,
+        policy,
+        ("infer prompt 把零件放好", start, cancel, restart, end, "session quit"),
+    )
 
     assert session.run() == RunResult.FINISHED
-    assert adapter.start_capture_calls == 1
+    assert adapter.start_capture_calls == 2
+    assert adapter.cancel_capture_calls == 1
     assert adapter.end_capture_calls == 1
     assert session.recording is False  # episode end 后复位
     assert replies[0].status == "ok"
     assert replies[0].data["episode"] == "start"
     assert replies[0].data["recording"] is True
-    assert replies[1].data["episode"] == "end"
+    assert replies[1].data["episode"] == "cancel"
     assert replies[1].data["recording"] is False
+    assert replies[2].data["episode"] == "start"
+    assert replies[2].data["recording"] is True
+    assert replies[3].data["episode"] == "end"
+    assert replies[3].data["recording"] is False
+
+
+def test_infer_capture_cancel_error_keeps_recording_and_session_alive(monkeypatch):
+    """取消失败须回 upstream_error，不得误清 recording 或击穿推理会话。"""
+    adapter = _FakeAdapter(ready=True)
+
+    def fail_cancel():
+        adapter.cancel_capture_calls += 1
+        raise RuntimeError("HTTP 500")
+
+    adapter.cancel_capture = fail_cancel
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    start = _REGISTRY.parse_argv(["capture", "episode", "start"])
+    cancel = _REGISTRY.parse_argv(["capture", "episode", "cancel"])
+    start.reply_to = replies.append
+    cancel.reply_to = replies.append
+    session = _build_session(adapter, policy, ("infer prompt 把零件放好", start, cancel, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.cancel_capture_calls == 1
+    assert session.recording is True
+    assert replies[0].status == "ok"
+    assert replies[1].status == "error"
+    assert replies[1].code == ErrorCode.UPSTREAM_ERROR
+    assert "capture cancel failed: HTTP 500" in replies[1].error
 
 
 def test_infer_capture_episode_start_requires_prompt(monkeypatch):

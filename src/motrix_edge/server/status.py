@@ -56,7 +56,7 @@ def disk_info(data_dir) -> dict:
 def capture_snapshot(node, leases) -> dict:
     """``GET /v1/captures`` 快照。
 
-    ``capture_status`` = adapter 上报的采集状态缓存（**运行位 + 元信息全集 + 数据目录**，
+    ``capture_status`` = adapter 上报的采集状态缓存（**运行位 + 元信息全集 + recorder 诊断 + 数据目录**，
     见 ``node.capture_status``）；未绑定 / 未缓存 → None。运行位与数据目录**只在这里出现
     一次**（不另设 ``capture_running`` / 顶层 ``data_dir`` 同义字段）。
     """
@@ -132,7 +132,8 @@ def infer_snapshot(node, leases) -> dict:
 
     - ``prompt`` = 当前推理文本指令（**仅需要 prompt 的策略**：推理 / 录制前必须非空）；
     - ``recording`` = 会话当前是否开启 rollout 录制；``continuous`` = 持续推理是否在跑；
-    - ``capture_status`` = 机器人进程实际采集状态缓存（与 ``/v1/captures`` 同构）；
+    - ``capture_status`` = 机器人进程实际采集状态缓存（运行位 / meta / recorder 诊断；
+      ``data_dir`` 仅由 ``/v1/captures`` 快照补充）；
     - ``policy_config`` = 策略配置项 schema + 当前值 + 缺失必填项（前端据此渲染表单并门控按钮）。
     """
     session = _session(node)

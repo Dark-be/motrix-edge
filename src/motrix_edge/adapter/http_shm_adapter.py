@@ -23,7 +23,7 @@
   （``action``，同维同布局）/ 可选实测与目标位姿（``observations/pose`` /
   ``observations/pose_target``）及 raw RGB 相机帧，
   编码为 Edge 契约的 JPEG；
-- **状态查询**：``health`` 实时查询进程，``capture_status`` 查询采集状态（运行位 / 元信息 / 数据目录）。
+- **状态查询**：``health`` 实时查询进程，``capture_status`` 按 HTTP 契约查询采集状态。
 
 **子类只需声明类常量**（身份 / 能力 / 连接参数 / 臂布局 / 相机布局），本基类提供全部
 通用实现（``__init__`` + 指令 / 观测 / 状态方法）。身份与连接参数由 discover 解析传入
@@ -63,9 +63,12 @@ from motrix_edge.adapter.http_contract import (
     FIELD_MEASURED_HZ,
     FIELD_META,
     FIELD_OK,
+    FIELD_RECORDING,
     FIELD_RUNNING,
+    FIELD_STREAMS,
     FIELD_TELEOP_ENABLED,
     FIELD_TELEOP_MODE,
+    PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
     PATH_CAPTURE_STATUS,
@@ -212,11 +215,13 @@ class HttpShmAdapter(RobotAdapter):
             debug_print(self.name, f"health check failed: {exc}", "WARNING")
             ok = False
         self._running = ok
+        streams = data.get(FIELD_STREAMS)
         return HealthStatus(
             ok=ok,
             detail=str(data.get(FIELD_DETAIL) or ""),
             control_hz=_as_opt_float(data.get(FIELD_CONTROL_HZ)),
             measured_hz=_as_opt_float(data.get(FIELD_MEASURED_HZ)),
+            streams=dict(streams) if isinstance(streams, dict) else {},
         )
 
     # ---- 指令（经 HTTP 转发 SDK 进程）-------------------------------------------
@@ -324,7 +329,7 @@ class HttpShmAdapter(RobotAdapter):
 
     # ---- 采集状态（运行位 / 元信息 / 数据落盘）-----------------------------------
     def capture_status(self) -> CaptureStatus | None:
-        """采集状态：运行位（是否正在采集）+ 元信息（采集员 / 任务名等）+ 数据目录。"""
+        """按 HTTP 契约查询采集状态。"""
         try:
             resp = self._client().get(PATH_CAPTURE_STATUS)
             resp.raise_for_status()
@@ -332,10 +337,12 @@ class HttpShmAdapter(RobotAdapter):
         except Exception as exc:  # noqa: BLE001
             debug_print(self.name, f"capture status query failed: {exc}", "WARNING")
             return None
+        recording = body.get(FIELD_RECORDING)
         return CaptureStatus(
             running=bool(body.get(FIELD_RUNNING, False)),
             meta=dict(body.get(FIELD_META, {}) or {}),
             data_dir=body.get(FIELD_DATA_DIR),
+            recording=dict(recording) if isinstance(recording, dict) else {},
         )
 
     def sync_capture_meta(self, meta: dict) -> None:
@@ -355,6 +362,12 @@ class HttpShmAdapter(RobotAdapter):
         response = self._client().post(PATH_CAPTURE_END)
         response.raise_for_status()
         debug_print(self.name, "capture episode end", "INFO")
+
+    def cancel_capture(self) -> None:
+        """取消尚未封闭的当前采集：HTTP 转发 SDK 进程停止并丢弃本轮文件。"""
+        response = self._client().post(PATH_CAPTURE_CANCEL)
+        response.raise_for_status()
+        debug_print(self.name, "capture episode cancel", "INFO")
 
     # ---- observe（共享内存观测上行）---------------------------------------------
     def observe(self) -> dict | None:

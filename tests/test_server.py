@@ -29,6 +29,7 @@ from fastapi.testclient import TestClient
 from motrix_edge.adapter.base import CaptureStatus
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.command import (
+    CMD_CAPTURE_EPISODE_CANCEL,
     CMD_CAPTURE_EPISODE_END,
     CMD_CAPTURE_EPISODE_START,
     CMD_CAPTURE_SYNC,
@@ -269,6 +270,7 @@ def test_adapters_current_returns_effective():
     assert body["action_dim"] == 14
     assert body["action_dims"] == {"joint": 12, "gripper": 2}
     assert body["pose_frame"] == "fk"
+    assert "endpoints" not in body
     assert body["home"] == {"joint": [0.0] * 12, "gripper": [1.0, 1.0]}
     assert "default" not in body  # 已绑定 → 无 default 标记
 
@@ -337,7 +339,6 @@ class FakeCaptureSession:
         self.command_source = command_source
         self.pulled = []
         self.adapter = FakeRobot()
-        self.recording = False  # 本回合是否采集进行中（episode start↔end）
 
     def run(self):
         while True:
@@ -352,12 +353,12 @@ class FakeCaptureSession:
                 self._reply(cmd, ok_result(node_state="finished"))
                 return RunResult.FINISHED
             if name == CMD_CAPTURE_EPISODE_START:  # 开始一轮采集（回执供前端按钮互锁）
-                self.recording = True
-                self._reply(cmd, ok_result(state="recording", episode="start", recording=True))
+                self._reply(cmd, ok_result(state="ready", episode="start"))
                 continue
             if name == CMD_CAPTURE_EPISODE_END:  # 结束一轮采集
-                self.recording = False
-                self._reply(cmd, ok_result(state="ready", episode="end", recording=False))
+                self._reply(cmd, ok_result(state="ready", episode="end"))
+            elif name == CMD_CAPTURE_EPISODE_CANCEL:  # 取消并丢弃本轮采集
+                self._reply(cmd, ok_result(state="ready", episode="cancel"))
             else:  # 未识别命令（当前会话不适用）统一回执，避免 submit 挂起（镜像真实 CaptureSession）
                 cmd_name = getattr(cmd, "name", None)
                 self._reply(
@@ -380,7 +381,7 @@ class FakeInferSession:
         self.policy = SimpleNamespace(name="fake-policy", server_metadata={}, prompt=None)
         self.connected = False  # 策略服务器连接状态（infer connect 成功后为 True）
         self.prompt = None  # 当前推理文本指令（prompt；推理/录制前必须非空）
-        self.recording = False  # 推理会话是否开启 rollout 录制（capture episode start/end）
+        self.recording = False  # 推理会话是否开启 rollout 录制（capture episode start/end/cancel）
         self.continuous = False  # 持续推理运行位（rollout continuous / rollout stop）
         self.prompt_required = True  # 是否语言条件策略（openpi=True 门控；lerobot-act=False 不门控）
         # 会话使用的策略类型（决定配置项 schema）；缺省取配置 policy.type
@@ -477,6 +478,9 @@ class FakeInferSession:
             elif name == CMD_CAPTURE_EPISODE_END:  # 推理时 rollout 录制结束
                 self.recording = False
                 self._reply(cmd, ok_result(state="ready", episode="end", recording=False))
+            elif name == CMD_CAPTURE_EPISODE_CANCEL:  # 推理时取消录制并丢弃 episode
+                self.recording = False
+                self._reply(cmd, ok_result(state="ready", episode="cancel", recording=False))
             elif name == CMD_CAPTURE_SYNC:  # 推理录制同步采集元信息（operator/task_name 等）
                 # 与产线一致：走 parse_meta（同时接受 CLI 文本与 HTTP 原生 dict）
                 self._reply(cmd, ok_result(state="ready", meta=parse_meta((cmd.params or {}).get("meta"))))
@@ -1104,11 +1108,11 @@ def test_optional_mode_parsers_do_not_treat_non_string_falsy_values_as_missing(r
         parse_rollout_mode(raw)
 
 
-def test_commands_capture_episode_start_end_return_receipts():
-    """capability=capture/episode/start|end → submit，回执回显 episode / recording。
+def test_commands_capture_episode_start_end_cancel_return_receipts():
+    """capture episode lifecycle capabilities return authoritative receipts.
 
-    采集按钮据此互锁：开始采集回执 → 禁用「开始」、使能「结束」（前端还会读
-    ``capture_status.running`` 作为权威位）。
+    回执确认命令已执行并回显 episode；采集按钮的权威状态来自
+    ``capture_status.running``，而不是命令回执里的瞬时状态。
     """
     node = FakeNode()
     client = make_capture_commands_client(node)
@@ -1124,7 +1128,6 @@ def test_commands_capture_episode_start_end_return_receipts():
     body = started.json()
     assert body["status"] == "ok"
     assert body["data"]["episode"] == "start"
-    assert body["data"]["recording"] is True
 
     ended = client.post(
         "/v1/commands",
@@ -1132,7 +1135,18 @@ def test_commands_capture_episode_start_end_return_receipts():
     )
     assert ended.status_code == 200
     assert ended.json()["data"]["episode"] == "end"
-    assert ended.json()["data"]["recording"] is False
+
+    restarted = client.post(
+        "/v1/commands",
+        json={"command_id": "c3", "lease_id": lease, "capability": "capture/episode/start"},
+    )
+    assert restarted.status_code == 200
+    cancelled = client.post(
+        "/v1/commands",
+        json={"command_id": "c4", "lease_id": lease, "capability": "capture/episode/cancel"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["data"]["episode"] == "cancel"
 
     assert client.delete("/v1/captures", params={"lease_id": lease}).status_code == 200
     wait_node_state(node, NodeState.READY)
@@ -1300,6 +1314,31 @@ def test_captures_status_and_precheck():
     assert pre["node_state"] == NodeState.ACTIVE
     assert pre["lease_id"] == lease
     assert pre["leasable"] is False  # 已持租约 → 不可再租
+
+
+def test_captures_status_exposes_adapter_stream_diagnostics():
+    node = FakeNode()
+    streams = {
+        "enabled": True,
+        "state_hz": 100.0,
+        "cameras": {"head": {"read_hz": 30.0, "measured_hz": 29.5}},
+    }
+    node.adapter_health = SimpleNamespace(control_hz=100.0, measured_hz=99.0, streams=streams)
+    client = make_captures_client(node)
+
+    adapter = client.get("/v1/captures").json()["adapter"]
+
+    assert adapter["streams"] == streams
+
+
+def test_captures_status_omits_empty_adapter_stream_diagnostics():
+    node = FakeNode()
+    node.adapter_health = SimpleNamespace(control_hz=100.0, measured_hz=99.0, streams={})
+    client = make_captures_client(node)
+
+    adapter = client.get("/v1/captures").json()["adapter"]
+
+    assert "streams" not in adapter
 
 
 def test_captures_invalid_transition_returns_409():
@@ -1704,18 +1743,27 @@ def test_infers_status_exposes_prompt_and_recording_defaults():
 
 
 def test_infers_status_reports_capture_status_meta():
-    """status.capture_status 上报机器人进程的**元信息全集**（``meta`` 单一载体，分类可拓展）。
+    """status.capture_status 上报元信息与 recorder 诊断。
 
-    与 ``GET /v1/captures`` 同构：``{running, meta}``——不设 ``operator`` / ``task_name``
-    同义顶层字段（那些是 ``meta`` 里的键）。
+    ``GET /v1/infers`` 只返回两个快照共享的运行字段，不包含 captures 专用的 ``data_dir``；
+    也不设 ``operator`` / ``task_name`` 同义顶层字段（那些是 ``meta`` 里的键）。
     """
     node = FakeNode()
-    node.capture_status = CaptureStatus(running=True, meta={"operator": "policy", "task_name": "把零件放好"})
+    node.capture_status = CaptureStatus(
+        running=True,
+        meta={"operator": "policy", "task_name": "把零件放好"},
+        data_dir="/data/captures",
+        recording={"phase": "recording", "dropped": {}},
+    )
     client = make_infers_client(node)
     lease = install_lease(client)
     assert client.post("/v1/infers", headers={"X-Lease-Id": lease}).status_code == 200
     snap = client.get("/v1/infers").json()
-    assert snap["capture_status"] == {"running": True, "meta": {"operator": "policy", "task_name": "把零件放好"}}
+    assert snap["capture_status"] == {
+        "running": True,
+        "meta": {"operator": "policy", "task_name": "把零件放好"},
+        "recording": {"phase": "recording", "dropped": {}},
+    }
     # 未绑定 adapter / 未缓存 → None（不臆造空 meta）
     node.capture_status = None
     assert client.get("/v1/infers").json()["capture_status"] is None
@@ -1878,14 +1926,15 @@ def test_infers_config_available_before_session():
     assert cfg["missing"] == []
 
 
-def test_infers_episode_recording_start_end():
-    """推理时 rollout 录制：episode start/end → capture episode 命令 → recording 状态翻转。"""
+def test_infers_episode_recording_start_end_cancel():
+    """推理 rollout 录制的 start/end/cancel 都通过显式 HTTP 端点转发。"""
     node = FakeNode()
     client = make_infers_client(node)
     lease = install_lease(client)
     # 未进入推理会话：episode → 409
     assert client.post("/v1/infers/episode/start", headers={"X-Lease-Id": lease}).status_code == 409
     assert client.post("/v1/infers/episode/end", headers={"X-Lease-Id": lease}).status_code == 409
+    assert client.post("/v1/infers/episode/cancel", headers={"X-Lease-Id": lease}).status_code == 409
     assert client.post("/v1/infers", headers={"X-Lease-Id": lease}).status_code == 200
     # 开始录制
     r = client.post("/v1/infers/episode/start", headers={"X-Lease-Id": lease})
@@ -1902,8 +1951,16 @@ def test_infers_episode_recording_start_end():
     assert r.json()["episode"] == "end"
     assert r.json()["recording"] is False
     assert node.session.recording is False
+    # 重启后取消，不能把取消误当成正常落盘结束。
+    assert client.post("/v1/infers/episode/start", headers={"X-Lease-Id": lease}).status_code == 200
+    cancelled = client.post("/v1/infers/episode/cancel", headers={"X-Lease-Id": lease})
+    assert cancelled.status_code == 200
+    assert cancelled.json()["episode"] == "cancel"
+    assert cancelled.json()["recording"] is False
+    assert node.session.recording is False
     assert CMD_CAPTURE_EPISODE_START in [getattr(c, "name", None) for c in node.session.pulled]
     assert CMD_CAPTURE_EPISODE_END in [getattr(c, "name", None) for c in node.session.pulled]
+    assert CMD_CAPTURE_EPISODE_CANCEL in [getattr(c, "name", None) for c in node.session.pulled]
     assert client.delete("/v1/infers", params={"lease_id": lease}).status_code == 200
     wait_node_state(node, NodeState.READY)
 

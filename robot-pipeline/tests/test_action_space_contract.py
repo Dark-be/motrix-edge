@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from server.contract_server import create_app
 
-from motrix_edge.adapter.http_contract import TELEOP_MODES
+from motrix_edge.adapter.http_contract import PATH_CAPTURE_CANCEL, PATH_CAPTURE_END, PATH_CAPTURE_STATUS, TELEOP_MODES
 
 
 class _Robot(BaseRobot):
@@ -54,6 +54,10 @@ class _Env:
         self.rollouts = []
         self.executes = []
         self.on_frame = None
+        self.ready = True
+        self.streams = {}
+        self.cancel_calls = 0
+        self.recording = {"phase": "recording", "dropped": {}}
 
     def start(self):
         pass
@@ -63,9 +67,21 @@ class _Env:
 
     def health(self):
         return {
-            "ready": True,
+            "ready": self.ready,
             "teleop_enabled": self.robot.teleop_enabled,
             "teleop_mode": self.robot.teleop_mode,
+            "streams": self.streams,
+        }
+
+    def robot_capture_cancel(self):
+        self.cancel_calls += 1
+
+    def capture_status(self):
+        return {
+            "running": True,
+            "meta": {"operator": "tester"},
+            "data_dir": "/tmp/captures",
+            "recording": self.recording,
         }
 
     def robot_rollout(self, action, *, layout=None, arms=None):
@@ -139,6 +155,7 @@ def test_discover_keeps_public_combined_width_and_reports_segment_widths():
         },
     ]
     assert robot["state_arms"] == ["arm"]
+    assert "endpoints" not in robot
 
 
 def test_health_reports_authoritative_teleop_state():
@@ -152,3 +169,49 @@ def test_health_reports_authoritative_teleop_state():
     assert response.status_code == 200
     assert response.json()["enabled"] is True
     assert response.json()["mode"] == "delta"
+
+
+def test_health_exposes_stream_diagnostics():
+    env = _Env()
+    env.streams = {"enabled": True, "camera_errors": {"head": "disconnected"}}
+
+    with TestClient(create_app(env)) as client:
+        response = client.get("/v1/health")
+
+    assert response.status_code == 200
+    assert response.json()["streams"] == env.streams
+
+
+def test_root_self_description_lists_capture_cancel():
+    with TestClient(create_app(_Env())) as client:
+        response = client.get("/")
+
+    assert PATH_CAPTURE_CANCEL in response.json()["endpoints"]
+
+
+def test_capture_cancel_remains_available_when_robot_is_not_ready():
+    env = _Env()
+    env.robot.ready = False
+
+    with TestClient(create_app(env)) as client:
+        response = client.post(PATH_CAPTURE_CANCEL)
+        ready_gated = client.post(PATH_CAPTURE_END)
+
+    assert response.status_code == 200
+    assert env.cancel_calls == 1
+    assert ready_gated.status_code == 503
+
+
+def test_capture_status_exposes_recorder_diagnostics():
+    env = _Env()
+
+    with TestClient(create_app(env)) as client:
+        response = client.get(PATH_CAPTURE_STATUS)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "running": True,
+        "meta": {"operator": "tester"},
+        "data_dir": "/tmp/captures",
+        "recording": {"phase": "recording", "dropped": {}},
+    }

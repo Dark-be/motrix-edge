@@ -49,6 +49,7 @@ def adapter_state(node) -> dict:
 
     - ``running``：进程运行位；``control_hz`` / ``measured_hz``：名义 / 实测控制频率
       （来自节点缓存的心跳 ``adapter_health``，未缓存 → None）；
+    - ``streams``：逐流目标 / 实测频率、样本年龄与错误诊断；缓存为空时省略该键；
     - ``teleop`` / ``teleop_mode``：遥操作（人工接管）当前是否开启与映射模式
       （``absolute`` 示教 / ``delta`` 增量接管）——**仅支持遥操作的 adapter 会上报**
       （``set_teleop`` 记录；不支持者为 False / None），供前端显示「当前：程控 / 遥操作 /
@@ -57,7 +58,7 @@ def adapter_state(node) -> dict:
     adapter = getattr(node, "adapter", None)
     health = getattr(node, "adapter_health", None)
     teleop = bool(getattr(adapter, "teleop_enabled", False))
-    return {
+    state = {
         **adapter_ref(node),
         "running": getattr(adapter, "running", None) if adapter is not None else None,
         "control_hz": getattr(health, "control_hz", None) if health is not None else None,
@@ -65,6 +66,10 @@ def adapter_state(node) -> dict:
         "teleop": teleop,
         "teleop_mode": getattr(adapter, "teleop_mode", None) if teleop else None,
     }
+    streams = getattr(health, "streams", None) if health is not None else None
+    if streams:
+        state["streams"] = dict(streams)
+    return state
 
 
 def capture_raw(node):
@@ -73,10 +78,11 @@ def capture_raw(node):
 
 
 def capture_status(node) -> dict | None:
-    """机器人进程采集状态（序列化版：``running`` + ``meta`` 元信息全集）；未缓存 → None。
+    """机器人进程采集状态（运行位、元信息与 recorder 诊断）；未缓存 → None。
 
     ``meta`` 是 ``capture sync`` 同步到进程的**元信息全集**（采集员 / 任务名等是其中的键，
-    分类可拓展）——与 ``/v1/captures`` 的 ``capture_status`` 同构，不另设同义顶层字段。
+    分类可拓展）。本访问器只序列化两个快照共享的运行字段；``/v1/captures`` 另行补充
+    ``data_dir``，不设同义顶层字段。
     """
     raw = capture_raw(node)
     if raw is None:
@@ -84,4 +90,5 @@ def capture_status(node) -> dict | None:
     return {
         "running": bool(getattr(raw, "running", False)),
         "meta": dict(getattr(raw, "meta", {}) or {}),
+        "recording": dict(getattr(raw, "recording", {}) or {}),
     }

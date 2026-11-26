@@ -45,7 +45,7 @@ class FakeRobotAdapter(RobotAdapter):
     """内存态假适配器：模拟观测缓存 / 数据状态 / 健康状态，无硬件无网络。
 
     - ``observe`` 返回有限 qpos / action（含图像键，JPEG bytes）；
-    - ``capture_status`` 返回采集状态（运行位 + 元信息 + 数据目录 / 列表；数据由
+    - ``capture_status`` 返回采集状态（运行位 + 元信息 + 数据目录 + recorder 诊断；数据由
       SDK 自维护，无回合控制）；
     - ``health`` / ``ready`` / ``release`` 反映进程可用性（SDK 自维护硬件与连接）。
     """
@@ -85,9 +85,10 @@ class FakeRobotAdapter(RobotAdapter):
         self.release_calls = 0
         self.executed: list = []  # execute / rollout 记录（供测试断言）
         self.teleop_calls: list[tuple[bool, str | None]] = []  # set_teleop 记录（enabled, mode）
-        self.capture_episodes: list[str] = []  # start_capture / end_capture 记录（供测试断言）
+        self.capture_episodes: list[str] = []  # start / end / cancel 记录（供测试断言）
         self.capture_running = False  # 进程是否在采集（录制中）
         self.capture_meta: dict = {}  # 同步的采集元信息（保存数据时附加；供测试断言）
+        self.capture_recording: dict = {}  # recorder 阶段、逐流计数与错误诊断（供状态透传测试）
         # 三样观测状态：关节角（12）+ 夹爪（2）+ 末端位姿（12，与关节角同源成正解）
         self._qpos = np.zeros(self.ACTION_DIM_PER_ARM[ACTION_SPACE_JOINT], dtype=float)
         self._gripper = np.ones(self.ACTION_DIM_PER_ARM[ACTION_SPACE_GRIPPER], dtype=float)
@@ -195,13 +196,18 @@ class FakeRobotAdapter(RobotAdapter):
         self.capture_episodes.append("end")
         self.capture_running = False
 
+    def cancel_capture(self) -> None:
+        self.capture_episodes.append("cancel")
+        self.capture_running = False
+
     # -- 采集状态 / 元信息同步（进程自维护；供测试断言）--------------------------
     def capture_status(self):
-        """采集状态：运行位 + 采集员 / 任务名等元信息 + 数据目录 / 列表。"""
+        """采集状态：运行位 + 元信息 + 数据目录 + recorder 诊断。"""
         return CaptureStatus(
             running=self.capture_running,
             meta=dict(self.capture_meta),
             data_dir=self._data_dir,
+            recording=dict(self.capture_recording),
         )
 
     def sync_capture_meta(self, meta) -> None:

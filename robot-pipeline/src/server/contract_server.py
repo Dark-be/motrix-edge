@@ -20,23 +20,12 @@
 ``motrix_edge.adapter.{base,http_contract,shm_contract}``，契约单点），并直接写
 共享内存（ObsShmWriter）。env 不碰 HTTP / 共享内存，只负责控制 robot。
 
-env（BaseEnv）只控制 robot：控制线程 30Hz 限速步进 + 观测线程取帧发布、状态切换、接收
-控制方法（robot_reset / robot_execute ...）。本模块把 /v1 指令桥接到 env，并在每拍回调
-（env.on_frame，由 env 观测线程触发）中读取 env 保留的观测副本（= 控制线程采样的机械臂
-状态 + 本拍相机帧）组装 standard_obs、写入共享内存、缓存供 /observe 调试。
+env（BaseEnv）只控制 robot：控制、状态、逐相机与预览独立调度，recorder writer 异步落盘。
+本模块把 /v1 指令桥接到 env，并在预览回调（env.on_frame）中读取 env 组合好的最新观测，
+写入共享内存、缓存供 /observe 调试。
 
-端点（前缀 /v1）:
-    POST /v1/discover      自描述探活
-    GET  /v1/health        {ok, detail, control_hz, measured_hz, enabled, mode}
-    POST /v1/reset         复位到 home（非阻塞）
-    POST /v1/execute       raw 动作 {action, layout?, arms?}
-    POST /v1/rollout       推理动作 {action, layout?, arms?}（**人工接管中 → 409**）
-    POST /v1/teleop        遥操作 {enabled: bool, mode?: absolute|delta}
-    POST /v1/safe_stop     急停
-    POST /v1/capture/start 开始一轮采集（episode 开始）
-    POST /v1/capture/end   结束一轮采集（episode 结束）
-    POST /v1/capture/sync  同步采集元信息 {meta}（采集员 / 任务名等）
-    GET  /v1/capture/status {running, meta, data_dir}
+精确端点、请求字段与响应字段从 ``motrix_edge.adapter.http_contract`` 导入并以其为单一事实来源。
+本模块只实现路由到 env 的桥接，不维护第二份契约枚举。
 
 采集状态单一来源：原 ``GET /v1/data_status``（数据目录 + 数据列表）已**合并**进
 ``/v1/capture/status``（数据目录随采集状态一并上报）；数据文件列表不经 HTTP 上报——
@@ -84,6 +73,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_NAME,
     FIELD_OBSERVATION_KEYS,
     FIELD_OK,
+    FIELD_RECORDING,
     FIELD_ROBOT,
     FIELD_ROBOT_MODEL_ID,
     FIELD_ROBOT_MODEL_VERSION,
@@ -91,10 +81,12 @@ from motrix_edge.adapter.http_contract import (
     FIELD_SHM_NAME,
     FIELD_STATE_ARMS,
     FIELD_STATUS,
+    FIELD_STREAMS,
     FIELD_SUPPORTED_ADAPTERS,
     FIELD_TELEOP_ENABLED,
     FIELD_TELEOP_MODE,
     FIELD_TYPE,
+    PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
     PATH_CAPTURE_STATUS,
@@ -205,6 +197,24 @@ def _robot_capabilities(robot) -> dict[str, bool]:
         "execute": True,
         "streaming": bool(_robot_image_names(robot)),
     }
+
+
+def _robot_endpoints() -> list[str]:
+    """Canonical HTTP endpoints shown by the debug root."""
+    return [
+        PATH_DISCOVER,
+        PATH_HEALTH,
+        PATH_RESET,
+        PATH_EXECUTE,
+        PATH_ROLLOUT,
+        PATH_TELEOP,
+        PATH_SAFE_STOP,
+        PATH_CAPTURE_STATUS,
+        PATH_CAPTURE_SYNC,
+        PATH_CAPTURE_START,
+        PATH_CAPTURE_END,
+        PATH_CAPTURE_CANCEL,
+    ]
 
 
 _DEFAULT_HOST = "0.0.0.0"  # 对齐 Edge 侧 adapter.SDK_HOST
@@ -374,17 +384,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             "name": f"{_robot_name(robot)}_process_server",
             "action_dims": _robot_action_dims(robot),
             "action_spaces": list(getattr(robot, "ACTION_SPACES", None) or ("joint",)),
-            "endpoints": [
-                PATH_DISCOVER,
-                PATH_HEALTH,
-                PATH_RESET,
-                PATH_EXECUTE,
-                PATH_ROLLOUT,
-                PATH_TELEOP,
-                PATH_SAFE_STOP,
-                PATH_CAPTURE_START,
-                PATH_CAPTURE_END,
-            ],
+            "endpoints": _robot_endpoints(),
         }
 
     # ---------------------------------------------------------------- 自描述探活
@@ -438,6 +438,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             FIELD_MEASURED_HZ: h.get("measured_hz"),
             FIELD_TELEOP_ENABLED: bool(h.get("teleop_enabled", False)),
             FIELD_TELEOP_MODE: h.get("teleop_mode"),
+            FIELD_STREAMS: h.get("streams") or {},
         }
 
     # ---------------------------------------------------------------- 指令
@@ -516,7 +517,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 采集（episode）
     @app.post(PATH_CAPTURE_START)
     def capture_start():
-        """开始一轮采集（episode 开始）：env 置 capturing=True，观测线程记录观测。"""
+        """开始一轮采集：env 开启 recorder admission。"""
         _require_ready()
         env.robot_capture_start()
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
@@ -526,6 +527,12 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         """结束一轮采集（episode 结束）：env 置 capturing=False，保存为一条 episode。"""
         _require_ready()
         env.robot_capture_end()
+        return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
+
+    @app.post(PATH_CAPTURE_CANCEL)
+    def capture_cancel():
+        """取消尚未封闭的当前采集；accepted 仅确认命令入队。"""
+        env.robot_capture_cancel()
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     @app.post(PATH_CAPTURE_SYNC)
@@ -541,18 +548,13 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 采集状态
     @app.get(PATH_CAPTURE_STATUS)
     def capture_status():
-        """采集状态（运行位 / 元信息 / 数据目录）：Edge adapter.capture_status 消费。
-
-        ``{running, meta, data_dir}``——``running`` 是 **env 真实采集位**（capture/start↔end
-        之间为 True）；元信息统一放在 ``meta``（采集员 / 任务名等不另设同义顶层字段），
-        recorder 内部摘要是否公开由 env 的版本边界决定；数据目录随状态一并上报（原
-        ``/v1/data_status`` 已合入本端点）。
-        """
+        """按 HTTP 契约返回运行位、元信息、数据目录与 recorder 诊断。"""
         cs = env.capture_status()
         return {
             FIELD_RUNNING: bool(cs.get("running")),
             FIELD_META: cs.get("meta") or {},
             FIELD_DATA_DIR: cs.get("data_dir"),
+            FIELD_RECORDING: cs.get(FIELD_RECORDING) or {},
         }
 
     # ---------------------------------------------------------------- 调试（非契约）

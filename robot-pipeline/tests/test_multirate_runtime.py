@@ -235,6 +235,25 @@ class _StuckThread:
         return True
 
 
+class _IdleThread:
+    """Thread stub used to inspect startup state before any worker produces a sample."""
+
+    def __init__(self, *args, **kwargs):
+        del args, kwargs
+
+    @staticmethod
+    def start():
+        pass
+
+    @staticmethod
+    def join(timeout=None):
+        del timeout
+
+    @staticmethod
+    def is_alive():
+        return False
+
+
 def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monkeypatch):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
@@ -354,7 +373,8 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
 
     env.start()
     try:
-        _wait_until(lambda: bool(frames))
+        _wait_until(lambda: len(frames) >= 2)
+        runtime_health = env.health()
         env.robot_capture_start()
         _wait_until(lambda: bool(collector.states) and bool(collector.images))
     finally:
@@ -363,6 +383,80 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
     assert robot.state_count == robot.step_count
     assert collector.finished.is_set()
     assert collector.cancelled.is_set() is False
+    assert runtime_health["streams"]["measured_state_hz"] is not None
+    assert runtime_health["streams"]["measured_observation_hz"] is not None
+    assert all(camera["measured_hz"] is not None for camera in runtime_health["streams"]["cameras"].values())
+
+
+def test_restart_clears_stream_metrics_before_workers_produce_samples(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profiles = {
+        "head": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30},
+        "wrist": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30},
+    }
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": profiles}},
+    )
+
+    env.start()
+    _wait_until(
+        lambda: (
+            env.health()["streams"]["measured_state_hz"] is not None
+            and env.health()["streams"]["measured_observation_hz"] is not None
+            and all(camera["measured_hz"] is not None for camera in env.health()["streams"]["cameras"].values())
+        )
+    )
+    env.stop()
+    with env._metrics_lock:
+        assert env._control_periods
+
+    monkeypatch.setattr(env_module.threading, "Thread", _IdleThread)
+    env.start()
+    try:
+        health = env.health()
+        with env._metrics_lock:
+            assert not env._control_periods
+            assert env._control_prev_t == 0.0
+        assert health["streams"]["measured_state_hz"] is None
+        assert health["streams"]["state_last_sample_age_s"] is None
+        assert health["streams"]["measured_observation_hz"] is None
+        assert health["streams"]["observation_last_sample_age_s"] is None
+        assert all(camera["measured_hz"] is None for camera in health["streams"]["cameras"].values())
+        assert all(camera["last_sample_age_s"] is None for camera in health["streams"]["cameras"].values())
+    finally:
+        env.stop()
+
+
+def test_slow_observe_warning_labels_recent_success_metrics(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
+    messages = []
+    monkeypatch.setattr(env_module, "debug_print", lambda _name, message, _level: messages.append(message))
+    with env._metrics_lock:
+        env._observe_periods.append(0.1)
+        env._observe_prev_t = time.perf_counter() - 0.5
+
+    env._warn_slow_observe(env.OBS_SLOW_FRAME_S)
+
+    assert "recent successful cadence 10.0Hz" in messages[0]
+    assert "last sample" in messages[0]
+
+
+def test_slow_observe_warning_reports_no_successful_samples(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
+    messages = []
+    monkeypatch.setattr(env_module, "debug_print", lambda _name, message, _level: messages.append(message))
+
+    env._warn_slow_observe(env.OBS_SLOW_FRAME_S)
+
+    assert "no successful observation samples" in messages[0]
 
 
 def test_compatibility_runtime_preserves_complete_frame_mcap_sequence(tmp_path, monkeypatch):
@@ -691,11 +785,46 @@ def test_camera_error_makes_health_unready_even_after_a_previous_frame(tmp_path,
     env.loop_alive = env.state_alive = env.observe_alive = True
     env._camera_images = {"head": "old-head", "wrist": "old-wrist"}
     env._camera_errors = {"head": "RuntimeError: disconnected"}
+    with env._metrics_lock:
+        env._state_prev_t = time.perf_counter()
+        env._observe_prev_t = time.perf_counter()
+    with env._camera_lock:
+        env._camera_prev_t = {"head": time.perf_counter(), "wrist": time.perf_counter()}
+
+    first_sample_health = env.health()
+    assert first_sample_health["streams"]["measured_state_hz"] is None
+    assert first_sample_health["streams"]["measured_observation_hz"] is None
+    assert all(camera["measured_hz"] is None for camera in first_sample_health["streams"]["cameras"].values())
+    assert first_sample_health["streams"]["state_last_sample_age_s"] is not None
+    assert first_sample_health["streams"]["observation_last_sample_age_s"] is not None
+    assert all(camera["last_sample_age_s"] is not None for camera in first_sample_health["streams"]["cameras"].values())
+
+    with env._metrics_lock:
+        env._state_periods.extend((0.01, 0.01))
+        env._observe_periods.extend((0.05, 0.05))
+    with env._camera_lock:
+        env._camera_periods["head"].extend((0.04, 0.04))
+        env._camera_periods["wrist"].extend((0.05, 0.05))
 
     health = env.health()
 
     assert health["ready"] is False
     assert health["last_error"] == "RuntimeError: disconnected"
+    assert health["streams"]["camera_errors"] == {"head": "RuntimeError: disconnected"}
+    assert health["streams"]["state_hz"] == 30.0
+    assert health["streams"]["measured_state_hz"] == pytest.approx(100.0)
+    assert health["streams"]["state_last_sample_age_s"] == pytest.approx(0.0, abs=0.01)
+    assert health["streams"]["measured_observation_hz"] == pytest.approx(20.0)
+    assert health["streams"]["observation_last_sample_age_s"] == pytest.approx(0.0, abs=0.01)
+    assert health["streams"]["cameras"]["head"] | {"last_sample_age_s": 0.0} == {
+        "stream_hz": 30.0,
+        "read_hz": 30.0,
+        "measured_hz": pytest.approx(25.0),
+        "last_sample_age_s": 0.0,
+        "error": "RuntimeError: disconnected",
+    }
+    assert health["streams"]["cameras"]["head"]["last_sample_age_s"] == pytest.approx(0.0, abs=0.01)
+    assert health["streams"]["cameras"]["wrist"]["measured_hz"] == pytest.approx(20.0)
 
 
 def test_state_sample_error_makes_health_unready_and_records_source_drop(tmp_path, monkeypatch):
@@ -771,6 +900,8 @@ def test_state_publish_failure_does_not_stop_control_loop(tmp_path, monkeypatch)
     summary = env._recorder.finish()
 
     assert sample_count == 2
+    assert len(env._state_periods) == 1
+    assert env.health()["streams"]["measured_state_hz"] is not None
     assert env.last_error == "recording state publish failed: OSError: queue payload copy failed"
     assert summary["accepted"] == {"state": 1}
     assert summary["dropped"] == {"state_publish_error": 1}
@@ -904,6 +1035,36 @@ def test_camera_publish_failure_is_not_reported_as_a_camera_source_error(tmp_pat
     assert env.last_error == "recording image publish failed for head: OSError: queue payload copy failed"
     assert summary["dropped"] == {"image:head_publish_error": 1}
     assert summary["data_loss"] is True
+
+
+def test_camera_loop_updates_frequency_metrics_after_two_successful_reads(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 1000}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    reads = 0
+
+    def read_twice(_name):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            env._running = False
+        return f"frame-{reads}"
+
+    monkeypatch.setattr(robot, "get_observation_image", read_twice)
+    env._running = True
+    env._camera_loop("head", profile)
+
+    camera_health = env.health()["streams"]["cameras"]["head"]
+    assert reads == 2
+    assert len(env._camera_periods["head"]) == 1
+    assert camera_health["measured_hz"] is not None
+    assert camera_health["last_sample_age_s"] is not None
 
 
 def test_async_recorder_failure_is_reconciled_without_valid_observation(tmp_path, monkeypatch):

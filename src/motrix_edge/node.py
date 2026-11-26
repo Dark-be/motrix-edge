@@ -207,8 +207,8 @@ class EdgeNode:
         # adapter.health() 缓存（含 robot 名义/实测控制频率）：由 _check_adapter_alive 周期刷新，
         # server /v1/captures|infers 只读缓存，**不因前端轮询而实时请求 SDK**。
         self.adapter_health = None
-        # 采集状态缓存（adapter.capture_status()）：运行位 + 采集员 / 任务名等元信息 +
-        # 数据目录；主循环（READY / ACTIVE）周期刷新，server /v1/captures 只读缓存。
+        # 采集状态缓存（adapter.capture_status()）：运行位 + 元信息 + 数据目录 + recorder 诊断；
+        # 主循环（READY / ACTIVE）周期刷新，server /v1/captures 只读缓存。
         self._capture_status = None
         # 采集元信息选项存储（config/capture.yml）：capture meta 配置命令读写；缺省用
         # 默认路径（与 server / 会话同源），测试可注入临时 store。
@@ -381,7 +381,7 @@ class EdgeNode:
         """当前绑定 adapter **实际生效**的能力配置；**未绑定 → None**。
 
         与 ``adapter_config``（节点运行时配置状态，可能尚未应用）不同：读 adapter 实例
-        实际生效值（``configure()`` 应用后），并返回位姿动作与观测共用的 ``pose_frame``——
+        实际生效值（``configure()`` 应用后），并返回位姿动作与观测共用的 ``pose_frame``；
         ``enabled`` 为**能力启用字典**
         ``{"arms": {臂: bool}, "cameras": {相机: bool}}``（前端勾选展示 / 同步用）。
 
@@ -405,7 +405,7 @@ class EdgeNode:
         }
 
     def _adapter_config_current(self):
-        """adapter config current：当前 adapter 能力配置（启用臂 / 相机）。
+        """adapter config current：当前 adapter 实际生效能力。
 
         已绑定 → 当前 adapter **实际生效**（configure 应用后）；**未绑定 → rejected(409)**
         （没有机型信息，不猜默认；见 ``adapter_config_effective``）。
@@ -959,8 +959,8 @@ class EdgeNode:
     def _refresh_capture_status(self) -> None:
         """周期查询采集状态并缓存（READY / ACTIVE 期间，与 health 同节奏）。
 
-        ``capture_status()`` 返回运行位（进程是否正在采集）+ 采集员 / 任务名等元信息 +
-        数据目录 / 列表；查询 / 缓存语义与 ``health`` 一致（edge 自行查询，不依赖前端轮询，
+        ``capture_status()`` 返回运行位、元信息、数据目录与 recorder 诊断；查询 / 缓存语义与
+        ``health`` 一致（edge 自行查询，不依赖前端轮询，
         也不限于采集会话——未进会话时同样能看到进程状态）。
         """
         if self.adapter is None:

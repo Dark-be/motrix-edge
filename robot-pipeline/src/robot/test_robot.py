@@ -28,7 +28,7 @@ import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 
-from robot.base_robot import BaseRobot, CartesianActionError
+from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
 from robot.controller.test_arm_controller import TestArmController  # noqa: E402
 from robot.sensor.test_vision_sensor import TestVisionSensor  # noqa: E402
 
@@ -194,12 +194,17 @@ class TestRobot(BaseRobot):
         """
         images = []
         for name in self.IMAGE_NAMES:
-            info = self.sensors[name].get_information()
-            color = info.get("color") if info else None
-            if color is None:
-                raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} 无帧")
-            decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-            if decoded is None:
-                raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} JPEG 解码失败")
-            images.append(decoded[:, :, ::-1])  # BGR → RGB
+            try:
+                info = self.sensors[name].get_information()
+                color = info.get("color") if info else None
+                if color is None:
+                    raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} 无帧")
+                decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+                if decoded is None:
+                    raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} JPEG 解码失败")
+                images.append(decoded[:, :, ::-1])  # BGR → RGB
+            except CameraReadError:
+                raise
+            except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
+                raise CameraReadError(name, exc) from exc
         return images

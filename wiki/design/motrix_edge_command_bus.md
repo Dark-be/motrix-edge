@@ -79,6 +79,7 @@ class CommandResult:
 | `robot teleop`            | `enabled, mode?`  | 机器人 | 遥操作 / 人工接管（true/false + absolute/delta）                            | none |
 | `capture episode start`   | —                 | 任务级 | 开始一轮采集（adapter.start_capture）                                       | none |
 | `capture episode end`     | —                 | 任务级 | 结束一轮采集（adapter.end_capture）                                         | none |
+| `capture episode cancel`  | —                 | 任务级 | 取消一轮采集并丢弃本轮文件（adapter.cancel_capture）                        | none |
 | `node reset`              | —                 | 节点级 | 节点复位 / ERROR 恢复 → IDLE                                                | none |
 | `infer rollout`           | `mode?`           | 任务级 | 单步（缺省）/ 持续（continuous）推理                                        | none |
 | `infer rollout stop`      | —                 | 任务级 | 停止持续推理，保留会话与策略连接                                            | none |
@@ -117,7 +118,8 @@ CLI 的 `action` 是逗号 / 空白等分隔的数字文本。旧键 `qpos` / `a
     （且可能没有消费方），节点 ERROR 恢复路径也不该阻塞在同步等待上。经 HTTP 调用时回执为
     `accepted`（急停走旁路队列，任务运行期间也即时生效）；
 -   **其余全部命令走 submit** —— 「操作要确认成没成」，回执含结果字段（如 teleop 的
-    `teleop`/`mode`、episode 的 `episode`/`recording`、execute 的 `action`）。
+    `teleop`/`mode`、episode 的 `episode`〔仅推理会话额外回显 `recording`〕、execute 的
+    `action`）。
 
 **入口只有两个**：本地 CLI（进程内 `CommandBus`）与 HTTP 控制面（`CommandService`：REST 端点按
 命令词直调、`/v1/commands` 按 capability）。**派发本身单点共用**
