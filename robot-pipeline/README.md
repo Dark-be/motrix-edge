@@ -318,6 +318,7 @@ collector:
     type: act_mcap # 采集器类型：act_mcap（当前唯一；act_hdf5 已移除）
     save_dir: ./data/test_robot # 采集数据保存目录
     image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
+    jpeg_quality: 95 # raw RGB 转 JPEG 的质量（1–100）；已是 JPEG bytes 时不重复编码
 ```
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为
@@ -329,7 +330,12 @@ collector:
     `build_observation()` 在取帧完成、且选定最新完整状态后打点，故帧内状态不晚于该时间戳），
     qpos / action 来自最近完整控制拍——控制循环健康时通常相差约 1/`HZ`（≈ 33ms），但偏移会逐帧
     波动，控制线程调度停顿时还可能更久，**不能按固定滞后做时间平移校正，也不能把一个控制周期当作
-    硬上界**。**流式写入**：`start` → `collect` 直接落盘 → `finish`。
+    硬上界**。每拍 qpos/action 作为同一个 state 写入事件处理并使用相同 sequence/timestamp；MCAP 中仍是两条
+    独立消息，任一条写入失败都会使当前 episode 失效，`finish` 会删除本轮 MCAP/JSON，避免保留孤立的
+    qpos 或 action。**流式写入**：`start` → `collect` 直接落盘 → `finish`。
+
+-   `jpeg_quality` 仅控制 raw RGB 帧编码为 JPEG 时的质量，必须是 1–100 的整数，缺省为 95；输入
+    已是 JPEG bytes 时直接写入，不重复编码，因此该配置不会改变已有 JPEG 的质量。
 
 -   采集由 HTTP 控制：`POST /v1/capture/start` 开始，`POST /v1/capture/end` 结束并落盘（在观测线程
     生效，≤ 1/`OBS_HZ`；与运动指令**跨队列顺序不保证**，见
@@ -356,8 +362,8 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 ```
 
 -   自动统计：`relative_path`（mcap 文件名）、`robot_name` / `robot_type`（env 注入）、
-    `frames`（帧数）、`size_bytes`（文件字节）、`duration`（秒）、`sha256`（文件哈希）、
-    `created_at`（采集开始时间，ISO）。
+    `frames`（成功完整写入的 qpos/action state 事件数）、`size_bytes`（文件字节）、`duration`
+    （秒）、`sha256`（文件哈希）、`created_at`（采集开始时间，ISO）。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge
     侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
     在采集开始前或采集中同步均可；结束写 JSON 时附加。

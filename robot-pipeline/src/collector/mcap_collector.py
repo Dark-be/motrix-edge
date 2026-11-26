@@ -32,16 +32,9 @@
 > ``state_dims`` / ``action_layout`` / ``action_dims`` 里**。
 > 位姿**不入 mcap**（见 wiki/design/robot_pipeline_action_spaces.md）。
 
-帧时间以 obs 内 ``timestamp``（秒）为准：作消息 ``log_time``/``publish_time``（ns），
-并填入 CompressedImage 的 ``header.stamp``。可在 Foxglove 中按时间轴查看。
-
-⚠️ 该 ``timestamp`` 是**观测拍时刻**（观测线程 ``build_observation()`` 在取帧完成并选定最新完整
-机械臂状态后打点，故帧内状态不晚于该时间戳）：
-相机帧即本拍取，机械臂状态（qpos / action）来自**最近完整控制拍**——控制循环健康时与该时刻
-通常相差不超过约 ``1/HZ``（≈ 33ms），但会随两条独立限速循环的线程唤醒抖动逐帧变化，控制线程
-调度停顿时还可能更久。故对观测帧自身的 ``dt`` 与 episode 时长（末帧 − 首帧）无影响；但下游
-（ACT / LeRobot 转换）**不要按固定滞后做时间平移校正**，需要严格对齐时须知该偏移并非定值或
-硬上界。
+消息时间优先取事件内兼容字段 ``timestamp``（秒），缺失时使用 writer 墙钟，并写入
+``log_time`` / ``publish_time``；图片 ``header.stamp`` 使用同一时间。本提交只建立独立流与异步
+写入，状态和相机的源头时间戳由后续多频时间戳提交引入，因此不能用这里的回退时间推导流间相位。
 
 **流式写入**：``start()`` 打开文件 → 每次 ``collect()`` 直接落盘（不缓冲整段 episode，
 内存开销只随单帧大小）→ ``finish()`` 写入 footer 并返回文件路径：:
@@ -51,6 +44,9 @@
     c.collect(standard_obs)   # 每帧直接落盘
     c.finish()                # -> 已写入的 .mcap 文件 Path（并写同名 .json 元信息）
 
+qpos/action 是同一 state 事件中的两条 MCAP 消息；任一条写失败时，本轮 episode 不再接受
+后续消息，``finish()`` 会删除本轮 MCAP/JSON 并返回 ``None``。
+
 结束一轮时写与 mcap 同名的 JSON 元信息文件（``{uuid}.json``），描述该 mcap（见
 ``_write_meta_json``）。
 """
@@ -59,6 +55,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import uuid
 from datetime import datetime
@@ -149,13 +146,24 @@ class ActMcapCollector:
         self._save_dir.mkdir(parents=True, exist_ok=True)
         # 输入侧兼容 image_format；MCAP 输出恒为 JPEG（CompressedImage format='jpeg'）
         self._image_format = collector_config.get("image_format", "jpeg")
+        # OpenCV's historical implicit default is 95. Keep that behavior when the key is absent;
+        # deployments that prefer 90 configure it explicitly.
+        self._jpeg_quality = collector_config.get("jpeg_quality", 95)
+        if (
+            not isinstance(self._jpeg_quality, int)
+            or isinstance(self._jpeg_quality, bool)
+            or not 1 <= self._jpeg_quality <= 100
+        ):
+            raise ValueError("collector.jpeg_quality must be an integer from 1 to 100")
         # 流式状态：start() 打开 writer，collect() 直接落盘，finish() 关闭
         self._writer = None  # 当前 episode 的 mcap writer
         self._fp = None  # 对应文件句柄
         self._schema_qpos = None  # Float64MultiArray schema
         self._schema_img = None  # CompressedImage schema
         self._path: Path | None = None  # 当前 episode 文件路径
-        self._step_count = 0  # 当前 episode 已写帧数（sequence）
+        self._step_count = 0  # 当前 episode 成功完整写入的 qpos/action state 事件数
+        self._message_seq = 0  # MCAP 消息序号（状态与图像共用）
+        self._episode_write_error: str | None = None  # state 消息写失败后整轮不可再提交
         # ---- 元信息（finish 时写与 mcap 同名 JSON，描述该 mcap）----
         # 跨 episode 保留的字段（start() 时快照进新 episode）：
         self._identity: dict = {}  # 机器人身份（robot_name / robot_type），set_robot_meta() 设置
@@ -168,7 +176,8 @@ class ActMcapCollector:
         self._last_ts: float | None = None  # 末帧 timestamp（秒）
         debug_print(
             self.name,
-            f"Initialized with save_dir={self._save_dir}, image_format={self._image_format}",
+            f"Initialized with save_dir={self._save_dir}, image_format={self._image_format}, "
+            f"jpeg_quality={self._jpeg_quality}",
             "INFO",
         )
 
@@ -204,7 +213,11 @@ class ActMcapCollector:
         is_jpeg = isinstance(val, np.ndarray) and val.ndim == 1 and val.dtype == np.uint8
         if is_jpeg:
             return val.tobytes()
-        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(np.asarray(val), cv2.COLOR_RGB2BGR))
+        ok, buf = cv2.imencode(
+            ".jpg",
+            cv2.cvtColor(np.asarray(val), cv2.COLOR_RGB2BGR),
+            [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality],
+        )
         if not ok:
             raise ValueError("Failed to encode image as JPEG")
         return buf.tobytes()
@@ -213,9 +226,23 @@ class ActMcapCollector:
         """开启新一轮 episode 的 mcap 文件（流式：collect 直接落盘）。
 
         文件名用 UUID（``{uuid4().hex}.mcap``，全局唯一，无编号扫描/冲突）。
-        若上一轮未 finish，先防御性关闭（写 footer）再开新文件。
+        若上一轮未 finish，先防御性关闭并删除其产物，再开新文件。
         """
-        self._close_writer()
+        try:
+            unfinished_path = self._close_writer()
+        except Exception as exc:
+            self._discard_after_close_failure(exc)
+            raise
+        if unfinished_path is not None:
+            try:
+                self._discard_episode_files(unfinished_path)
+            except Exception:
+                # Keep defensive cleanup retryable for the same reason as cancel(): closing the
+                # previous writer clears _path before unlinking its artifacts.
+                self._path = unfinished_path
+                raise
+            self._reset_discarded_episode_metadata()
+        self._episode_write_error = None
         from mcap_ros2.writer import Writer
 
         self._path = self._save_dir / f"{uuid.uuid4().hex}.mcap"
@@ -224,6 +251,10 @@ class ActMcapCollector:
         self._schema_qpos = self._writer.register_msgdef(TYPE_FLOAT64_MULTI_ARRAY, MSG_FLOAT64_MULTI_ARRAY)
         self._schema_img = self._writer.register_msgdef(TYPE_COMPRESSED_IMAGE, MSG_COMPRESSED_IMAGE)
         self._step_count = 0
+        self._message_seq = 0
+        # ``recording`` is an episode-owned summary. It must not leak through the persistent
+        # capture-sync metadata into the next episode.
+        self._pending.pop("recording", None)
         # 本轮元信息基线（finish 写同名 JSON）：created_at = 采集开始时间（ISO 本地）；
         # identity（robot_name/robot_type）与已同步字段（operator/task_name/...）跨
         # episode 保留，在此快照进本轮基线——采集开始前同步的信息不会因新 episode 丢失。
@@ -242,73 +273,224 @@ class ActMcapCollector:
     def collect(self, standard_obs: dict):
         """写入一帧观测（**直接落盘**，不缓冲内存）。需先 ``start()``。
 
-        帧时间以 obs 内 ``timestamp``（秒）为准（= **观测拍时刻**，由观测线程打点，见模块
-        docstring），转 ns 作 MCAP log_time / header.stamp；obs 缺失 timestamp 时回退本地时钟。
+        帧时间优先取 obs 内 ``timestamp``（秒），转 ns 作 MCAP log_time / header.stamp；
+        obs 缺失 timestamp 时回退本地时钟。
         """
-        if self._writer is None:
-            raise RuntimeError("ActMcapCollector not started; call start() first")
+        self._ensure_writable()
 
+        sequence = self._message_seq
+        frame_time = self._resolve_frame_time(standard_obs)
+        self._collect_state(standard_obs, sequence, frame_time)
+        images = self._images_from(standard_obs)
+        if images:
+            self._collect_images(standard_obs, images, sequence, frame_time)
+
+    @staticmethod
+    def _resolve_frame_time(standard_obs: dict) -> tuple[float, int]:
+        """返回兼容帧时间（秒、纳秒），不提交 episode 时间边界。"""
         timestamp_s = standard_obs.get(KEY_TIMESTAMP)
         if timestamp_s is None:
             timestamp_s = time.time()
-        # 首末帧时间戳：duration（采集时长）= 末帧 - 首帧
-        if self._first_ts is None:
-            self._first_ts = timestamp_s
-        self._last_ts = timestamp_s
-        ts_ns = int(timestamp_s * 1e9)
-        sec, nanosec = divmod(ts_ns, 1_000_000_000)
+        return timestamp_s, int(timestamp_s * 1e9)
+
+    def _record_frame_time(self, timestamp_s: float) -> None:
+        """首条有效消息成功写入后提交 episode 时间边界。"""
+        self._first_ts = timestamp_s if self._first_ts is None else min(self._first_ts, timestamp_s)
+        self._last_ts = timestamp_s if self._last_ts is None else max(self._last_ts, timestamp_s)
+
+    def _record_message_written(self, sequence: int, timestamp_s: float) -> None:
+        """首条消息成功写入后提交序号与 episode 时间边界。"""
+        self._message_seq = max(self._message_seq, sequence + 1)
+        self._record_frame_time(timestamp_s)
+
+    def _ensure_writable(self) -> None:
+        """拒绝未启动或已因 state 部分写入而失效的 episode。"""
+        if self._writer is None:
+            raise RuntimeError("ActMcapCollector not started; call start() first")
+        if self._episode_write_error is not None:
+            raise RuntimeError(
+                f"ActMcapCollector episode is unusable after a state write failure: {self._episode_write_error}"
+            )
+
+    def collect_state(self, standard_obs: dict):
+        """写入同拍 qpos 与实际执行 action；任一消息写失败会使本轮 episode 作废。"""
+        self._ensure_writable()
+        seq = self._message_seq
+        self._collect_state(standard_obs, seq)
+
+    def _collect_state(
+        self,
+        standard_obs: dict,
+        sequence: int,
+        frame_time: tuple[float, int] | None = None,
+    ) -> None:
         qpos = np.asarray(standard_obs[KEY_QPOS], dtype=np.float64).tolist()
         action = np.asarray(standard_obs[KEY_ACTION], dtype=np.float64).tolist()
-        seq = self._step_count
-        self._step_count += 1
-
-        # qpos（状态向量）/ action（同维同布局的本拍实际执行向量）：std_msgs/msg/Float64MultiArray
-        for topic, data in ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action)):
-            self._writer.write_message(
-                topic=topic,
-                schema=self._schema_qpos,
-                message={"layout": {"dim": [], "data_offset": 0}, "data": data},
-                log_time=ts_ns,
-                publish_time=ts_ns,
-                sequence=seq,
-            )
-        # images：每相机一个 topic，sensor_msgs/msg/CompressedImage（jpeg）
-        for key, val in standard_obs.items():
-            if key.startswith(CAMERA_PREFIX) and val is not None:
-                cam_name = key[len(CAMERA_PREFIX) :]
+        timestamp_s, ts_ns = frame_time or self._resolve_frame_time(standard_obs)
+        recorded_time = False
+        try:
+            for topic, data in ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action)):
                 self._writer.write_message(
-                    topic=f"{TOPIC_IMAGE_PREFIX}{cam_name}",
-                    schema=self._schema_img,
-                    message={
-                        "header": {
-                            "stamp": {"sec": sec, "nanosec": nanosec},
-                            "frame_id": "",
-                        },
-                        "format": OUTPUT_IMAGE_FORMAT,
-                        "data": self._image_to_jpeg(val),
-                    },
+                    topic=topic,
+                    schema=self._schema_qpos,
+                    message={"layout": {"dim": [], "data_offset": 0}, "data": data},
                     log_time=ts_ns,
                     publish_time=ts_ns,
-                    sequence=seq,
+                    sequence=sequence,
                 )
+                if not recorded_time:
+                    self._record_message_written(sequence, timestamp_s)
+                    recorded_time = True
+        except Exception as exc:
+            self._episode_write_error = f"{type(exc).__name__}: {exc}"
+            raise
+        self._step_count += 1
+
+    def collect_images(self, standard_obs: dict):
+        """写入一拍相机图像；无图像键时安全 no-op。"""
+        self._ensure_writable()
+        images = self._images_from(standard_obs)
+        if not images:
+            return
+        seq = self._message_seq
+        self._collect_images(standard_obs, images, seq)
+
+    @staticmethod
+    def _images_from(standard_obs: dict) -> list[tuple[str, object]]:
+        return [
+            (key, value) for key, value in standard_obs.items() if key.startswith(CAMERA_PREFIX) and value is not None
+        ]
+
+    def _collect_images(
+        self,
+        standard_obs: dict,
+        images: list[tuple[str, object]],
+        sequence: int,
+        frame_time: tuple[float, int] | None = None,
+    ) -> None:
+        timestamp_s, ts_ns = frame_time or self._resolve_frame_time(standard_obs)
+        sec, nanosec = divmod(ts_ns, 1_000_000_000)
+        recorded_time = False
+        for key, val in images:
+            cam_name = key[len(CAMERA_PREFIX) :]
+            data = self._image_to_jpeg(val)
+            self._writer.write_message(
+                topic=f"{TOPIC_IMAGE_PREFIX}{cam_name}",
+                schema=self._schema_img,
+                message={
+                    "header": {"stamp": {"sec": sec, "nanosec": nanosec}, "frame_id": ""},
+                    "format": OUTPUT_IMAGE_FORMAT,
+                    "data": data,
+                },
+                log_time=ts_ns,
+                publish_time=ts_ns,
+                sequence=sequence,
+            )
+            if not recorded_time:
+                self._record_message_written(sequence, timestamp_s)
+                recorded_time = True
 
     def finish(self) -> Path | None:
         """结束当前 episode：写入 MCAP footer、写同名 JSON 元信息，返回 mcap 文件路径。
 
-        未 start 过返回 None。JSON 元信息文件与 mcap 同名（``{uuid}.json``，把
-        ``.mcap`` 后缀替换为 ``.json``），描述该 mcap（relative_path / robot_name /
-        robot_type / operator / task_name / frames / size_bytes / duration / sha256 /
-        created_at + 同步字段）。
+        未 start 过返回 None；qpos/action 任一消息曾写失败时删除整轮产物并返回 None。
+        JSON 元信息文件与 mcap 同名（``{uuid}.json``，把 ``.mcap`` 后缀替换为
+        ``.json``），描述该 mcap（relative_path / robot_name / robot_type / operator /
+        task_name / frames / size_bytes / duration / sha256 / created_at + 同步字段）。
         """
-        path = self._close_writer()
+        episode_state = (self._writer, self._fp, self._path, self._schema_qpos, self._schema_img)
+        if any(value is not None for value in episode_state) and not all(value is not None for value in episode_state):
+            self.cancel()
+            return None
+        if self._episode_write_error is not None:
+            try:
+                self.cancel()
+            except Exception:
+                # The original state write already made this episode unusable. If cancel removed
+                # every artifact but closing the damaged writer also failed, there is no result or
+                # cleanup obligation left to surface. An unlink failure restores _path and must
+                # still propagate so callers can retry cancel().
+                if self._path is not None:
+                    raise
+            return None
+        try:
+            path = self._close_writer()
+        except Exception as exc:
+            self._discard_after_close_failure(exc)
+            raise
         if path is not None:
-            self._write_meta_json(path)
+            try:
+                self._write_meta_json(path)
+            except Exception as exc:
+                # MCAP + JSON form one episode artifact. A footer-only MCAP is not a successful
+                # episode and must not be left for upload/scanning as an ambiguous partial result.
+                try:
+                    self._discard_episode_files(path)
+                except Exception as cleanup_exc:
+                    # Keep the path reachable so recorder.cancel() can retry cleanup, and retain
+                    # both causes in the surfaced error instead of hiding the write failure.
+                    self._path = path
+                    raise RuntimeError(
+                        f"{type(exc).__name__}: {exc}; cleanup failed: {type(cleanup_exc).__name__}: {cleanup_exc}"
+                    ) from exc
+                self._reset_discarded_episode_metadata()
+                raise
             debug_print(
                 self.name,
                 f"Collector finish: episode finished, {self._step_count} steps -> {path}",
                 "INFO",
             )
         return path
+
+    def cancel(self) -> Path | None:
+        """关闭 writer 并删除本轮 MCAP/JSON；未开始或重复取消时幂等。"""
+        try:
+            path = self._close_writer()
+        except Exception as exc:
+            self._discard_after_close_failure(exc)
+            raise
+        if path is None:
+            self._episode_write_error = None
+            return None
+        try:
+            self._discard_episode_files(path)
+        except Exception:
+            # Keep cleanup retryable. _close_writer() clears _path after closing the file, so a
+            # transient unlink failure must restore it for recorder.cancel()'s best-effort retry.
+            self._path = path
+            raise
+        self._episode_write_error = None
+        self._reset_discarded_episode_metadata()
+        debug_print(self.name, f"Collector cancel: episode discarded -> {path}", "INFO")
+        return path
+
+    def _discard_after_close_failure(self, close_error: Exception) -> None:
+        """回滚关闭失败留下的 episode；清理也失败时保留路径供后续重试。"""
+        path = self._path
+        if path is None:
+            self._episode_write_error = None
+            return
+        try:
+            self._discard_episode_files(path)
+        except Exception as cleanup_exc:
+            raise RuntimeError(
+                f"{type(close_error).__name__}: {close_error}; "
+                f"cleanup failed: {type(cleanup_exc).__name__}: {cleanup_exc}"
+            ) from close_error
+        self._path = None
+        self._schema_qpos = None
+        self._schema_img = None
+        self._episode_write_error = None
+        self._reset_discarded_episode_metadata()
+
+    def _reset_discarded_episode_metadata(self) -> None:
+        """清空已删除 episode 的计数与时间边界，保留跨 episode 的 identity/pending。"""
+        self._step_count = 0
+        self._message_seq = 0
+        self._meta = {}
+        self._start_wall = None
+        self._first_ts = None
+        self._last_ts = None
 
     # ---- 采集元信息（meta）：写入接口统一为 set_*_meta，读取用 meta property ----
     def set_meta(self, meta: dict) -> None:
@@ -356,7 +538,8 @@ class ActMcapCollector:
         """写与 mcap 同名的 JSON 元信息文件（``{uuid}.json``），描述该 mcap。
 
         - 自动统计：``relative_path``（mcap 文件名）/ ``robot_name`` / ``robot_type`` /
-          ``frames``（帧数）/ ``size_bytes``（文件字节）/ ``duration``（秒）/ ``sha256``
+          ``frames``（成功完整写入的 qpos/action state 事件数）/ ``size_bytes``（文件字节）/
+          ``duration``（秒）/ ``sha256``
           （文件哈希）/ ``created_at``（采集开始时间 ISO）；
         - 同步字段：``operator`` / ``task_name`` 未同步以 null 占位（等待 capture sync）；
           其余同步字段（``description`` 等）附加在末尾。
@@ -381,10 +564,37 @@ class ActMcapCollector:
             if key not in meta:
                 meta[key] = value
         json_path = path.with_suffix(".json")  # episode_N.json（mcap 后缀改为 json）
-        with open(json_path, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
+        temp_path = json_path.with_suffix(f"{json_path.suffix}.tmp")
+        write_error = None
+        try:
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, json_path)
+        except Exception as exc:
+            write_error = exc
+            raise
+        finally:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except Exception as cleanup_exc:
+                if write_error is not None:
+                    raise RuntimeError(
+                        f"{type(write_error).__name__}: {write_error}; "
+                        f"cleanup failed: {type(cleanup_exc).__name__}: {cleanup_exc}"
+                    ) from write_error
+                raise
         debug_print(self.name, f"Meta written -> {json_path}", "INFO")
         return json_path
+
+    @staticmethod
+    def _discard_episode_files(path: Path) -> None:
+        """删除一轮 episode 的完整/临时产物；供 cancel 与失败回滚共用。"""
+        path.unlink(missing_ok=True)
+        json_path = path.with_suffix(".json")
+        json_path.unlink(missing_ok=True)
+        json_path.with_suffix(f"{json_path.suffix}.tmp").unlink(missing_ok=True)
 
     @staticmethod
     def _sha256(path: Path) -> str:
@@ -396,17 +606,37 @@ class ActMcapCollector:
         return digest.hexdigest()
 
     def _close_writer(self) -> Path | None:
-        """关闭当前 writer（写 footer）；无打开 writer 时返回 None。"""
-        if self._writer is None:
+        """关闭当前/部分初始化的 writer，返回其路径；无 episode 状态时返回 None。"""
+        if self._writer is None and self._fp is None and self._path is None:
             return None
+        path = self._path
+        writer_error = None
         try:
-            self._writer.finish()
+            try:
+                if self._writer is not None:
+                    self._writer.finish()
+            except Exception as exc:
+                writer_error = exc
         finally:
             self._writer = None
-            if self._fp is not None:
-                self._fp.close()
+            close_error = None
+            try:
+                if self._fp is not None:
+                    self._fp.close()
+            except Exception as exc:
+                close_error = exc
+            finally:
                 self._fp = None
-        path, self._path = self._path, None
+            if close_error is not None:
+                if writer_error is not None:
+                    raise RuntimeError(
+                        f"{type(writer_error).__name__}: {writer_error}; "
+                        f"file close failed: {type(close_error).__name__}: {close_error}"
+                    ) from writer_error
+                raise close_error
+        if writer_error is not None:
+            raise writer_error
+        self._path = None
         self._schema_qpos = None
         self._schema_img = None
         return path
