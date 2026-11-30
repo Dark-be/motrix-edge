@@ -38,8 +38,9 @@ capture 运行契约提供。
 
 运行时只有 `BaseEnv` 一套实现。未配置 `streams.enabled` 时仍使用同一 recorder 和 action 语义，只是
 沿用控制线程内状态采样与观测线程统一取相机；启用后控制、状态、逐相机和观测各自按配置调度。双臂
-Piper 的唯一机型配置 `dual_piper.yml` 与 `dual_alicia_piper.yml` 默认启用多频调度；深度能力保留但
-默认关闭，现场需要时只需将 `robot.depth.enabled` 改为 `true`。其它机型仍按各自配置决定是否启用。
+Piper 的唯一机型配置 `dual_piper.yml` 与 `dual_alicia_piper.yml` 默认启用多频调度；三路彩色硬件
+流与应用读取 / 落盘均为 30Hz。深度能力保留但默认关闭，需要时由现场显式开启；深度只进入
+实时观测，不写入 MCAP。其它机型仍按各自配置决定是否启用。
 
 ## 拓扑
 

@@ -78,6 +78,8 @@ def test_multirate_camera_profiles_are_inline_and_match_robot_cameras(name):
     for profile in profiles.values():
         assert all(isinstance(profile[key], int) and profile[key] > 0 for key in ("width", "height", "stream_fps"))
         assert 0 < float(profile["read_hz"]) <= profile["stream_fps"]
+        assert profile["stream_fps"] == 30
+        assert profile["read_hz"] == 30
 
 
 def test_single_piper_reuses_dual_piper_cross_port_keys():
@@ -129,6 +131,14 @@ def test_depth_block_shape(name):
     cameras = block.get("cameras")
     assert isinstance(cameras, list), f"{name} 的 robot.depth.cameras 应为列表（空 = 全部具备深度的相机）"
     assert all(isinstance(camera, str) and camera for camera in cameras), f"{name} 的 cameras 含空项"
+
+
+@pytest.mark.parametrize("name", ("dual_piper.yml", "dual_alicia_piper.yml"))
+def test_dual_arm_depth_is_disabled_by_default(name):
+    """两种双臂采集机型默认不开深度，避免影响三路彩色采集。"""
+    block = _load(name)["robot"]["depth"]
+    assert block["enabled"] is False
+    assert block["cameras"] == []  # 现场开启时，空列表 = 该机型声明的全部深度相机
 
 
 def _resolve_tcp(section, arms):
