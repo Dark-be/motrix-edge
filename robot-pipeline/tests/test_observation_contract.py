@@ -288,6 +288,13 @@ def test_legacy_zero_step_rad_remains_a_valid_frozen_joint_limit():
     assert robot.step_rad == 0
 
 
+def test_missing_joint_speed_uses_pi_radians_per_second():
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+
+    assert robot.max_joint_speed_rad_s == pytest.approx(np.pi)
+    assert robot.step_rad == pytest.approx(np.pi / 30.0)
+
+
 def test_invalid_legacy_step_rad_error_names_the_configured_key():
     with pytest.raises(ValueError, match=r"robot\.step_rad must be finite and non-negative"):
         _Robot({"init_joint": [0.0, 0.0], "step_rad": "invalid"})
@@ -901,7 +908,7 @@ def test_step_supports_single_arm_layout():
 
     robot.step()
 
-    np.testing.assert_allclose(robot.applied, [0.1] * 6 + [0.5])
+    np.testing.assert_allclose(robot.applied, [robot.step_rad] * 6 + [0.5])
 
 
 def test_public_action_reports_limited_command_actually_applied():
@@ -912,8 +919,9 @@ def test_public_action_reports_limited_command_actually_applied():
     state = robot.sample_state()
 
     np.testing.assert_allclose(robot.target_action, [1.0] * robot.JOINT + [0.5])
-    np.testing.assert_allclose(robot.applied, [0.1] * robot.JOINT + [0.5])
-    np.testing.assert_allclose(state[robot.KEY_ACTION], [0.1] * robot.JOINT + [0.5])
+    expected = [robot.step_rad] * robot.JOINT + [0.5]
+    np.testing.assert_allclose(robot.applied, expected)
+    np.testing.assert_allclose(state[robot.KEY_ACTION], expected)
 
 
 def test_public_action_reports_hardware_normalized_command():
@@ -979,7 +987,7 @@ def test_step_can_interpolate_cached_teleop_target_without_rereading_master(monk
 
     assert reads == {"joint": 1, "gripper": 1}
     np.testing.assert_allclose(robot.target_action, [0.3] * robot.JOINT + [0.6])
-    np.testing.assert_allclose(robot.action, [0.2] * robot.JOINT + [0.6])
+    np.testing.assert_allclose(robot.action, [2 * robot.step_rad] * robot.JOINT + [0.6])
 
 
 @pytest.mark.parametrize(
@@ -1122,7 +1130,7 @@ def test_failed_hardware_write_is_not_published_as_executed_action(monkeypatch):
     robot = _SingleArmRobot()
     robot.execute(np.array([0.3] * robot.JOINT + [0.5]), commit_guard=_commit_now)
     robot.step()
-    np.testing.assert_allclose(robot.action, [0.1] * robot.JOINT + [0.5])
+    np.testing.assert_allclose(robot.action, [robot.step_rad] * robot.JOINT + [0.5])
 
     def fail_write(_action):
         raise RuntimeError("write failed")

@@ -102,6 +102,8 @@ class LayoutPlan:
 
 
 class BaseRobot:
+    DEFAULT_MAX_JOINT_SPEED_RAD_S = float(np.pi)
+
     # ---- 身份 / 能力（对齐 adapter 契约；子类覆盖）----
     NAME = "base_robot"  # 展示名缺省值（配置 robot.name 可覆盖）
     ADAPTER_TYPE = "base_robot"  # 本机器人对应的 adapter 类型（entry point 名）
@@ -168,15 +170,19 @@ class BaseRobot:
         self.robot_config = dict(robot_config or {})
         # 展示名：配置 ``robot.name`` 覆盖，None / 空串回退类常量 ``NAME``（机型默认名）
         self.name = str(self.robot_config.get("name") or self.NAME).strip() or self.NAME
-        # 速度配置与控制频率解耦；兼容旧 step_rad 时按历史 30Hz 换算。
+        # 速度配置与控制频率解耦；兼容旧 step_rad 时按历史 30Hz 换算；两者都缺失时统一用 π rad/s。
         if "max_joint_speed_rad_s" in self.robot_config:
             self._joint_speed_config_key = "robot.max_joint_speed_rad_s"
             configured_speed = self.robot_config["max_joint_speed_rad_s"]
             speed_scale = 1.0
-        else:
+        elif "step_rad" in self.robot_config:
             self._joint_speed_config_key = "robot.step_rad"
-            configured_speed = self.robot_config.get("step_rad", 0.1)
+            configured_speed = self.robot_config["step_rad"]
             speed_scale = 30.0
+        else:
+            self._joint_speed_config_key = "robot.max_joint_speed_rad_s"
+            configured_speed = self.DEFAULT_MAX_JOINT_SPEED_RAD_S
+            speed_scale = 1.0
         if isinstance(configured_speed, bool):
             raise ValueError(f"{self._joint_speed_config_key} must be finite and non-negative")
         try:

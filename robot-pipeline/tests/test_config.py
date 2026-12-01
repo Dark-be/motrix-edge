@@ -14,6 +14,8 @@
 
 """robot-pipeline 运行根目录与配置回退测试。"""
 
+import math
+
 from config import config_path, get_config_dir, get_log_dir, get_root_dir, load_config
 
 
@@ -59,4 +61,12 @@ def test_dual_piper_capture_profile_is_three_640x480_30hz_streams(monkeypatch, t
     assert config["streams"]["cameras"] == {"profiles": profiles}
     assert config["streams"]["recording"] == {"buffer_seconds": 1.0}
     assert config["collector"]["jpeg_quality"] == 90
-    assert config["robot"]["max_joint_speed_rad_s"] == 3.0
+    assert config["robot"]["max_joint_speed_rad_s"] == math.pi
+
+
+def test_all_packaged_robot_profiles_use_pi_joint_speed(monkeypatch, tmp_path):
+    """真机、混合机型与测试机器人共用同一 π rad/s 关节限速。"""
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
+
+    for name in ("dual_alicia_piper.yml", "dual_piper.yml", "single_piper.yml", "test_robot.yml"):
+        assert load_config(name)["robot"]["max_joint_speed_rad_s"] == math.pi

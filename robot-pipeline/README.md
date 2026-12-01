@@ -416,7 +416,8 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 
 `POST /v1/teleop` `{"enabled": true}` 开启后，多频模式按 `leader_read_hz` 从主臂读取目标，兼容模式
 则每个控制拍读取；控制拍继续对最近目标限速跟随。限速优先使用与控制频率解耦的
-`robot.max_joint_speed_rad_s`，旧 `robot.step_rad` 仅按历史 30 Hz 换算为速度以兼容已有配置。遥操作默认关闭
+`robot.max_joint_speed_rad_s`（所有内置机型统一为 π rad/s），旧 `robot.step_rad` 仅按历史 30 Hz
+换算为速度以兼容现场旧配置；两者都缺失时同样回退 π rad/s。遥操作默认关闭
 （adapter 通讯控制中暂时均为 false）。`mode` 选映射模式：
 
 -   `absolute`（缺省）：主臂**绝对**位姿直连从臂 target——主从同构、位姿已对齐的示教采集；
