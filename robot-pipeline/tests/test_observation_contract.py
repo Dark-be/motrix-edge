@@ -110,15 +110,61 @@ class _ControllerBackedRobot(BaseRobot):
 
 
 class _StateController:
-    def __init__(self, joint, gripper):
+    def __init__(self, joint, gripper, *, velocity=None, torque=None, tau_ff=None):
         self.joint = joint
         self.gripper = gripper
+        self.velocity = velocity
+        self.torque = torque
+        self.last_tau_ff = tau_ff
 
     def get_joint(self):
         return self.joint
 
     def get_gripper(self):
         return self.gripper
+
+    def get_motor_state_snapshot(self):
+        if self.velocity is None or self.torque is None:
+            return None
+        return SimpleNamespace(vel=np.asarray(self.velocity), tau=np.asarray(self.torque))
+
+
+def test_motor_telemetry_is_same_state_event_and_self_described(monkeypatch):
+    robot = _ControllerBackedRobot({"init_joint": [0.0, 0.0]})
+    robot.controllers = {
+        "left_arm": _StateController(
+            [1.0, 2.0],
+            0.5,
+            velocity=[0.1, 0.2],
+            torque=[1.1, 1.2],
+            tau_ff=np.array([0.3, 0.4]),
+        )
+    }
+    robot.configure_motor_telemetry(True)
+    timestamp_ns = 1_790_000_000_123_456_789
+    monkeypatch.setattr("robot.base_robot.time.time_ns", lambda: timestamp_ns)
+
+    state = robot.sample_state_event()
+
+    np.testing.assert_allclose(state[robot.KEY_JOINT_VELOCITY], [0.1, 0.2])
+    np.testing.assert_allclose(state[robot.KEY_TORQUE], [1.1, 1.2])
+    np.testing.assert_allclose(state[robot.KEY_TAU_FF], [0.3, 0.4])
+    for key in (robot.KEY_QPOS, robot.KEY_ACTION, robot.KEY_JOINT_VELOCITY, robot.KEY_TORQUE, robot.KEY_TAU_FF):
+        assert state["timestamps_ns"][key] == timestamp_ns
+    layouts = robot.state_layout()["signal_layouts"]
+    assert layouts[robot.KEY_JOINT_VELOCITY]["unit"] == "rad/s"
+    assert layouts[robot.KEY_TORQUE]["unit"] == layouts[robot.KEY_TAU_FF]["unit"] == "N.m"
+
+
+def test_motor_telemetry_drops_all_three_signals_when_snapshot_is_incomplete(monkeypatch):
+    robot = _ControllerBackedRobot({"init_joint": [0.0, 0.0]})
+    robot.controllers = {"left_arm": _StateController([1.0, 2.0], 0.5, velocity=None, torque=None, tau_ff=[0.3, 0.4])}
+    robot.configure_motor_telemetry(True)
+    monkeypatch.setattr("robot.base_robot.time.time_ns", lambda: 1_790_000_000_123_456_789)
+
+    state = robot.sample_state_event()
+
+    assert not {robot.KEY_JOINT_VELOCITY, robot.KEY_TORQUE, robot.KEY_TAU_FF} & state.keys()
 
 
 def test_build_observation_includes_timestamp_key():

@@ -71,6 +71,10 @@ def test_all_packaged_profiles_use_unified_multistream_runtime(monkeypatch, tmp_
             for profile in profiles.values()
         )
         assert streams["recording"] == {"buffer_seconds": 1.0}
+        if name == "test_robot.yml":
+            assert "motor" not in streams
+        else:
+            assert streams["motor"] == {"enabled": True}
         assert config["collector"]["jpeg_quality"] == 90
 
 

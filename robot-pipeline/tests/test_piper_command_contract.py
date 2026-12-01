@@ -353,6 +353,29 @@ def test_inactive_gravity_keeps_mit_profile_torque_reference(piper_modules):
     controller.set_joint(np.zeros(6))
 
     np.testing.assert_allclose([command["t_ff"] for command in controller.robot.commands], np.arange(1, 7) * 0.1)
+    np.testing.assert_allclose(controller.last_tau_ff, np.arange(1, 7) * 0.1)
+
+
+def test_tau_ff_snapshot_updates_only_after_complete_sdk_submission(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    robot = _MitRobot()
+    controller.robot = robot
+    controller.last_tau_ff = np.full(6, -1.0)
+    calls = 0
+
+    def fail_mid_command(**command):
+        nonlocal calls
+        calls += 1
+        robot.commands.append(command)
+        if calls == 3:
+            raise RuntimeError("CAN write failed")
+
+    robot.move_mit = fail_mid_command
+    with pytest.raises(RuntimeError, match="CAN write failed"):
+        controller.set_joint(np.zeros(6), torque_ff=np.arange(6, dtype=np.float64))
+
+    np.testing.assert_allclose(controller.last_tau_ff, -1.0)
 
 
 @pytest.mark.parametrize(("key", "value"), [("alpha", float("nan")), ("alpha", -1.0), ("t_ff_limit", float("nan"))])

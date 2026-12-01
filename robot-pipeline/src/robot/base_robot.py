@@ -159,6 +159,9 @@ class BaseRobot:
     KEY_POSE = "observations/pose"  # 实测末端位姿键（POSE > 0 时写入；每臂 xyz + rpy，**不交错**）
     KEY_POSE_TARGET = "observations/pose_target"  # 目标关节段的 FK（支持位姿动作时写入）
     KEY_ACTION = "action"  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
+    KEY_JOINT_VELOCITY = "observations/joint_velocity"
+    KEY_TORQUE = "observations/torque"
+    KEY_TAU_FF = "observations/tau_ff"
     CAMERA_PREFIX = "observations/images/"  # 相机图像键前缀（<prefix><cam_name>）
     DEPTH_PREFIX = "observations/depth/"  # 在线深度观测；独立于采集图片前缀
     KEY_TIMESTAMP = "timestamp"  # 观测帧时刻（观测线程打帧时写入，非控制拍采样时刻）
@@ -248,6 +251,7 @@ class BaseRobot:
         # 逐臂记录最近一次夹爪目标是否越界：scoped 命令只能更新自己的作用域，不能清掉
         # 其他臂仍在持续的裁剪状态。
         self._gripper_target_clipped_arms: set[str] = set()
+        self.motor_telemetry_enabled = False
 
         # 帧计数（get_observation() 每帧自增；server 组装 standard_obs 时附带）
         self.seq = 0
@@ -619,11 +623,75 @@ class BaseRobot:
 
         dimensions = dims()
         public_layout = self.LAYOUT_SEPARATOR.join((self.STATE_SPACE, self.ACTION_SPACE_GRIPPER))
-        return {
+        layout = {
             "state_layout": public_layout,
             "state_dims": dimensions,
             "action_layout": public_layout,
             "action_dims": [entry.copy() for entry in dimensions],
+        }
+        if self.motor_telemetry_enabled:
+            joint_dims = [
+                {"index": arm_index * per_arm + offset, "arm": arm, "kind": kind, "name": name}
+                for kind in ("joint_velocity", "torque", "tau_ff")
+                for arm_index, arm in enumerate(self.state_arms())
+                for offset, name in enumerate(labels)
+            ]
+            width = self.JOINT
+            layout["signal_layouts"] = {
+                "observations/joint_velocity": {
+                    "space": "joint_velocity",
+                    "unit": "rad/s",
+                    "dims": [dict(entry, index=index) for index, entry in enumerate(joint_dims[:width])],
+                },
+                "observations/torque": {
+                    "space": "joint_torque",
+                    "unit": "N.m",
+                    "dims": [dict(entry, index=index) for index, entry in enumerate(joint_dims[width : 2 * width])],
+                },
+                "observations/tau_ff": {
+                    "space": "joint_torque_feedforward",
+                    "unit": "N.m",
+                    "dims": [dict(entry, index=index) for index, entry in enumerate(joint_dims[2 * width :])],
+                },
+            }
+        return layout
+
+    def configure_motor_telemetry(self, enabled: bool) -> None:
+        """启停仅录制的 Piper 电机遥测；不支持的机型保持关闭。"""
+        self.motor_telemetry_enabled = bool(enabled and self.supports_motor_telemetry())
+
+    def supports_motor_telemetry(self) -> bool:
+        if not self.ARM_NAMES:
+            return False
+        try:
+            controllers = [self._controller_for_arm(arm) for arm in self.ARM_NAMES]
+        except (KeyError, ValueError):
+            return False
+        return all(callable(getattr(controller, "get_motor_state_snapshot", None)) for controller in controllers)
+
+    def get_motor_telemetry(self) -> dict[str, np.ndarray] | None:
+        """同拍读取执行臂速度/实测力矩，并附最近一次成功提交的 MIT 前馈。"""
+        velocities, torques, feedforwards = [], [], []
+        for arm in self.ARM_NAMES:
+            controller = self._controller_for_arm(arm)
+            snapshot = controller.get_motor_state_snapshot()
+            tau_ff = getattr(controller, "last_tau_ff", None)
+            if snapshot is None or tau_ff is None:
+                return None
+            velocity = np.asarray(snapshot.vel, dtype=np.float64).reshape(-1)
+            torque = np.asarray(snapshot.tau, dtype=np.float64).reshape(-1)
+            feedforward = np.asarray(tau_ff, dtype=np.float64).reshape(-1)
+            if any(values.shape != (self.JOINTS_PER_ARM,) for values in (velocity, torque, feedforward)):
+                return None
+            if not all(np.all(np.isfinite(values)) for values in (velocity, torque, feedforward)):
+                return None
+            velocities.append(velocity)
+            torques.append(torque)
+            feedforwards.append(feedforward)
+        return {
+            self.KEY_JOINT_VELOCITY: np.concatenate(velocities),
+            self.KEY_TORQUE: np.concatenate(torques),
+            self.KEY_TAU_FF: np.concatenate(feedforwards),
         }
 
     @classmethod
@@ -1231,6 +1299,12 @@ class BaseRobot:
             }
         if pose is not None:
             state[self.KEY_POSE] = pose
+        if self.motor_telemetry_enabled:
+            telemetry = self.get_motor_telemetry()
+            if telemetry is not None:
+                state.update(telemetry)
+                if sample_timestamp_ns is not None:
+                    state[KEY_TIMESTAMPS_NS].update({key: sample_timestamp_ns for key in telemetry})
         if self.pose_target_dim() > 0:
             # 初始帧尚无目标/实际指令时，目标位姿回退本拍已采样关节，禁止再次读取硬件。
             target_joints = joints if self.target_action is None and self.action is None else self._target_joints()

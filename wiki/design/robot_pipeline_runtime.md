@@ -131,6 +131,10 @@ env **不在控制流程内自行启动采集**，故 `capture start`
     线程在取帧完成后才在锁内选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。机器人提供
     位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与 qpos
     **同拍**，下游不会读到错拍的组合。
+    Piper 配置 `streams.motor.enabled=true` 时，状态拍还从每个执行控制器读取一次电机缓存，并把
+    `observations/joint_velocity`、`observations/torque` 与最近一次完整成功提交的
+    `observations/tau_ff` 作为同一录制事件入队；任一臂快照或前馈不可用时三条遥测同时缺失，不复用
+    上一拍。它们不进入 Edge 共享内存与推理观测。
 -   `frames_observation()`：把逐相机线程提供的 `{name: {color, timestamp...}}` 组装为
     `observations/images/<cam_name>`。
 -   `build_observation(frames)`（观测线程）：把最新完整 `motion_state` 与相机缓存组成预览观测，

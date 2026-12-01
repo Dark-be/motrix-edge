@@ -115,6 +115,9 @@ TYPE_COMPRESSED_IMAGE = "sensor_msgs/msg/CompressedImage"
 # topic 名（每信号一个）
 TOPIC_QPOS = "observations/qpos"
 TOPIC_ACTION = "action"
+TOPIC_JOINT_VELOCITY = "observations/joint_velocity"
+TOPIC_TORQUE = "observations/torque"
+TOPIC_TAU_FF = "observations/tau_ff"
 TOPIC_IMAGE_PREFIX = "observations/images/"
 
 
@@ -390,7 +393,17 @@ class ActMcapCollector:
     def _collect_state(self, standard_obs: dict, sequence: int) -> None:
         qpos = np.asarray(standard_obs[KEY_QPOS], dtype=np.float64).tolist()
         action = np.asarray(standard_obs[KEY_ACTION], dtype=np.float64).tolist()
-        values = ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action))
+        values = [(TOPIC_QPOS, qpos), (TOPIC_ACTION, action)]
+        for topic in (TOPIC_JOINT_VELOCITY, TOPIC_TORQUE, TOPIC_TAU_FF):
+            if topic not in standard_obs:
+                continue
+            signal = np.asarray(standard_obs[topic], dtype=np.float64).reshape(-1)
+            expected = len(self._state_layout.get("signal_layouts", {}).get(topic, {}).get("dims", []))
+            if signal.shape != (expected,):
+                raise ValueError(f"{topic} dim {signal.size} != declared {expected}")
+            if not np.all(np.isfinite(signal)):
+                raise ValueError(f"{topic} contains non-finite values")
+            values.append((topic, signal.tolist()))
         timestamp_ns = self._state_timestamp(standard_obs)
         try:
             for topic, data in values:
@@ -587,6 +600,7 @@ class ActMcapCollector:
             "state_dims": self._state_layout.get("state_dims") or [],
             "action_layout": self._state_layout.get("action_layout"),
             "action_dims": self._state_layout.get("action_dims") or [],
+            "signal_layouts": self._state_layout.get("signal_layouts") or {},
             "control": self._control_layout.get("arms") or {},
             "operator": self._pending.get("operator"),
             "task_name": self._pending.get("task_name"),
@@ -629,6 +643,7 @@ class ActMcapCollector:
             "state_dims": self._state_layout.get("state_dims") or [],
             "action_layout": self._state_layout.get("action_layout"),
             "action_dims": self._state_layout.get("action_dims") or [],
+            "signal_layouts": self._state_layout.get("signal_layouts") or {},
             "control": self._control_layout.get("arms") or {},
             "operator": self._pending.get("operator"),
             "task_name": self._pending.get("task_name"),

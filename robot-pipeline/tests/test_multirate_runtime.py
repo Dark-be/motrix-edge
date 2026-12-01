@@ -624,6 +624,11 @@ def test_multirate_rejects_rates_above_control_hz(tmp_path, monkeypatch, field, 
         )
 
 
+def test_multirate_rejects_non_boolean_motor_telemetry_switch():
+    with pytest.raises(ValueError, match=r"streams\.motor\.enabled must be a bool"):
+        BaseEnv.validate_stream_config({"enabled": True, "motor": {"enabled": "yes"}})
+
+
 def test_multirate_rejects_robot_without_independent_camera_reader(tmp_path, monkeypatch):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)

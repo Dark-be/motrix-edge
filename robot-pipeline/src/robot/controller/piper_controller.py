@@ -116,6 +116,7 @@ class PiperController(ArmController):
         self.gravity: GravityCompensator | None = None
         self._gravity_warned: str | None = None  # 前馈降级 / 限幅告警去重（同一原因只打一条）
         self._motor_state_error: str | None = None
+        self.last_tau_ff: np.ndarray | None = None
 
     def connect(
         self,
@@ -139,6 +140,7 @@ class PiperController(ArmController):
         self.gravity = None
         self._gravity_warned = None
         self._motor_state_error = None
+        self.last_tau_ff = None
         if gravity is not None and role == "follower":
             self.enable_gravity_compensation(gravity)
 
@@ -394,6 +396,13 @@ class PiperController(ArmController):
             self._limit_warned = None  # 回到限位内：下次超限重新告警一条
 
         if self.ctrl_mode == "mit":
+            effective_tau_ff = np.asarray(
+                [
+                    params.t_ref if torque_ff is None else float(torque_ff[i])
+                    for i, params in enumerate(self.mit_profile.joints)
+                ],
+                dtype=np.float64,
+            )
             for i in range(6):
                 params = self.mit_profile.joints[i]
                 self.robot.move_mit(
@@ -402,10 +411,12 @@ class PiperController(ArmController):
                     v_des=params.vel_ref,
                     kp=params.kp,
                     kd=params.kd,
-                    t_ff=params.t_ref if torque_ff is None else float(torque_ff[i]),
+                    t_ff=float(effective_tau_ff[i]),
                 )
+            self.last_tau_ff = effective_tau_ff.copy()
         elif self.ctrl_mode == "joint":
             self.robot.move_j(joint.tolist())
+            self.last_tau_ff = None
         else:
             raise RuntimeError(f"{self.name}: unsupported control mode {self.ctrl_mode!r}")
 

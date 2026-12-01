@@ -239,6 +239,39 @@ def test_state_and_camera_topics_use_their_source_timestamps(tmp_path):
     assert collector.meta["timestamp_sources"] == {"observations/images/head": {"global_time": 1}}
 
 
+def test_motor_telemetry_topics_share_state_timestamp(tmp_path):
+    collector = _collector(tmp_path)
+    dims = [{"index": index, "arm": "right", "kind": "joint", "name": f"j{index + 1}"} for index in range(2)]
+    collector.set_state_layout(
+        {
+            "signal_layouts": {
+                topic: {"space": topic.rsplit("/", 1)[-1], "unit": "test", "dims": dims}
+                for topic in ("observations/joint_velocity", "observations/torque", "observations/tau_ff")
+            }
+        }
+    )
+    timestamp_ns = time.time_ns()
+    collector.collect_state(
+        {
+            "observations/qpos": [1.0, 2.0, 0.5],
+            "action": [1.0, 2.0, 0.5],
+            "observations/joint_velocity": [0.1, 0.2],
+            "observations/torque": [1.1, 1.2],
+            "observations/tau_ff": [0.3, 0.4],
+            "timestamps_ns": {"observations/qpos": timestamp_ns, "action": timestamp_ns},
+        }
+    )
+
+    assert [message["topic"] for message in collector._writer.messages] == [
+        "observations/qpos",
+        "action",
+        "observations/joint_velocity",
+        "observations/torque",
+        "observations/tau_ff",
+    ]
+    assert {message["log_time"] for message in collector._writer.messages} == {timestamp_ns}
+
+
 def test_state_event_rejects_different_qpos_and_action_timestamps(tmp_path):
     collector = _collector(tmp_path)
     timestamp_ns = time.time_ns()

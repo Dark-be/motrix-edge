@@ -124,6 +124,7 @@ class BaseEnv:
         "leader_read_hz",
         "observation_hz",
         "recording",
+        "motor",
         "cameras",
     }
     _CAMERA_KEYS = {"profiles"}
@@ -131,6 +132,7 @@ class BaseEnv:
     _PROFILE_KEYS = _PROFILE_REQUIRED_KEYS | {"depth_mode"}
     _DEPTH_MODES = {"off", "stream_only", "aligned"}
     _RECORDING_KEYS = {"buffer_seconds"}
+    _MOTOR_KEYS = {"enabled"}
 
     def __init__(self, robot, capture_config: dict | None = None, stream_config: dict | None = None):
         self.robot = robot
@@ -160,6 +162,9 @@ class BaseEnv:
         configure_cameras = getattr(self.robot, "configure_camera_profiles", None)
         if callable(configure_cameras):
             configure_cameras(self._camera_profiles)
+        configure_motor = getattr(self.robot, "configure_motor_telemetry", None)
+        if callable(configure_motor):
+            configure_motor(self.stream_config.get("motor", {}).get("enabled", False))
         self._running = False
         self._stop_incomplete = False
         self._control_thread: threading.Thread | None = None
@@ -308,6 +313,10 @@ class BaseEnv:
         cls._reject_unknown_keys(recording, cls._RECORDING_KEYS, "streams.recording")
         if "buffer_seconds" in recording:
             cls._positive_number(recording["buffer_seconds"], "recording.buffer_seconds")
+        motor = cls._mapping(config["motor"], "streams.motor") if "motor" in config else {}
+        cls._reject_unknown_keys(motor, cls._MOTOR_KEYS, "streams.motor")
+        if "enabled" in motor and not isinstance(motor["enabled"], bool):
+            raise ValueError("streams.motor.enabled must be a bool")
 
         cameras = cls._mapping(config["cameras"], "streams.cameras") if "cameras" in config else {}
         cls._reject_unknown_keys(cameras, cls._CAMERA_KEYS, "streams.cameras")
@@ -336,6 +345,8 @@ class BaseEnv:
         normalized["enabled"] = enabled
         if "recording" in config:
             normalized["recording"] = recording
+        if "motor" in config:
+            normalized["motor"] = motor
         if "cameras" in config:
             normalized["cameras"] = dict(cameras)
             if "profiles" in cameras:
@@ -560,6 +571,7 @@ class BaseEnv:
             "teleop_follow_axes": list(self.robot.teleop_follow_axes) if self.robot.teleop_enabled else None,
             "streams": {
                 "enabled": True,
+                "motor": {"enabled": bool(getattr(self.robot, "motor_telemetry_enabled", False))},
                 "state_hz": self.STATE_HZ,
                 "measured_state_hz": measured_state_hz,
                 "state_last_sample_age_s": state_last_sample_age_s,
