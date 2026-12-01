@@ -7,13 +7,13 @@ server:
   host: 0.0.0.0
   port: 8090
 
-# 机器人控制配置（单臂双 Piper：Leader 主臂 + Follower 从臂；硬件 SDK 仅在机器人端安装）
+# 机器人控制配置（左 Piper 主臂 + 右 Piper 从臂 + 头部/右腕相机）
 robot:
   name: single_piper_001
   type: single_piper_robot
   max_joint_speed_rad_s: 3.141592653589793 # 统一关节限速（π rad/s），按实际控制频率换算每拍增量
   depth:
-    enabled: false # 当前无深度相机；保留统一的显式关闭语义
+    enabled: false # 在线观测能力，默认关闭；不进入采集落盘
   mit:
     profile: default # 内置缺省档案；自定义档案见 README 的 robot.mit 配置说明
   init_joint: [0, 0, 0, 0, 0, 0] # 初始关节角（rad，6 关节）：joint 空间
@@ -22,9 +22,12 @@ robot:
     enabled: true # 为后续位姿能力预置统一的工具尖端原点
     offset: [0, 0, 0.13] # TCP 在 Follower 法兰系 +z 方向 13 cm
     arms: {}
-  ports: # 控制器端口（CAN 接口名；**必填**，缺失 / 空串 → 启动报错）
-    leader: can_right # Leader 主臂
-    follower: can_left # Follower 从臂
+  ports:
+    left_master: m_left # 左主手（遥操作输入）
+    right: right # 右从臂（执行）
+  cameras:
+    cam_head: "" # 头部 RealSense 序列号：现场填写
+    cam_right_wrist: "" # 右腕 RealSense 序列号：现场填写
   leader_firmware: v188 # Leader 主臂固件版本（default / v188 / v189；按实际固件调整）
   follower_firmware: v188 # Follower 从臂固件版本
   # 重力前馈（可选；见 wiki/design/robot_pipeline_impedance.md）：t_ff = α·τ̂_g(实测 q)
@@ -36,8 +39,21 @@ robot:
     t_ff_limit: 16.0 # 单关节前馈上限（N·m）：固件硬限幅 ±16，这里只能收紧
     params: gravity/piper_6dof.json # 同型号 Piper 可共享；需要独立标定时用 arms.<臂名>.params 覆盖
 
+streams:
+  enabled: true
+  control_hz: 100
+  follower_state_hz: 100
+  leader_read_hz: 30
+  recording:
+    buffer_seconds: 1.0
+  cameras:
+    profiles:
+      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:
   type: act_mcap # 采集器类型：act_mcap（act_hdf5 暂不可用）
   save_dir: ./data/single_piper # 采集数据保存目录
-  image_format: jpeg # 输入侧兼容字段；MCAP 落盘恒为 jpeg（本机器人无相机，无实际图像数据）
+  image_format: jpeg # 输入侧兼容字段；MCAP 落盘恒为 jpeg
+  jpeg_quality: 90

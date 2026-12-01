@@ -23,9 +23,12 @@
 硬件 SDK（alicia_d_sdk / pyAgxArm / pyrealsense2 / v4l2）**仅在机器人端安装**。
 """
 
+import time
+
 import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
+from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
 from robot.base_robot import BaseRobot, CameraReadError
 from robot.controller.alicia_teach_controller import AliciaTeachController  # noqa: E402
@@ -57,6 +60,7 @@ class DualAliciaPiperRobot(BaseRobot):
     POSE_DIM_PER_ARM = 6
     POSE = 12  # 两个 slave 从臂的实测末端位姿（每臂 xyz + rpy）
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+    INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     DEPTH_CAMERAS: tuple[str, ...] = ("cam_head",)
     SHM_NAME = "dual_piper_obs"
@@ -109,13 +113,33 @@ class DualAliciaPiperRobot(BaseRobot):
                     mit_profile=self.mit_profiles_by_arm[arm],
                 )
             debug_print(self.name, "Setup controllers done", "INFO")
-            self.sensors["cam_head"].connect(
-                device=self.camera_devices["cam_head"],
-                pixel_format="jpg",
-                enable_depth="cam_head" in self.depth_cameras,
-            )
-            self.sensors["cam_left_wrist"].connect(device=self.camera_devices["cam_left_wrist"], pixel_format="jpg")
-            self.sensors["cam_right_wrist"].connect(device=self.camera_devices["cam_right_wrist"], pixel_format="jpg")
+            for name in self.IMAGE_NAMES:
+                profile = self.camera_profiles.get(name, {})
+                if name == "cam_head":
+                    options = {
+                        "device": self.camera_devices[name],
+                        "pixel_format": (
+                            RealsenseSensor.PIXEL_FORMAT_RAW if profile else RealsenseSensor.PIXEL_FORMAT_JPG
+                        ),
+                        "enable_depth": name in self.depth_cameras,
+                    }
+                    if profile:
+                        options.update(
+                            color_size=(profile["width"], profile["height"]),
+                            color_fps=profile["stream_fps"],
+                        )
+                else:
+                    options = {
+                        "device": self.camera_devices[name],
+                        "pixel_format": Cv2Sensor.PIXEL_FORMAT_RAW if profile else Cv2Sensor.PIXEL_FORMAT_JPG,
+                    }
+                    if profile:
+                        options.update(
+                            width=profile["width"],
+                            height=profile["height"],
+                            fps=profile["stream_fps"],
+                        )
+                self.sensors[name].connect(**options)
             debug_print(self.name, "Setup sensors done", "INFO")
             self.ready = True
         except BaseException:
@@ -153,25 +177,38 @@ class DualAliciaPiperRobot(BaseRobot):
         frames = []
         for name in self.IMAGE_NAMES:
             try:
-                sensor = self.sensors[name]
-                info = sensor.get_information()
-                color = info.get("color") if info else None
-                if color is None:
-                    raise RuntimeError(f"DualAliciaPiperRobot.get_observation_images: 相机 {name} 无帧")
-                if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
-                    decoded = color  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
-                else:
-                    decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-                    if decoded is None:
-                        debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
-                        decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
-                    decoded = decoded[:, :, ::-1]  # BGR → RGB
-                frames.append({"color": decoded, "depth": info.get("depth")})
+                frames.append(self.get_observation_frame(name))
             except CameraReadError:
                 raise
             except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
                 raise CameraReadError(name, exc) from exc
         return frames
+
+    def get_observation_frame(self, name: str) -> dict:
+        """读取一台相机的 raw RGB、可选对齐深度与源头时间。"""
+        if name not in self.sensors:
+            raise KeyError(f"unknown camera {name!r}")
+        capture_start_ns = time.time_ns()
+        sensor = self.sensors[name]
+        info = sensor.get_information()
+        color = info.get("color") if info else None
+        if color is None:
+            raise RuntimeError(f"DualAliciaPiperRobot.get_observation_frame: 相机 {name} 无帧")
+        if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
+            decoded = color
+        else:
+            decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+            if decoded is None:
+                raise RuntimeError(f"DualAliciaPiperRobot.get_observation_frame: 相机 {name} JPEG 解码失败")
+            decoded = decoded[:, :, ::-1]
+        metadata = info.get(KEY_TIMESTAMP_METADATA) or {"color": {"source": "host_capture_start"}}
+        return {
+            "color": decoded,
+            "depth": info.get("depth"),
+            KEY_TIMESTAMP_NS: info.get(KEY_TIMESTAMP_NS, capture_start_ns),
+            KEY_TIMESTAMPS_NS: info.get(KEY_TIMESTAMPS_NS, {}),
+            KEY_TIMESTAMP_METADATA: metadata,
+        }
 
     def _apply_action(self, action: np.ndarray):
         """把底层执行向量 ``[关节段 | 夹爪段]`` 拆分到 slave 从臂下发（关节限速已在 step() 内完成）。

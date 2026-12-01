@@ -1190,7 +1190,10 @@ class BaseRobot:
     def capture_frames(self) -> dict:
         """读取本拍彩色/深度帧并组装在线观测。"""
         frames = dict(zip(self.IMAGE_NAMES, self.get_observation_frames(), strict=True))
-        return self.frames_observation(frames)
+        return self.images_observation(
+            {name: frame["color"] for name, frame in frames.items()},
+            {name: frame.get("depth") for name, frame in frames.items()},
+        )
 
     def get_observation_image(self, name: str):
         """读取单个相机；支持多频读取的子类必须实现单 sensor 访问。"""

@@ -58,9 +58,17 @@ def dual_alicia_module(piper_modules):
     alicia = ModuleType(module_names[0])
     alicia.AliciaTeachController = type("AliciaTeachController", (), {"__init__": lambda self, name=None: None})
     cv2_sensor = ModuleType(module_names[1])
-    cv2_sensor.Cv2Sensor = type("Cv2Sensor", (), {"__init__": lambda self, name=None: None})
+    cv2_sensor.Cv2Sensor = type(
+        "Cv2Sensor",
+        (),
+        {"__init__": lambda self, name=None: None, "PIXEL_FORMAT_JPG": "jpg", "PIXEL_FORMAT_RAW": "raw"},
+    )
     realsense = ModuleType(module_names[2])
-    realsense.RealsenseSensor = type("RealsenseSensor", (), {"__init__": lambda self, name=None: None})
+    realsense.RealsenseSensor = type(
+        "RealsenseSensor",
+        (),
+        {"__init__": lambda self, name=None: None, "PIXEL_FORMAT_JPG": "jpg", "PIXEL_FORMAT_RAW": "raw"},
+    )
     v4l2 = ModuleType(module_names[3])
     v4l2.V4l2Sensor = type("V4l2Sensor", (), {"__init__": lambda self, name=None: None, "PIXEL_FORMAT_JPG": "jpg"})
     sys.modules.update(dict(zip(module_names, (alicia, cv2_sensor, realsense, v4l2), strict=True)))
@@ -633,11 +641,11 @@ def test_dual_piper_camera_pixel_format_preserves_compatibility_mode(piper_modul
     assert all(
         sensor.calls[0]
         == {
-                "device": multirate_robot.camera_devices[name],
-                "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
-                "enable_depth": False,
-                "color_size": (640, 480),
-                "color_fps": 30,
+            "device": multirate_robot.camera_devices[name],
+            "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
+            "enable_depth": False,
+            "color_size": (640, 480),
+            "color_fps": 30,
         }
         for name, sensor in multirate_robot.sensors.items()
     )
@@ -703,7 +711,8 @@ def test_dual_piper_rejects_incomplete_arm_mapping_before_connecting(piper_modul
 def test_single_piper_forwards_resolved_mit_profile_to_follower(single_piper_module):
     robot = single_piper_module.SinglePiperRobot(
         {
-            "ports": {"leader": "can0", "follower": "can1"},
+            "ports": {"left_master": "can0", "right": "can1"},
+            "cameras": {"cam_head": "head", "cam_right_wrist": "wrist"},
             "mit": {
                 "profile": "compliant",
                 "profiles": {"compliant": [{"vel_ref": 0.0, "kp": 2.0, "kd": 0.5, "t_ref": 0.0}] * 6},
@@ -711,14 +720,15 @@ def test_single_piper_forwards_resolved_mit_profile_to_follower(single_piper_mod
         }
     )
 
-    assert robot.mit_profiles_by_arm["follower"].name == "compliant"
+    assert robot.mit_profiles_by_arm["right"].name == "compliant"
 
     robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
+    robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
     robot.connect()
 
     # 漏传 mit_profile 时控制器会静默回落 default，故断言实际转发值。
-    assert robot.controllers["follower"].calls[0]["mit_profile"].name == "compliant"
-    assert "mit_profile" not in robot.controllers["leader"].calls[0]
+    assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "compliant"
+    assert "mit_profile" not in robot.controllers["left_master"].calls[0]
 
 
 def test_single_piper_connect_failure_rolls_back_all_controllers(single_piper_module):
@@ -732,10 +742,16 @@ def test_single_piper_connect_failure_rolls_back_all_controllers(single_piper_mo
             super().disconnect()
             raise RuntimeError("leader disconnect failed")
 
-    robot = single_piper_module.SinglePiperRobot({"ports": {"leader": "can0", "follower": "can1"}})
+    robot = single_piper_module.SinglePiperRobot(
+        {
+            "ports": {"left_master": "can0", "right": "can1"},
+            "cameras": {"cam_head": "head", "cam_right_wrist": "wrist"},
+        }
+    )
     leader = FailingDisconnect()
     follower = FailingConnect()
-    robot.controllers = {"leader": leader, "follower": follower}
+    robot.controllers = {"left_master": leader, "right_arm": follower}
+    robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
 
     # 清理自身失败不能覆盖原始连接错误，也不能阻止其余组件断开。
     with pytest.raises(RuntimeError, match="follower connect failed"):
@@ -920,17 +936,21 @@ def test_dual_alicia_invalid_master_segment_keeps_target(dual_alicia_module, mon
 def test_single_piper_invalid_leader_joint_keeps_target(single_piper_module, monkeypatch, joint, warns):
     robot = single_piper_module.SinglePiperRobot.__new__(single_piper_module.SinglePiperRobot)
     BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
-    robot.controllers = {"leader": SimpleNamespace(get_leader_joint_angles=lambda: joint)}
+    robot.controllers = {"left_master": SimpleNamespace(get_leader_joint_angles=lambda: joint)}
     _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, warns=warns)
 
 
 def test_single_piper_preserves_legacy_home_and_writes_back_normalized_action(single_piper_module):
     legacy_home = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75]
     robot = single_piper_module.SinglePiperRobot(
-        {"init_qpos": legacy_home, "ports": {"leader": "can0", "follower": "can1"}}
+        {
+            "init_qpos": legacy_home,
+            "ports": {"left_master": "can0", "right": "can1"},
+            "cameras": {"cam_head": "head", "cam_right_wrist": "wrist"},
+        }
     )
     follower = _FollowerController(joint=None, gripper=0.5, joint_offset=0.1)
-    robot.controllers["follower"] = follower
+    robot.controllers["right_arm"] = follower
 
     np.testing.assert_allclose(robot.init_joint, legacy_home[:6])
     np.testing.assert_allclose(robot.init_gripper, legacy_home[6:])

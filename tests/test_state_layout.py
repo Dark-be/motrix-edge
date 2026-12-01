@@ -186,9 +186,14 @@ def test_state_vector_is_per_arm_value_then_gripper(dual_piper):
 
 
 def test_single_piper_hardware_boundary_rejects_non_finite_gripper(single_piper):
-    robot = single_piper.SinglePiperRobot(robot_config={"ports": {"leader": "can0", "follower": "can1"}})
+    robot = single_piper.SinglePiperRobot(
+        robot_config={
+            "ports": {"left_master": "can0", "right": "can1"},
+            "cameras": {"cam_head": "head", "cam_right_wrist": "right-wrist"},
+        }
+    )
     follower = _FakeArm(np.zeros(6), 1.0)
-    robot.controllers = {"leader": _FakeArm(None), "follower": follower}
+    robot.controllers = {"left_master": _FakeArm(None), "right_arm": follower}
 
     with pytest.raises(ValueError, match="finite"):
         robot._apply_action(np.concatenate([np.zeros(6), [np.nan]]))

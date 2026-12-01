@@ -48,20 +48,28 @@ def test_load_config_prefers_runtime_config(monkeypatch, tmp_path):
     assert load_config("test_robot.yml")["robot"]["type"] == "local_robot"
 
 
-def test_dual_piper_capture_profile_is_three_640x480_30hz_streams(monkeypatch, tmp_path):
+def test_all_packaged_profiles_use_unified_multistream_runtime(monkeypatch, tmp_path):
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
 
-    config = load_config("dual_piper.yml")
-    profiles = config["streams"]["cameras"]["profiles"]
+    expected_cameras = {
+        "dual_alicia_piper.yml": {"cam_head", "cam_left_wrist", "cam_right_wrist"},
+        "dual_piper.yml": {"cam_head", "cam_left_wrist", "cam_right_wrist"},
+        "single_piper.yml": {"cam_head", "cam_right_wrist"},
+        "test_robot.yml": {"cam_head", "cam_left_wrist", "cam_right_wrist"},
+    }
+    for name, expected in expected_cameras.items():
+        config = load_config(name)
+        streams = config["streams"]
+        profiles = streams["cameras"]["profiles"]
 
-    assert set(profiles) == {"cam_head", "cam_left_wrist", "cam_right_wrist"}
-    assert all(
-        profile == {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for profile in profiles.values()
-    )
-    assert config["streams"]["cameras"] == {"profiles": profiles}
-    assert config["streams"]["recording"] == {"buffer_seconds": 1.0}
-    assert config["collector"]["jpeg_quality"] == 90
-    assert config["robot"]["max_joint_speed_rad_s"] == math.pi
+        assert streams["enabled"] is True
+        assert (streams["control_hz"], streams["follower_state_hz"], streams["leader_read_hz"]) == (100, 100, 30)
+        assert set(profiles) == expected
+        assert all(
+            profile == {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for profile in profiles.values()
+        )
+        assert streams["recording"] == {"buffer_seconds": 1.0}
+        assert config["collector"]["jpeg_quality"] == 90
 
 
 def test_all_packaged_robot_profiles_use_pi_joint_speed(monkeypatch, tmp_path):
