@@ -14,9 +14,12 @@
 
 """policy 包单元测试 —— 格式契约 / 动作块 / 工厂，无硬件、无网络可跑。"""
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from motrix_edge.policy import POLICY_REGISTRY, get_policy
 from motrix_edge.policy.contract import (
@@ -24,10 +27,26 @@ from motrix_edge.policy.contract import (
     to_rgb_uint8,
 )
 
+_PRESET_DIR = Path(__file__).parents[1] / "src" / "motrix_edge" / "config" / "policy"
+
 
 @pytest.fixture
 def qpos():
     return np.zeros(14, dtype=np.float32)
+
+
+def test_checked_in_presets_pass_real_backend_schema():
+    from motrix_edge.command import set_policy_config
+
+    files = sorted(_PRESET_DIR.glob("*.yml"))
+    assert len(files) == 2
+    for path in files:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        policy = dict(document["policy"])
+        policy_type = policy.pop("type")
+        assert policy_type in POLICY_REGISTRY
+        cfg = {"policy": {"type": policy_type}}
+        assert set_policy_config(cfg, policy_type, policy) == policy
 
 
 def test_resize_with_pad_center_pads():
@@ -203,6 +222,8 @@ def test_policy_config_runtime_keys_by_policy():
     # 预热门控（公共项）：缺省要求先 infer connect（连接 + prepare + 取一块丢弃，不下发动作）
     warmup = next(item for item in policy_config_items("openpi") if item["key"] == "warmup_required")
     assert warmup["type"] == "bool" and warmup["default"] is True and warmup["runtime"] is False
+    layout = next(item for item in policy_config_items("openpi") if item["key"] == "output_layout")
+    assert layout["default"] == "joint+gripper" and layout["runtime"] is False
 
 
 def test_set_policy_config_clears_empty_and_rejects_non_integer():
@@ -240,6 +261,26 @@ def test_set_policy_config_clears_empty_and_rejects_non_integer():
     with pytest.raises(ValueError):
         set_policy_config(cfg, "openpi", {"port": 9001, "rename_cameras": {}})
     assert cfg["policy"]["port"] == 9000
+    written = set_policy_config(
+        cfg,
+        "openpi",
+        {
+            "output_layout": "pose+gripper",
+            "output_arms": ["right"],
+            "rtc": {
+                "enabled": True,
+                "action_horizon": 10,
+                "prefix_len": 0,
+                "execution_horizon": 10,
+                "suffix_len": 0,
+                "aggregate_fn": "weighted_average",
+            },
+        },
+    )
+    assert written["output_arms"] == ["right"]
+    assert isinstance(written["rtc"], dict)
+    with pytest.raises(ValueError, match="output_layout must be one of"):
+        set_policy_config(cfg, "openpi", {"output_layout": "magic"})
 
 
 def test_openpi_prepare_is_noop_without_connection_or_observation():

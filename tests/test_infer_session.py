@@ -125,6 +125,7 @@ class _FakeAdapter:
         self.safe_stop_calls = 0
         self.executed = []
         self.execute_scopes: list[tuple[str | None, list[str] | None]] = []
+        self.rollout_scopes: list[tuple[str | None, list[str] | None]] = []
         self.reset_calls = 0
         self.reset_error_after: int | None = None
         self.teleop_values: list[bool] = []
@@ -172,6 +173,7 @@ class _FakeAdapter:
         if self.teleop_refused:  # 模拟 SDK 409（遥操作 / 人工接管中）：本拍不下发
             return False
         self.executed.append(action)
+        self.rollout_scopes.append((layout, arms))
         return True
 
     def start_capture(self):
@@ -328,6 +330,41 @@ def test_infer_rollout_single_step_replies_action(monkeypatch):
     assert replies[0].data["count"] == 1
     assert replies[0].data["action"] == list(np.arange(14, dtype=float))
     assert len(replies[0].data["actions"]) == 1
+
+
+def test_infer_rollout_forwards_configured_output_layout_and_arms(monkeypatch):
+    adapter = _FakeAdapter(ready=True, action_dim=7)
+    adapter.ARM_NAMES = ("left", "right")
+    adapter.enabled_arms = ["right"]
+    adapter.parse_layout = lambda layout: (("pose", 6), ("gripper", 1)) if layout == "pose+gripper" else None
+    policy = _FakePolicy()
+    policy.action = np.arange(7, dtype=float)
+    _patch(monkeypatch, policy)
+    rollout = _REGISTRY.parse_argv(["infer", "rollout"])
+    cfg = {
+        "policy": {
+            "infer_freq": 1000,
+            "warmup_required": False,
+            "output_layout": "pose+gripper",
+            "output_arms": ["right"],
+        }
+    }
+    session = infer_session.InferSession(cfg, command_source=make_signals(rollout, "session quit"), adapter=adapter)
+
+    assert session.run() == RunResult.FINISHED
+    assert adapter.rollout_scopes == [("pose+gripper", ["right"])]
+
+
+def test_infer_session_rejects_unknown_output_arm_before_motion(monkeypatch):
+    adapter = _FakeAdapter(ready=True, action_dim=7)
+    adapter.ARM_NAMES = ("right",)
+    adapter.enabled_arms = ["right"]
+    adapter.parse_layout = lambda layout: (("joint", 6), ("gripper", 1))
+    _patch(monkeypatch, _FakePolicy())
+    cfg = {"policy": {"output_layout": "joint+gripper", "output_arms": ["left"]}}
+
+    with pytest.raises(ValueError, match="unknown arms.*left"):
+        infer_session.InferSession(cfg, adapter=adapter)
 
 
 def test_session_quit_reset_error_replies_upstream_error(monkeypatch):
@@ -600,9 +637,19 @@ def test_infer_config_command_queries_policy_items(monkeypatch):
     assert snapshot["requires_prompt"] is True
     assert snapshot["missing"] == ["prompt"]  # 未预置 → 缺失必填项
     # 公共项（推理端点 host / port + 预热门控 warmup_required）= 与策略项同一张表单（无「连接后锁定」轴）
-    assert [item["key"] for item in snapshot["items"]] == ["host", "port", "warmup_required", "prompt", "image_size"]
-    assert [item.get("group") for item in snapshot["items"]] == ["endpoint", "endpoint", None, None, None]
-    assert [item["runtime"] for item in snapshot["items"]] == [False, False, False, True, True]
+    assert [item["key"] for item in snapshot["items"]] == [
+        "host",
+        "port",
+        "output_layout",
+        "output_arms",
+        "infer_freq",
+        "warmup_required",
+        "rtc",
+        "prompt",
+        "image_size",
+    ]
+    assert [item.get("group") for item in snapshot["items"]] == ["endpoint", "endpoint"] + [None] * 7
+    assert [item["runtime"] for item in snapshot["items"]] == [False] * 7 + [True, True]
     assert snapshot["values"]["warmup_required"] is True  # 缺省要求先预热
     # 会话内即时生效的键 = runtime=True（端点 / 预热门是会话级配置：进入会话时固化）
     assert snapshot["runtime_keys"] == ["image_size", "prompt"]

@@ -19,6 +19,7 @@
 与状态机解耦。参数非法 → 回执 ``rejected``（400）。
 """
 
+import json
 import math
 
 from motrix_edge.errors import ErrorCode
@@ -139,7 +140,32 @@ def _coerce_policy_config_value(key: str, item: dict, raw):
         return value
     if kind == "bool":
         return parse_bool(raw)
-    return str(raw).strip()
+    if kind == "string_list":
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{key} must be a JSON string list") from exc
+        if not isinstance(raw, (list, tuple)):
+            raise ValueError(f"{key} must be a string list, got {raw!r}")
+        value = [str(item).strip() for item in raw]
+        if not value or any(not item for item in value) or len(set(value)) != len(value):
+            raise ValueError(f"{key} must be a nonempty unique string list")
+        return value
+    if kind == "rtc":
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{key} must be a JSON object") from exc
+        if not isinstance(raw, dict):
+            raise ValueError(f"{key} must be an object, got {raw!r}")
+        return validate_params(raw)
+    value = str(raw).strip()
+    options = item.get("options")
+    if options is not None and value not in {str(option) for option in options}:
+        raise ValueError(f"{key} must be one of {list(options)}, got {value!r}")
+    return value
 
 
 def set_policy_config(base_cfg, policy_type: str, params: dict) -> dict:

@@ -35,7 +35,9 @@ export function usePolicyConfig({
         setDraft((prev) => {
             const next = { ...prev };
             for (const [key, value] of Object.entries(values)) {
-                if (next[key] === undefined && value !== null && value !== undefined) next[key] = String(value);
+                if (next[key] === undefined && value !== null && value !== undefined) {
+                    next[key] = typeof value === "object" ? JSON.stringify(value) : String(value);
+                }
             }
             return next;
         });
@@ -62,7 +64,11 @@ export function usePolicyConfig({
         const editable = draft[item.key];
         if (editable !== undefined) return editable;
         const serverValue = useSessionConfig ? sessionConfig.values[item.key] : item.value;
-        return serverValue === null || serverValue === undefined ? "" : String(serverValue);
+        return serverValue === null || serverValue === undefined
+            ? ""
+            : typeof serverValue === "object"
+            ? JSON.stringify(serverValue)
+            : String(serverValue);
     };
 
     const setField = (key: string, value: string) => setDraft((prev) => ({ ...prev, [key]: value }));
@@ -112,6 +118,8 @@ export function usePolicyConfig({
                     ? Number(raw)
                     : item.type === "bool"
                     ? raw === "true"
+                    : item.type === "string_list" || item.type === "rtc"
+                    ? JSON.parse(raw)
                     : raw;
         }
         return body;

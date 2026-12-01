@@ -87,6 +87,36 @@ POLICY_ENDPOINT_CONFIG_ITEMS: list[dict] = [
 # 也是**会话级**配置（runtime=False：进入会话时读取，会话内改需退出重进）。
 POLICY_COMMON_CONFIG_ITEMS: list[dict] = [
     {
+        "key": "output_layout",
+        "label": "输出布局 output_layout",
+        "type": "text",
+        "required": False,
+        "runtime": False,
+        "default": "joint+gripper",
+        "options": ["joint", "pose", "pose_delta", "gripper", "joint+gripper", "pose+gripper", "pose_delta+gripper"],
+        "help": "策略动作每臂块的段布局；进入会话时按当前机器人能力校验。",
+    },
+    {
+        "key": "output_arms",
+        "label": "输出机械臂 output_arms",
+        "type": "string_list",
+        "required": False,
+        "runtime": False,
+        "default": None,
+        "placeholder": '["right"]',
+        "help": "策略动作块的臂顺序与作用域；留空使用当前启用臂。",
+    },
+    {
+        "key": "infer_freq",
+        "label": "推理步进频率 infer_freq",
+        "type": "float",
+        "required": False,
+        "runtime": False,
+        "default": 10.0,
+        "min": 0.001,
+        "help": "Edge 消费动作并下发到机器人的频率；进入会话时生效。",
+    },
+    {
         "key": "warmup_required",
         "label": "必须先预热 warmup_required",
         "type": "bool",
@@ -95,6 +125,15 @@ POLICY_COMMON_CONFIG_ITEMS: list[dict] = [
         "default": True,
         "help": "true（缺省）= 未预热（`infer connect`：连接 + prepare + 取一块丢弃，**不下发任何动作**）"
         "时拒绝 `infer rollout`（409）；false = 允许 rollout 惰性自连（脚本 / 联调用的后门）",
+    },
+    {
+        "key": "rtc",
+        "label": "实时动作块 rtc",
+        "type": "rtc",
+        "required": False,
+        "runtime": False,
+        "default": None,
+        "help": "动作块切分与聚合配置；会话外随策略配置载入，会话内请使用专用 RTC 设置入口。",
     },
 ]
 

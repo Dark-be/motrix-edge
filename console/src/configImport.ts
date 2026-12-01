@@ -71,6 +71,18 @@ const normalizeValue = (item: PolicyConfigItem, value: unknown): string => {
         );
         return JSON.stringify(mapping);
     }
+    if (item.type === "string_list") {
+        if (
+            !Array.isArray(value) ||
+            value.length === 0 ||
+            value.some((entry) => typeof entry !== "string" || entry.trim() === "")
+        ) {
+            throw new Error(`${item.key} 必须是非空文本列表`);
+        }
+        const normalized = value.map((entry) => entry.trim());
+        if (new Set(normalized).size !== normalized.length) throw new Error(`${item.key} 不能包含重复项`);
+        return JSON.stringify(normalized);
+    }
     if (item.type === "float_map") {
         if (!isMap(value) || Object.keys(value).length === 0) throw new Error(`${item.key} 必须是非空映射`);
         const mapping = Object.fromEntries(

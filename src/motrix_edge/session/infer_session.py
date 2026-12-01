@@ -94,6 +94,7 @@ class InferSession(BaseSession):
         if not self.adapter.capabilities.supports(AdapterCapability.EXECUTE):
             raise ValueError("injected adapter does not support EXECUTE capability")
         self.policy_config = self.base_cfg.get("policy", {})
+        self.output_layout, self.output_arms = self._resolve_policy_output()
         # 推理步进频率（Hz）：会话 观测→推理→下发动作 的节奏。``policy.infer_freq`` 可调
         # （默认 10Hz ≈ 0.1s/步；测试传 1000 让主循环几乎不 sleep）。间隔 = 1 / infer_freq。
         infer_freq = float(self.policy_config.get("infer_freq", 10.0))
@@ -158,6 +159,36 @@ class InferSession(BaseSession):
         ``infer rollout`` 前惰性自连（见 ``_ensure_connected``）。
         """
         return bool(getattr(self.policy, "connected", False))
+
+    def _resolve_policy_output(self) -> tuple[str, list[str] | None]:
+        """解析并按当前 Adapter 能力校验策略输出的布局与臂作用域。"""
+        layout = str(self.policy_config.get("output_layout") or "joint+gripper").strip()
+        parse_layout = getattr(self.adapter, "parse_layout", None)
+        if callable(parse_layout):
+            parse_layout(layout)
+
+        physical_arms = list(getattr(self.adapter, "ARM_NAMES", ()) or ())
+        enabled_arms = list(getattr(self.adapter, "enabled_arms", ()) or ())
+        configured = self.policy_config.get("output_arms")
+        if configured is None:
+            arms = enabled_arms or None
+        else:
+            if not isinstance(configured, (list, tuple)):
+                raise ValueError("policy.output_arms must be a string list")
+            arms = [str(arm).strip() for arm in configured]
+            if not arms or any(not arm for arm in arms) or len(set(arms)) != len(arms):
+                raise ValueError("policy.output_arms must be a nonempty unique string list")
+            unknown = [arm for arm in arms if arm not in physical_arms]
+            disabled = [arm for arm in arms if arm not in enabled_arms]
+            if unknown:
+                raise ValueError(f"policy.output_arms contains unknown arms {unknown}; available: {physical_arms}")
+            if disabled:
+                raise ValueError(f"policy.output_arms contains disabled arms {disabled}; enabled: {enabled_arms}")
+        return layout, arms
+
+    def _rollout_policy_action(self, action) -> bool:
+        """按会话固化的策略输出契约下发一拍动作。"""
+        return self.adapter.rollout(action, layout=self.output_layout, arms=self.output_arms)
 
     @property
     def recording(self) -> bool:
@@ -756,7 +787,7 @@ class InferSession(BaseSession):
             return
         if action is not None:
             try:
-                accepted = self.adapter.rollout(action)
+                accepted = self._rollout_policy_action(action)
             except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                 self._reply_upstream_error(cmd, "rollout", exc)
                 return
@@ -922,7 +953,7 @@ class InferSession(BaseSession):
             if action is not None:
                 # 遥操作（人工接管）中 SDK 拒绝本拍（409，adapter 已限流日志）：继续下一拍，
                 # 遥操作关闭（robot teleop false）后自动恢复下发。
-                self.adapter.rollout(action)
+                self._rollout_policy_action(action)
             time.sleep(self.step_interval)  # 按 infer_freq 控制步进节奏
 
     def _quit_session(self, cmd, success_message: str) -> RunResult:

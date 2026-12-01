@@ -7,11 +7,12 @@ import { parsePolicyImport } from "./configImport.ts";
 
 const policies = [
     {
-        type: "lerobot-remote",
+        type: "lerobot-act",
         class: "Client",
         module: "client",
         config_items: [
-            { key: "endpoint", label: "Endpoint", type: "text", required: true },
+            { key: "host", label: "Host", type: "text", required: true },
+            { key: "output_arms", label: "Arms", type: "string_list" },
             { key: "jpeg_quality", label: "JPEG", type: "int", min: 1, max: 100 },
             { key: "encoding", label: "Encoding", type: "text", options: ["raw", "jpeg"] },
             { key: "rtc", label: "RTC", type: "rtc", required: true },
@@ -22,13 +23,14 @@ const policies = [
 test("policy import includes RTC in the same policy draft", () => {
     assert.deepEqual(
         parsePolicyImport(
-            `policy:\n  type: lerobot-remote\n  endpoint: tcp/host:7447\n  encoding: jpeg\n  jpeg_quality: 95\n  rtc:\n    enabled: true\n    action_horizon: 7\n    prefix_len: 0\n    execution_horizon: 7\n    suffix_len: 0\n    aggregate_fn: weighted_average\n`,
+            `policy:\n  type: lerobot-act\n  host: host\n  output_arms: [right]\n  encoding: jpeg\n  jpeg_quality: 95\n  rtc:\n    enabled: true\n    action_horizon: 7\n    prefix_len: 0\n    execution_horizon: 7\n    suffix_len: 0\n    aggregate_fn: weighted_average\n`,
             policies
         ),
         {
-            policyType: "lerobot-remote",
+            policyType: "lerobot-act",
             draft: {
-                endpoint: "tcp/host:7447",
+                host: "host",
+                output_arms: '["right"]',
                 encoding: "jpeg",
                 jpeg_quality: "95",
                 rtc: JSON.stringify({
@@ -45,7 +47,7 @@ test("policy import includes RTC in the same policy draft", () => {
 });
 
 test("policy import rejects unknown keys instead of silently dropping them", () => {
-    assert.throws(() => parsePolicyImport("type: lerobot-remote\nunknown: value", policies), /不支持配置项.*unknown/);
+    assert.throws(() => parsePolicyImport("type: lerobot-act\nunknown: value", policies), /不支持配置项.*unknown/);
 });
 
 test("every checked-in preset has metadata and is accepted as one policy config", () => {
@@ -53,11 +55,8 @@ test("every checked-in preset has metadata and is accepted as one policy config"
     const common = [
         { key: "infer_freq", label: "Frequency", type: "float" },
         { key: "warmup_required", label: "Warmup", type: "bool" },
-        { key: "action_layout", label: "Action", type: "text" },
-        { key: "joint_offsets", label: "Offsets", type: "float_vector_map", vector_len: 6 },
-        { key: "gripper_offsets", label: "Gripper offsets", type: "float_map" },
-        { key: "arm_map", label: "Arms", type: "string_map" },
-        { key: "camera_map", label: "Cameras", type: "string_map" },
+        { key: "output_layout", label: "Action", type: "text" },
+        { key: "output_arms", label: "Arms", type: "string_list" },
         { key: "rtc", label: "RTC", type: "rtc", required: true },
     ];
     const configItems = {
@@ -68,17 +67,14 @@ test("every checked-in preset has metadata and is accepted as one policy config"
             { key: "prompt", label: "Prompt", type: "text" },
             { key: "image_size", label: "Image size", type: "int" },
         ],
-        "lerobot-remote": [
-            { key: "endpoint", label: "Endpoint", type: "text" },
+        "lerobot-act": [
+            { key: "host", label: "Host", type: "text" },
+            { key: "port", label: "Port", type: "int" },
             ...common,
-            { key: "deployment", label: "Deployment", type: "text" },
-            { key: "semantics", label: "Semantics", type: "text" },
-            { key: "task", label: "Task", type: "text" },
-            { key: "observation_layout", label: "Observation", type: "text" },
-            { key: "mode", label: "Mode", type: "text" },
-            { key: "chunk_merge", label: "Merge", type: "text" },
-            { key: "encoding", label: "Encoding", type: "text" },
-            { key: "jpeg_quality", label: "JPEG", type: "int" },
+            { key: "pretrained_name_or_path", label: "Model", type: "text" },
+            { key: "device", label: "Device", type: "text" },
+            { key: "actions_per_chunk", label: "Chunk", type: "int" },
+            { key: "image_size", label: "Image size", type: "int" },
         ],
     };
     const policyRefs = Object.entries(configItems).map(([type, items]) => ({
@@ -101,31 +97,24 @@ test("every checked-in preset has metadata and is accepted as one policy config"
 
         const parsed = parsePolicyImport(source, policyRefs);
         assert.equal(parsed.policyType, document.policy.type);
-        assert.equal(typeof parsed.draft.action_layout, "string");
-        if (document.policy.arm_map !== undefined) {
-            assert.deepEqual(JSON.parse(parsed.draft.arm_map), document.policy.arm_map);
-        }
-        if (document.policy.camera_map !== undefined) {
-            assert.deepEqual(JSON.parse(parsed.draft.camera_map), document.policy.camera_map);
-        }
+        assert.equal(typeof parsed.draft.output_layout, "string");
+        assert.deepEqual(JSON.parse(parsed.draft.output_arms), document.policy.output_arms);
         const rtc = JSON.parse(parsed.draft.rtc);
         assert.equal(rtc.enabled, true);
         assert.equal(rtc.prefix_len + rtc.execution_horizon + rtc.suffix_len, rtc.action_horizon);
     }
 });
 
-test("default three-button preset uses slow local pose dispatch", () => {
+test("default three-button preset uses current ACT pose dispatch", () => {
     const preset = parse(
-        readFileSync(new URL("../../src/motrix_edge/config/policy/lerobot-remote-default.yml", import.meta.url), "utf8")
+        readFileSync(new URL("../../src/motrix_edge/config/policy/lerobot-act-default.yml", import.meta.url), "utf8")
     ).policy;
     assert.equal(preset.infer_freq, 0.4);
-    assert.equal(preset.endpoint, "tcp/172.29.17.45:7448");
-    assert.equal(preset.deployment, "akt-press-three-buttons-v4-first-frame-openloop10-30k");
-    assert.equal(preset.action_layout, "pose+gripper");
-    assert.deepEqual(preset.arm_map, { right: "observation.state" });
-    assert.deepEqual(preset.camera_map, { cam_head: "observation.images.cam_head" });
-    assert.deepEqual(preset.joint_offsets.right, [0, 0, 0, 0, 0, 0]);
-    assert.equal(preset.gripper_offsets.right, 0.5);
+    assert.equal(preset.host, "172.29.17.45");
+    assert.equal(preset.port, 7448);
+    assert.equal(preset.pretrained_name_or_path, "akt-press-three-buttons-v4-first-frame-openloop10-30k");
+    assert.equal(preset.output_layout, "pose+gripper");
+    assert.deepEqual(preset.output_arms, ["right"]);
     assert.deepEqual(preset.rtc, {
         enabled: true,
         action_horizon: 10,
