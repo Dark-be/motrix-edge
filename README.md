@@ -83,6 +83,7 @@ robot-pipeline/      # 机械臂底层承载（独立 uv 子项目）：src 下 
 wiki/                # 设计与计划文档
 tests/               # 测试
 scripts/             # Edge 本机脚本（start.sh 启动 / update.sh 安全更新）
+console/             # React 操作台 + Node BFF（登录 / Edge 发现 / Harness）
 ```
 
 ## 快速开始
@@ -107,6 +108,8 @@ cp .env.example .env
     `motrix-edge run`）。也可裸跑：`uv run --env-file .env motrix-edge run`。
 -   Edge 本机人工安全更新：`bash scripts/update.sh`；只允许干净的 `dev` 工作树快进到
     `origin/dev`，本地修改、领先或分叉时拒绝更新，且不会自动同步依赖或重启服务。
+-   Console：进入 `console/` 执行 `npm ci && npm run build`，然后用 `npm start`
+    启动 BFF 与静态页面；非敏感登录 / Edge / Harness 注册表位于 `console.config.json`，密钥只从环境变量读取。
 
 运行根分别由 `MOTRIX_EDGE_DIR` 和 `MOTRIX_ROBOT_PIPELINE_DIR` 指定；配置在 `<root>/config`，
 日志在 `<root>/logs`。Compose 使用单独的 `*_IN_CONTAINER` 值，避免把宿主绝对路径传入容器。
