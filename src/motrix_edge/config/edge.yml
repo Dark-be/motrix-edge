@@ -16,6 +16,13 @@ lease:
 server:
   host: 0.0.0.0
   port: 8000
+  # RPent 兼容 RPC 面（POST /call；见 wiki/design/motrix_edge_rpent_bridge.md）。
+  # 容差按真机稳态误差标定；关节空间使用独立阈值，不复用末端姿态阈值。
+  rpent:
+    settle:
+      pos_tol: 0.04 # 末端位置容差（米）
+      rot_tol: 0.4 # 末端姿态容差（弧度）
+      joint_tol: 0.06 # 关节容差（弧度，约 3.4°）
 # 上传会话（UploadSession，/v1/uploads/*；见 wiki/design/motrix_edge_upload_session.md）：
 # 本地采集 episode 的扫描 / 查看 / 选择 / 打包。
 # **本版本只做本地文件查看与打包**：临时性的数据查看与筛选由数采人员经前端进行，打包后

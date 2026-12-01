@@ -1,10 +1,8 @@
 # RPent 对接契约（RPC facade 与命名约定）
 
-> **状态**：**实现整体待合入**——本文描述的 `/call` facade（`server/rpent/` 包 + `server/routes/rpent.py`
-> 路由）、`<scope>/<verb>` 命名、动作块布局转换与 `settle` 到位判定**只在开发分支**，
-> master 上不存在（`server/rpent/`、`tests/test_rpent.py` 均无）。底层 robot 运动学以及 Edge 的
-> `pose` / `pose_delta` 布局与 `pose_target` 观测面已经具备；RPent 实现仍需补齐本文定义的 facade。
-> 因此文中的「已实现」一律指**本特性 MR 内的实现**。
+> **状态**：`POST /call` facade、`GET /v1/rpent` 自省、动作块布局转换、租约校验与 `settle`
+> 到位判定均已实现；服务复用现有命令总线和 adapter 动作布局，不改变采集与推理主链路。
+> socket 传输和真机任务联调记录仍属于后续阶段。
 
 ## 摘要
 
@@ -276,7 +274,8 @@ robots/motrix_edge/
 2. 原语**必须检查 `reached`**：`reached is False` 时把 `stalled` / `timeout` 写进返回值，让 planner
    看到「受阻 / 超时」而不是「命令没生效」——这正是 edge 侧 `settle` 存在的理由。
    edge 回执同时给 `final_err`（+ 分项 `final_err_m` 位置米 / `final_err_rad` 姿态或关节弧度）、
-   生效容差（`settle_pos_tol` / `settle_rot_tol`）与生效超时（`settle_timeout_s`）→ agent 能区分
+   生效容差（`settle_pos_tol` / `settle_rot_tol` / `settle_joint_tol`）与生效超时
+   （`settle_timeout_s`）→ agent 能区分
    「还差一点，可补一小步」vs「`stalled`，禁止同向重发，必须重观测 / restage」；
 3. 长行程 / 慢原语**逐次加时**：`settle={"timeout_s": 60}`（上限 90s，超了会被钳住 ——
    宁可 edge 提前回 `reached: false, timeout: true`，也不要变成客户端 HTTP 超时异常）。
@@ -295,10 +294,12 @@ P/D、`t_ff = 0`（**无重力前馈**）→ **存在稳态误差**，「设定�
 
 -   **标定**：下发一个目标、等它停稳，看回执 `final_err_m` / `final_err_rad`（或 `final_err`）的平台值
     ——这与机器人型号 / 当前姿态 / 负载有关，不要照抄别人的数值；
--   **当前缺省值**（位置 5 cm / 姿态 0.4 rad ≈ 23°）是**有意放大**的：先把 MIT 静态误差盖住，
+-   **当前部署值**（位置 4 cm / 姿态 0.4 rad ≈ 23° / 关节 0.06 rad ≈ 3.4°）是按不同量纲
+    分开的：位置与姿态先覆盖 MIT 静态误差，关节使用独立的真机标定阈值；
     让 `reached` 判得出来（否则每个写原语都走满 `stall_s` / `timeout_s`），等补上重力 / 力矩
     前馈或按实测收敛后再一起收紧；
--   **位置与姿态分别比容差**（`pos_tol` 比米、`rot_tol` 比弧度），不把两种量纲混进一个阈值；
+-   **位置、姿态与关节分别比容差**（`pos_tol` 比米、`rot_tol` 比末端姿态弧度、`joint_tol`
+    比逐关节最大误差），不把不同语义混进一个阈值；
 -   `stalled` 也**可能是「已到稳态误差平台」而不是受阻**——两者从位置观测上不可区分，planner 应结合
     `final_err` 判断（接近容差 → 可补一小步；远大于容差且不再变化 → 受阻 / 需 restage）；
 -   若现场看到「一直等到 `timeout` 也判不出 `stalled`」，是误差噪声让 `stall_eps` 失效
@@ -408,7 +409,7 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
 -   **Phase A**：命名统一（`<scope>/<verb>` capability + 别名 + `CMD_*` 派生）+ primitives
     落地（**只落 RPent 需要的子集**：`goto` / `move_rel` / `rotate_rel` / `gripper` / `recover` /
     `wait` / `stop`——完整清单与语义以 [边缘原语接口](./motrix_edge_primitives.md) 为准）；
--   **Phase B**：`POST /call` facade（`env.*` / `healthz` 子集）+ `states` 键 +
+-   **Phase B（已实现）**：`POST /call` facade（`env.*` / `healthz` 子集）+ `states` 键 +
     meta 自描述（`action_dim` / `action_dims` / `action_layouts` / `explicit_reset_only`）+
     外部动作块布局转换 +
     **到位等待（`settle` → `reached`）** + 每臂状态块 / `get_camera_meta` 自带

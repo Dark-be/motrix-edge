@@ -100,6 +100,7 @@ META_REPLY_DEADLINE = "reply_deadline"
 META_SOURCE = "source"
 SOURCE_CLI = "cli"  # 本地交互式 CLI
 SOURCE_HTTP = "http"  # HTTP 控制面（/v1/commands 与各 REST 端点）
+SOURCE_RPENT = "rpent"  # RPent 兼容 RPC 面（/call）
 SOURCE_INTERNAL = "internal"  # 进程内直接调用（会话内部 / 测试）
 
 # 安全命令（**任何状态**都要立即被消费，含任务运行期间）：走总线旁路队列（见 ``CommandBus``），

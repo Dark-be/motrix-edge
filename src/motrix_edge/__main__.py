@@ -142,6 +142,7 @@ def _run_node(args) -> None:
     from motrix_edge.server.command import CommandService
     from motrix_edge.server.meta import CaptureMetaService
     from motrix_edge.server.preview import PreviewService
+    from motrix_edge.server.rpent import RpentService
     from motrix_edge.server.webrtc import WebRTCService
     from motrix_edge.utils.banner import StartupOverview, show_card, startup_card, startup_summary
     from motrix_edge.utils.data_handler import debug_print, file_log_enabled, set_log_level
@@ -204,6 +205,7 @@ def _run_node(args) -> None:
     webrtc = WebRTCService(node, leases=leases)
     # 观测预览服务（独立于采集 / 推理会话）：直接读 node.frame_manager 观测缓存
     preview_service = PreviewService(node, leases=leases)
+    rpent = RpentService(node, commands, leases=leases, base_cfg=base_cfg)
     # 注：``uploads`` 不在此传 —— ``create_app`` 缺省按 ``base_cfg.upload`` 自建（见其 docstring）。
     web = _start_web(
         create_app(
@@ -214,6 +216,7 @@ def _run_node(args) -> None:
             webrtc=webrtc,
             preview=preview_service,
             meta=meta,
+            rpent=rpent,
         ),
         host,
         port,

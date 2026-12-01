@@ -45,6 +45,7 @@ from .core import (
     SOURCE_CLI,
     SOURCE_HTTP,
     SOURCE_INTERNAL,
+    SOURCE_RPENT,
     SUCCESS_STATUSES,
     Command,
     CommandBus,
