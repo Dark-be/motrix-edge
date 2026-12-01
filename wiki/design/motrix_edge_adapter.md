@@ -231,6 +231,9 @@ policy 调用方仍使用历史入口，其迁移属于独立边界。
     [robot-pipeline](../../robot-pipeline/README.md)。
 -   **DualAliciaPiperAdapter**（`dual_alicia_piper_adapter.py`）：发布从臂 FK 实测位姿，但只广告
     `joint` / `gripper` 动作；观测能力与下发能力独立，不暴露未实现的笛卡尔下发。
+-   **R1ProRosAdapter**（`r1pro_ros_adapter.py`）：Galaxea R1 Pro 的 ROS 2 Robot Server
+    薄客户端；左右各 7 关节，四路 VGA RGB，相机解码、控制循环与源 ROS 数据录制均由外部
+    Robot Server 负责。当前只广告 `joint` / `gripper`，不提前引入通用增量动作契约。
 
 ## 接入方式（外部 SDK / 包）
 
