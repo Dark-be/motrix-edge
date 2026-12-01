@@ -58,6 +58,7 @@ class TestRobot(BaseRobot):
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     DEPTH_CAMERAS: tuple[str, ...] = ("cam_head",)
     SHM_NAME = "test_robot_obs"
+    CAMERA_KINDS = {name: "virtual" for name in IMAGE_NAMES}
 
     def __init__(self, robot_config: dict | None = None):
         super().__init__(robot_config)

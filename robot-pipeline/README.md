@@ -154,6 +154,9 @@ ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`�
 -   **不用起名字**：一个部署根就是一台机器，目录里只有一份档案时自动叠加（部署工具默认写 `default.yml`，名字随意）。
 -   **有多份档案时必须指定**（`--machine <名>` 或 `MOTRIX_ROBOT_PIPELINE_MACHINE`），否则报错并列候选。
 -   档案是一份普通 YAML，只写「这台机器不同」的键，可直接手写（示例见设计文档「机器档案的内容契约」）。
+-   也可运行 `bash scripts/setup_robot.sh --machine <机器名>`，按提示逐个插入设备，自动识别
+    RealSense 序列号、V4L2/串口稳定软链及 CAN `bus-info`。工具只原子更新机器差异档案，
+    不复制或覆盖整份机型配置；`--list` 与 `--dry-run` 可用于只读核对。
 -   档案里可以预先写 `can.bindings`，但 CAN 激活脚本目前仍用它自己那份映射表（见[「CAN 总线配置」](#can-总线配置)）。
 
 ## 接入机器人
@@ -236,19 +239,23 @@ robot:
 Piper 机械臂经 CAN 控制。`scripts/can_muti_activate.sh` 把**机械臂插的 USB 物理口**绑定到
 **固定 CAN 名**（left / right / m_left / m_right）——换设备、重启、换顺序都不用改配置。
 
-映射表维护在脚本顶部的 `USB_PORTS`：**键** = USB 物理口 `bus-info`（`ethtool -i <canX> |
-grep bus-info` 的值，如 `3-2.2:1.0`；同一物理口稳定、与设备无关），**值** =
-`<目标名>:<波特率>`。换 USB 口 / 换 HUB 时 `bus-info` 会变，用 `--list` 抄一遍即可。
+映射表来自机器人配置与机器档案合并后的 `can.bindings`：**键** = USB 物理口 `bus-info`
+（`ethtool -i <canX> | grep bus-info` 的值，如 `3-2.2:1.0`；同一物理口稳定、与设备无关），
+**值** = `<目标名>:<波特率>`。用 `scripts/setup_robot.sh` 逐设备生成机器档案；换 USB 口 / 换 HUB
+后重新生成或修正对应绑定。脚本和 robot server 使用同一份 `--config` / `--machine` 合并结果。
 
 ```bash
 sudo modprobe gs_usb                             # 前提：驱动已加载（无 CAN 接口时脚本会提示）
-bash scripts/can_muti_activate.sh --list         # ① 看现状 ↔ 配置对照表（免 root），抄 bus-info
-sudo bash scripts/can_muti_activate.sh --dry-run # ② 预演：只打印将要执行的 ip 命令
-sudo bash scripts/can_muti_activate.sh           # ③ 绑定：down → 设波特率 → 改名 → up
+bash scripts/can_muti_activate.sh --config dual_piper --machine pc16 --list
+bash scripts/can_muti_activate.sh --config dual_piper --machine pc16 --check
+sudo bash scripts/can_muti_activate.sh --config dual_piper --machine pc16 --dry-run
+sudo bash scripts/can_muti_activate.sh --config dual_piper --machine pc16 # 显式绑定：down → 改名 → up
 ```
 
--   参数：`--list`（只读对照表，免 root）/ `--dry-run`（只打印，免 root）/ `--ignore`（跳过
+-   参数：`--config` / `--machine` 选择与服务相同的配置；`--list`（只读对照表，免 root）/
+    `--check`（只读核对目标态，免 root）/ `--dry-run`（只打印，免 root）/ `--ignore`（跳过
     「CAN 接口数 == 配置条数」的交互确认，非交互环境用）/ `-h`（用法）；
+-   机器人启动不会隐式执行 sudo 或重置接口；部署时先显式激活，再用 `--check` 做启动前预检；
 -   执行时会**短暂 down 接口并改名**：先确认机械臂已停止、没有正在跑的 CAN 通信；
 -   退出码：`0` = 全部目标核对通过（接口存在 + link up + 波特率一致）；`1` = 有目标未达成或
     有 `ip` 命令失败；`2` = 参数错误。收尾会打印「目标态 vs 实际态」核对表，**以它为准**。

@@ -62,6 +62,8 @@ class DualAliciaPiperRobot(BaseRobot):
     SHM_NAME = "dual_piper_obs"
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports / robot.cameras）----
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）
+    PORT_KINDS = {"left_master": "serial", "right_master": "serial", "left": "can", "right": "can"}
+    CAMERA_KINDS = {"cam_head": "realsense", "cam_left_wrist": "v4l2", "cam_right_wrist": "v4l2"}
 
     def __init__(self, robot_config: dict | None = None):
         super().__init__(robot_config)

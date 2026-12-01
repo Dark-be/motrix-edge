@@ -59,6 +59,7 @@ class SinglePiperRobot(BaseRobot):
     DEFAULT_INIT_GRIPPER = [1.0]
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports）----
     PORT_ROLES = ("leader", "follower")  # 主 / 从臂 CAN 接口名
+    PORT_KINDS = {role: "can" for role in PORT_ROLES}
 
     def __init__(self, robot_config: dict | None = None):
         robot_config = dict(robot_config or {})

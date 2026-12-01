@@ -122,6 +122,9 @@ class BaseRobot:
     ARM_CONTROLLERS: dict[str, str] = {}
     JOINTS_PER_ARM = 0
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
+    PORT_ROLES: tuple[str, ...] = ()
+    PORT_KINDS: dict[str, str] = {}
+    CAMERA_KINDS: dict[str, str] = {}
     INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     DEPTH_CAMERAS: tuple[str, ...] = ()  # 具备深度硬件能力的 IMAGE_NAMES 子集

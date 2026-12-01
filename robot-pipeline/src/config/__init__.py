@@ -29,6 +29,7 @@
 
 import copy
 import os
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -332,6 +333,45 @@ def deep_merge(base: dict, overlay: dict) -> dict:
             else copy.deepcopy(value)
         )
     return merged
+
+
+def list_configs() -> list[str]:
+    """可供 setup 选择的现场与包内机型配置名（去重、排序）。"""
+    return sorted({*packaged_config_names(), *_list_local_config_names()})
+
+
+PROFILE_HEADER = """\
+# 机器档案（每台机器一份）：只写这台机器不同的键，其余继承机型配置。
+# 由 scripts/setup_robot.sh 生成或更新；可以继续手工维护。
+"""
+
+
+def save_machine_profile(machine: str, patch: dict) -> Path:
+    """深合并并原子写入机器差异档案，返回最终路径。"""
+    if not isinstance(patch, dict):
+        raise ValueError("机器档案补丁必须是映射")
+    stem = profile_stem(machine)
+    path = machine_path(stem)
+    current = _load_yaml_file(path) if path.is_file() else {}
+    merged = deep_merge(current, patch)
+    merged.setdefault("machine", stem)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = PROFILE_HEADER + yaml.safe_dump(merged, allow_unicode=True, sort_keys=False)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return path
 
 
 def check_config_name(name: str) -> str:

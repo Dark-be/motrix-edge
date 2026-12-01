@@ -64,6 +64,8 @@ class DualPiperRobot(BaseRobot):
     SHM_NAME = "dual_piper_obs"
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports / robot.cameras）----
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）
+    PORT_KINDS = {role: "can" for role in PORT_ROLES}
+    CAMERA_KINDS = {name: "realsense" for name in IMAGE_NAMES}
 
     # ---- 臂接线：左/右臂各一个 PiperController（执行）----
     # 本类只管两件事：**取数**（get_observation_joint / get_observation_gripper）与**下发**；位姿目标在这里
