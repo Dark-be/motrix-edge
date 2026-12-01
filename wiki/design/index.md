@@ -24,6 +24,7 @@
 -   [HTTP 控制面（server）](./motrix_edge_server.md)
 -   [Edge 级租约（lease）](./motrix_edge_lease.md)
 -   [Edge Web Console（前端）](./motrix_edge_web_console.md)
+-   [Motrix Console BFF（集中登录与 Edge 身份签名）](./motrix_console_bff.md)
 -   [robot-pipeline 运行时（多频采集与异步录制）](./robot_pipeline_runtime.md)
 -   [robot-pipeline 机器档案（每台机器一份配置）](./robot_pipeline_machine_profile.md)
 -   [robot-pipeline 位姿动作（求解器）](./robot_pipeline_cartesian.md)

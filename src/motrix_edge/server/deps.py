@@ -36,6 +36,7 @@ from motrix_edge.node import EdgeNode
 from motrix_edge.server.command import CommandService
 from motrix_edge.server.meta import CaptureMetaService
 from motrix_edge.server.preview import PreviewService
+from motrix_edge.server.proxy_auth import ProxyIdentityVerifier
 from motrix_edge.server.rpent import RpentService
 from motrix_edge.server.webrtc import WebRTCService
 from motrix_edge.session.upload_session import UploadSession
@@ -59,6 +60,7 @@ class Services:
     preview: PreviewService | None = None
     rpent: RpentService | None = None
     webrtc: WebRTCService | None = None
+    proxy_auth: ProxyIdentityVerifier | None = None
 
 
 __all__ = ["Services"]

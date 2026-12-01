@@ -23,6 +23,14 @@ server:
       pos_tol: 0.04 # 末端位置容差（米）
       rot_tol: 0.4 # 末端姿态容差（弧度）
       joint_tol: 0.06 # 关节容差（弧度，约 3.4°）
+
+# Console → Edge 身份签名。默认关闭时保持现有可信局域网行为；启用后，采集元信息同步必须
+# 经过 Console HMAC 签名，且签名主体必须持有当前租约。密钥只从环境变量读取。
+auth:
+  console_proxy:
+    enabled: false
+    shared_secret_env: MOTRIX_EDGE_CONSOLE_SHARED_SECRET
+    max_clock_skew_s: 30
 # 上传会话（UploadSession，/v1/uploads/*；见 wiki/design/motrix_edge_upload_session.md）：
 # 本地采集 episode 的扫描 / 查看 / 选择 / 打包。
 # **本版本只做本地文件查看与打包**：临时性的数据查看与筛选由数采人员经前端进行，打包后

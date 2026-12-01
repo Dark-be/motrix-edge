@@ -29,10 +29,12 @@ health / preview / WebRTC 信令。仅中间件（correlation / no-store）用 `
 服务层各 ``*Error``；**HTTP 状态码由本层维护**（``_HTTP_STATUS`` 映射），响应体回传 code：
 ``{"detail": ..., "code": ...}``。
 
-信任边界（当前实现）：
+信任边界：
   - CORS 全放开（``allow_origins=["*"]``）+ 服务监听 ``0.0.0.0``（node 内嵌 web 线程，见 __main__.py）；
   - 受控操作仅凭 ``X-Lease-Id`` 校验 —— 租约是 Console 前端**自行签发并下发**的本地镜像
     （LeaseManager 只校验），无 TLS / 设备认证 / 服务端身份核验；
+  - 可选 ``auth.console_proxy`` 只为采集元信息同步增加 Console HMAC 身份与租约主体绑定，
+    默认关闭，也不替代其他端点的网络边界；
   故控制面只适合**可信局域网 / 开发调试**。跨网络 / 生产部署须前置网关做 TLS + 鉴权；
   Console 接入的鉴权（identity 上报核验）落地前，**不要**把 Edge 直接暴露到不受信网络。
 """
@@ -48,6 +50,7 @@ from motrix_edge.server.command import CommandService
 from motrix_edge.server.deps import Services
 from motrix_edge.server.meta import CaptureMetaService
 from motrix_edge.server.preview import PreviewService
+from motrix_edge.server.proxy_auth import ProxyAuthError, ProxyIdentityVerifier, build_proxy_identity_verifier
 from motrix_edge.server.routes import build_routers
 from motrix_edge.server.rpent import RpentService
 from motrix_edge.server.webrtc import WebRTCService
@@ -62,6 +65,7 @@ _HTTP_STATUS: dict[str, int] = {
     ErrorCode.CONFLICT: 409,
     ErrorCode.LEASE_REQUIRED: 409,
     ErrorCode.LEASE_EXPIRED: 410,
+    ErrorCode.UNAUTHENTICATED: 401,
     ErrorCode.FORBIDDEN: 403,
     ErrorCode.NOT_IMPLEMENTED: 501,
     ErrorCode.UPSTREAM_ERROR: 502,
@@ -81,6 +85,7 @@ def create_app(
     preview: PreviewService | None = None,
     meta: CaptureMetaService | None = None,
     rpent: RpentService | None = None,
+    proxy_auth: ProxyIdentityVerifier | None = None,
 ) -> FastAPI:
     """构建 MotrixEdge FastAPI 应用。base_cfg 加载一次 identity 与 robot 配置。
 
@@ -101,12 +106,15 @@ def create_app(
           未注入时 ``/v1/captures/meta*`` 返回 501。
     rpent: 可选 ``RpentService``（RPent 兼容 RPC 面）；未注入时 ``POST /call``
            返回 ``ok=false``，自省端点 ``GET /v1/rpent`` 返回 501。
+    proxy_auth: 可选 ``ProxyIdentityVerifier``；未注入时按 ``base_cfg.auth.console_proxy`` 构建，
+                配置关闭则保留原有采集元信息同步行为。
     """
     identity: Identity = load_identity(base_cfg)
     # 租约配置（``lease`` 段）：ttl = 租约有效期，renew_interval = 建议续租间隔
     lease_manager = lease_manager or build_lease_manager(base_cfg)
     # 上传会话（``upload`` 段）：本地 episode 扫描 / 选择 / 打包与上传队列状态
     uploads = uploads or UploadSession(base_cfg)
+    proxy_auth = proxy_auth or build_proxy_identity_verifier(base_cfg, lease_manager)
 
     services = Services(
         identity=identity,
@@ -118,6 +126,7 @@ def create_app(
         preview=preview,
         rpent=rpent,
         webrtc=webrtc,
+        proxy_auth=proxy_auth,
     )
 
     app = FastAPI(title="MotrixEdge", version=get_package_version())
@@ -133,6 +142,28 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _console_identity_middleware(request: Request, call_next):
+        """启用代理认证时，只接受 Console 对采集元信息同步请求的有效签名。"""
+        if proxy_auth is not None and request.url.path == "/v1/captures/sync":
+            target = request.url.path
+            if request.url.query:
+                target = f"{target}?{request.url.query}"
+            try:
+                request.state.proxy_identity = proxy_auth.verify(
+                    method=request.method,
+                    target=target,
+                    body=await request.body(),
+                    headers=request.headers,
+                )
+            except ProxyAuthError as exc:
+                code = exc.code
+                return JSONResponse(
+                    status_code=_HTTP_STATUS.get(code, 500),
+                    content={"detail": str(exc), "code": getattr(code, "value", str(code))},
+                )
+        return await call_next(request)
 
     @app.middleware("http")
     async def _correlation_middleware(request: Request, call_next):
