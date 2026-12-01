@@ -134,6 +134,17 @@ server → client: {"actions": [horizon, dim], ...}      # 附带 state / policy
     `bind_adapter` / metadata 过滤后 letterbox 到 `image_size` 并转 uint8；`prompt` 每次请求
     携带（服务端每帧重新 tokenize，可运行时更换）。
 -   超时：`connect_timeout`（默认 5s）、`request_timeout`（默认 60s）。
+
+## 策略输出布局与作用域
+
+策略客户端只负责返回原始动作块；策略配置用 `output_layout` 与可选的 `output_arms` 声明每一行动作的
+语义和作用域。`InferSession` 将二者原样传给 adapter 的统一 `layout + arms` 下发入口，且在预热后按
+运行时 adapter 能力校验布局、臂名与动作宽度。缺省 `output_layout=joint+gripper`，`output_arms`
+缺省为当前启用的全部臂。
+
+策略层不提供 `arm_map`、关节/夹爪 offset 或另一套动作重排。相机训练名仍使用各策略已有的相机
+rename 配置；机械零位和执行偏置属于机器人标定，模型输出变换属于模型服务，避免 Edge 在下发前形成
+第二套不可自描述的运动学语义。
 -   **每帧自包含**（服务端**无会话状态**）：`websocket_policy_server` 连接后先发一次 metadata，
     之后循环「收一帧 obs → `policy.infer(obs)` → 回 `actions` + `server_timing`」。所以
     state / 每个相机的图像 / prompt 都**逐帧携带**，没有 lerobot 那种握手声明。

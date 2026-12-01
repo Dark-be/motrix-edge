@@ -82,10 +82,16 @@ robot:
 参数配置名；不增加 episode 级运行计数或 SHA 字段。多执行臂各自保留模式，不再额外生成可能与
 明细重复或失配的顶层聚合字段。
 
-电机力矩是独立硬件能力，不属于重力功能本身。`PiperController.get_motor_state_snapshot()` 为重力前馈
-和后续 `observations/torque` 采集提供共同数据源。当前 SDK 只能逐关节读取后台缓存，因此该接口记录
-六次读取的单调时钟区间，并明确是控制器组装结果、不是硬件原子快照。普通关节位置观测继续使用 SDK
-的批量 `get_joint_angles()`，不退化为六次逐关节读取；力矩流的开关、布局与落盘契约另行实现，不纳入 #92。
+电机遥测是独立硬件能力，不属于重力功能本身。Piper 的 `streams.motor.enabled` 总开关控制同一状态拍的
+`observations/joint_velocity`（rad/s）、`observations/torque`（实测 N·m）与
+`observations/tau_ff`（实际提交的 MIT 前馈 N·m），内置 Piper 机器档案缺省开启。三者按执行臂、每臂
+六关节展开，只进入录制队列与 MCAP，不进入 Edge 共享内存和推理观测。
+
+`PiperController.get_motor_state_snapshot()` 为速度、实测力矩和重力前馈提供共同数据源。当前 SDK 只能
+逐关节读取后台缓存，因此该接口记录六次读取的单调时钟区间，并明确是控制器组装结果、不是硬件原子
+快照。一次组装成功后同拍同时发布速度和力矩；任一关节无效则该拍两条实测流都缺失，不沿用旧值。
+普通关节位置观测继续使用 SDK 的批量 `get_joint_angles()`，不退化为六次逐关节读取。`tau_ff` 取最近
+一次完整成功提交的控制值；尚无有效 MIT 提交或当前不是 MIT 模式时该拍缺失，不伪造零值。
 
 ## 验证标准
 

@@ -30,6 +30,18 @@ robot-pipeline 的遥操作有两种映射模式：**绝对映射**（主臂关�
 | `absolute`（缺省）      | `master_now`（主臂绝对读数直连）        | 示教采集（主从同构、位姿已对齐）     |
 | `delta`（**人工接管**） | `slave_ref + (master_now − master_ref)` | 推理中人工接管，从臂动作连续、无突变 |
 
+遥操作另有与 `mode` 正交的 `follow_space`：
+
+| 跟随空间 | 行为 |
+| -------- | ---- |
+| `joint`（缺省） | 直接在关节与夹爪空间执行上述 absolute / delta 映射 |
+| `pose` | 主臂关节先经 FK 得到法兰 `xyz + rpy`，按 mode 映射后由从臂 IK 解算；夹爪仍独立映射 |
+
+`follow_axes` 仅在 `follow_space=pose` 时有效，是 `x/y/z/roll/pitch/yaw` 的非空子集。选中轴按
+absolute 或 delta 映射，未选轴固定为启用首拍的从臂法兰位姿；因此轴锁定不会在每拍重新采样而发生
+漂移。Pose absolute 要求主从机器人基坐标已经完成现场对齐；Pose delta 只使用相对锚点变化，不要求
+绝对原点一致。位姿计算、IK 失败或输入非有限时整拍保持上一目标，不允许部分轴或单臂半更新。
+
 > 两种模式都算「人工接管」（`rollout` 一律被拒，见下文）；差别只在从臂 target 的算法。
 
 -   **覆盖范围**：关节与夹爪使用同一套锚点增量语义，但子类通过两个钩子分别提供两段输入。
@@ -63,13 +75,14 @@ robot-pipeline 的遥操作有两种映射模式：**绝对映射**（主臂关�
 
 ```
 console / Edge adapter  ──POST /v1/teleop {enabled, mode?}──▶  contract_server
-        ▼（只入队）
+        ▼（只入队；可带 follow_space / follow_axes）
 env.commands 队列  ──▶  控制线程 _drain_commands  ──▶  robot.enable_teleop(mode)
                                                        └─▶ 下一拍 step()：采锚点 → 写 target
 ```
 
--   `/v1/teleop` 请求体在 `enabled` 之外增加可选 `mode`（`absolute` / `delta`，缺省
-    `absolute`）：**向后兼容**——只发 `{enabled: true}` 的旧调用方行为不变。
+-   `/v1/teleop` 请求体包含 `enabled`，开启时可带 `mode`（`absolute` / `delta`）、
+    `follow_space`（`joint` / `pose`）和仅 Pose 使用的 `follow_axes`。缺省为
+    `mode=absolute, follow_space=joint`。
 -   `mode` 非法 → HTTP 422（server 侧校验，robot 层再兜一层，非法模式保持原模式与 target）。
 -   `enabled: false` 时忽略 `mode`。
 
