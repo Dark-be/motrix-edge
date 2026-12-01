@@ -7,7 +7,7 @@
 
 ## TODO
 
-- [ ] 增加 `single_piper` Edge Adapter、entry point、能力与发现回归测试。
+- [x] 增加 `single_piper` Edge Adapter、entry point、能力与发现回归测试。
 - [ ] 为策略配置增加 `output_layout` / `output_arms`，在会话绑定时校验并贯通单步、连续与 RTC 下发。
 - [ ] 贯通 teleop 的 `follow_space` / `follow_axes` HTTP、状态和 Console 契约。
 - [ ] 在 robot-pipeline 实现 Pose absolute / delta 映射、轴锁定、失败原子性和机型能力校验。

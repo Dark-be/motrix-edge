@@ -75,6 +75,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_ROLLOUT,
     PATH_TELEOP,
 )
+from motrix_edge.adapter.single_piper_adapter import SinglePiperAdapter
 from motrix_edge.errors import ErrorCode
 
 # 一个标准的机器人进程 discover 响应 robot 块（身份 name / type + 自报连接参数）
@@ -451,7 +452,27 @@ def test_fallback_when_no_discovered():
 
 def test_robot_adapters_lists_entry_points():
     names = {t for t, _, _ in robot_adapters()}
-    assert names >= {"test_robot", "dual_piper", "dual_alicia_piper"}
+    assert names >= {"test_robot", "dual_piper", "dual_alicia_piper", "single_piper"}
+
+
+def test_single_piper_adapter_matches_robot_contract():
+    adapter = SinglePiperAdapter()
+
+    assert adapter.ARM_NAMES == ("right",)
+    assert adapter.enabled_arms == ["right"]
+    assert adapter.action_dim == 7
+    assert adapter.capabilities.action_spaces == ["joint", "gripper"]
+    assert adapter.capabilities.pose_dim == 0
+    assert adapter.capabilities.pose_frame == "unknown"
+    assert adapter.images == ["cam_head", "cam_right_wrist"]
+    assert set(adapter.action_layouts()) == {"joint", "gripper", "joint+gripper", "gripper+joint"}
+
+
+def test_get_single_piper_adapter_from_entry_point():
+    adapter = get_adapter(make_discovered(name="Single Piper", type="single_piper"))
+
+    assert isinstance(adapter, SinglePiperAdapter)
+    assert adapter.name == "Single Piper"
 
 
 def test_get_adapter_with_required_capability():
@@ -463,7 +484,7 @@ def test_get_adapter_with_required_capability():
 
 
 def test_robot_adapters_filters_by_capability():
-    expected = {"test_robot", "dual_piper", "dual_alicia_piper"}
+    expected = {"test_robot", "dual_piper", "dual_alicia_piper", "single_piper"}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.CAPTURE)}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.EXECUTE)}
     assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.STREAMING)}
