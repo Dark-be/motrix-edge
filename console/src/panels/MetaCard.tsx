@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useEdge } from "../edge";
-import { captureSyncMeta, missingCaptureMeta, REQUIRED_CAPTURE_META } from "../captureMeta";
+import { captureSyncMeta, joinOperators, missingCaptureMeta, REQUIRED_CAPTURE_META } from "../captureMeta";
 import { Button, Card, ErrorText } from "../components/ui";
 import { inputCls } from "../shell/controls";
 import { errMsg, type CaptureMetaResponse } from "../types";
@@ -50,13 +50,14 @@ const iconBtn =
  * + 「同步」推给机器人进程（同步只在采集会话内被接受）；下方只读展示**已同步到机器人进程的摘要**
  * （录制时长 / 动作帧数 / 采集人 / 任务，5 Hz 轮询 `GET /v1/captures` 刷新）。
  *
- * 采集员只来自飞书登录；`capture.yml` 仅提供任务等业务分类。业务选项写操作是**配置级**动作
- * （改设备上的配置文件），须持租约。
+ * 飞书登录人是默认采集人；可追加其他现场采集人，最终以英文逗号连接写入 `operator`。
+ * `capture.yml` 仅提供任务等业务分类。业务选项写操作是**配置级**动作（改设备上的配置文件），须持租约。
  */
 export function MetaCard() {
     const { api, hasLease, nodeState, sessionType, captureStatus, onLog, authStatus, auth } = useEdge();
     const [options, setOptions] = useState<Record<string, string[]>>({});
     const [selection, setSelection] = useState<Record<string, string>>({});
+    const [additionalOperators, setAdditionalOperators] = useState<string[]>([]);
     /** 正在新增 / 重命名的分类（`old` 非空 = 重命名） */
     const [editing, setEditing] = useState<{ key: string; old: string | null } | null>(null);
     const [draft, setDraft] = useState("");
@@ -68,9 +69,13 @@ export function MetaCard() {
     const writeEnabled = api !== null && hasLease && !busy;
     const keys = useMemo(() => orderedKeys(options), [options]);
     const syncedMeta = useMemo(() => captureStatus?.meta ?? {}, [captureStatus?.meta]);
+    const operator = useMemo(
+        () => (auth ? joinOperators(auth.user.display_name, additionalOperators) : ""),
+        [auth, additionalOperators]
+    );
     const effectiveSelection = useMemo(
-        () => (auth ? { ...selection, operator: auth.user.display_name } : selection),
-        [auth, selection]
+        () => (operator ? { ...selection, operator } : selection),
+        [operator, selection]
     );
     const missingSelection = useMemo(() => missingCaptureMeta(effectiveSelection), [effectiveSelection]);
 
@@ -103,6 +108,10 @@ export function MetaCard() {
         void load();
     }, [load]);
 
+    useEffect(() => {
+        setAdditionalOperators([]);
+    }, [auth?.user.subject]);
+
     /** 写操作统一出口：成功回执即新选项集，失败提示原因。 */
     const write = async (label: string, fn: () => Promise<CaptureMetaResponse>, after?: () => void) => {
         setBusy(true);
@@ -123,7 +132,7 @@ export function MetaCard() {
     /** 提交选中的元信息到机器人进程（`capture sync`：只在采集会话内被接受）。 */
     const syncMeta = async () => {
         if (!api) return;
-        // 请求也必须使用与必填校验相同的 effectiveSelection；服务端仍会用可信身份覆盖 operator。
+        // 请求与必填校验使用同一份 effectiveSelection；operator 是署名，登录身份由服务端另行绑定。
         const meta = captureSyncMeta(effectiveSelection);
         setBusy(true);
         setError(null);
@@ -152,10 +161,10 @@ export function MetaCard() {
                             !canSync
                                 ? "机器人须处于 READY 或采集会话中"
                                 : !hasLease
-                                ? "同步需要活跃租约"
-                                : missingSelection.length > 0
-                                ? `请先选择${missingSelection.join("、")}`
-                                : "同步选中的元信息到机器人进程（可在进入会话前完成）"
+                                  ? "同步需要活跃租约"
+                                  : missingSelection.length > 0
+                                    ? `请先选择${missingSelection.join("、")}`
+                                    : "同步选中的元信息到机器人进程（可在进入会话前完成）"
                         }
                         onClick={() => void syncMeta()}
                     >
@@ -177,9 +186,21 @@ export function MetaCard() {
                 <div className="flex items-center gap-1">
                     <span className="w-[3.6rem] shrink-0 text-[10px] text-faint">采集人 *</span>
                     {auth ? (
-                        <span className="min-w-0 flex-1 truncate rounded border border-line bg-panel2 px-2 py-1 text-[11px] text-ink">
-                            {auth.user.display_name}
-                        </span>
+                        <>
+                            <span className="min-w-0 flex-1 truncate rounded border border-line bg-panel2 px-2 py-1 text-[11px] text-ink">
+                                {auth.user.display_name}
+                            </span>
+                            <button
+                                type="button"
+                                className={iconBtn}
+                                disabled={busy}
+                                title="添加采集人"
+                                aria-label="添加采集人"
+                                onClick={() => setAdditionalOperators((current) => [...current, ""])}
+                            >
+                                ＋
+                            </button>
+                        </>
                     ) : authStatus?.enabled ? (
                         <Button
                             size="xs"
@@ -195,6 +216,40 @@ export function MetaCard() {
                         </span>
                     )}
                 </div>
+                {auth &&
+                    additionalOperators.map((name, index) => (
+                        <div key={index} className="flex items-center gap-1">
+                            <span className="w-[3.6rem] shrink-0 text-[10px] text-faint" />
+                            <input
+                                className={inputCls}
+                                value={name}
+                                placeholder="其他采集人"
+                                aria-label={`采集人 ${index + 2}`}
+                                disabled={busy}
+                                onChange={(event) =>
+                                    setAdditionalOperators((current) =>
+                                        current.map((item, itemIndex) =>
+                                            itemIndex === index ? event.target.value : item
+                                        )
+                                    )
+                                }
+                            />
+                            <button
+                                type="button"
+                                className={iconBtn}
+                                disabled={busy}
+                                title="移除采集人"
+                                aria-label={`移除采集人 ${index + 2}`}
+                                onClick={() =>
+                                    setAdditionalOperators((current) =>
+                                        current.filter((_, itemIndex) => itemIndex !== index)
+                                    )
+                                }
+                            >
+                                ✕
+                            </button>
+                        </div>
+                    ))}
                 {rows.map((key) => {
                     const isEditing = editing?.key === key;
                     const value = selection[key] ?? "";

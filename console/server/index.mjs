@@ -150,9 +150,9 @@ export function bindTrustedCaptureBody(body, identity, leaseId, syncedAt = new D
     validateHeaderText(subject, "subject");
     validateHeaderText(displayName, "display_name");
     const meta = { ...payload.meta };
-    for (const key of ["operator", "operator_identity", "capture_context", "meta_schema_version"]) delete meta[key];
+    for (const key of ["operator_identity", "capture_context", "meta_schema_version"]) delete meta[key];
     meta.meta_schema_version = 2;
-    meta.operator = displayName;
+    meta.operator = typeof meta.operator === "string" && meta.operator.trim() ? meta.operator.trim() : displayName;
     meta.operator_identity = { ...identity, provider: "feishu", subject, display_name: displayName };
     meta.capture_context = {
         source: "motrix_console_trusted_network",

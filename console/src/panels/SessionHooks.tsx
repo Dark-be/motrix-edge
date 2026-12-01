@@ -9,9 +9,9 @@ type FollowSpace = "joint" | "pose";
 /**
  * 「可选接入」卡：会话页（数采 / 推理 / 手动）按需接入的旁路能力。
  *
- * - **人工接管**（`robot takeover` = teleop `delta`）：接管瞬间不突变，只叠加主臂增量；
+ * - **人工接管**（`robot teleop mode=delta`）：接管瞬间不突变，只叠加主臂增量；
  *   推理会话中开启会让 rollout 被机器人进程拒绝（进程侧保护）；
- * - **示教**（`robot teach` = teleop `absolute`）：主臂绝对读数直连从臂；
+ * - **示教**（`robot teleop mode=absolute`）：主臂绝对读数直连从臂；
  * - 两者互斥（同一时刻只有一种遥操作位）；关闭即回到程控；
  * - **机器人复位**（`robot reset`，回 home）与**急停**（`robot/estop`）。
  */
@@ -23,7 +23,7 @@ export function SessionHooks() {
     const [followSpace, setFollowSpace] = useState<FollowSpace>(reportedSpace);
     useEffect(() => setFollowSpace(reportedSpace), [reportedSpace]);
     const poseTeleop = followSpace === "pose";
-    const reportedAxes = reportedSpace === "pose" ? adapter?.teleop_follow_axes ?? [...POSE_AXES] : [...POSE_AXES];
+    const reportedAxes = reportedSpace === "pose" ? (adapter?.teleop_follow_axes ?? [...POSE_AXES]) : [...POSE_AXES];
     const reportedKey = reportedAxes.join(",");
     const [lockedAxes, setLockedAxes] = useState<string[]>([]);
     useEffect(() => {
@@ -70,14 +70,16 @@ export function SessionHooks() {
                     checked={teleop && mode === "delta"}
                     onChange={(next) => setTeleop(next, "delta")}
                     label="人工接管（增量）"
-                    title={reason ?? "robot takeover：以接管瞬间位姿为锚点，只叠加主臂增量（推理会被进程拒绝）"}
+                    title={
+                        reason ?? "robot teleop mode=delta：以接管瞬间位姿为锚点，只叠加主臂增量（推理会被进程拒绝）"
+                    }
                     disabled={busy || (!teleop && allLocked)}
                 />
                 <Switch
                     checked={teleop && mode !== "delta"}
                     onChange={(next) => setTeleop(next, "absolute")}
                     label="示教（绝对）"
-                    title={reason ?? "robot teach：主臂绝对读数直连从臂"}
+                    title={reason ?? "robot teleop mode=absolute：主臂绝对读数直连从臂"}
                     disabled={busy || (!teleop && allLocked)}
                 />
                 {poseTeleop && (
@@ -104,8 +106,8 @@ export function SessionHooks() {
                             {teleop
                                 ? "锁轴已生效；先关闭遥操作才能修改并重采锚点"
                                 : allLocked
-                                ? "至少保留一个跟随轴"
-                                : "勾选轴将在下次开启时锁定于从臂当前位姿"}
+                                  ? "至少保留一个跟随轴"
+                                  : "勾选轴将在下次开启时锁定于从臂当前位姿"}
                         </div>
                     </fieldset>
                 )}

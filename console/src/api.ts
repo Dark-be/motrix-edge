@@ -35,6 +35,7 @@ import {
     type AuthMe,
     type AuthStatus,
 } from "./types";
+import { teleopCommand } from "./teleopCommand";
 
 let _cmdCounter = 0;
 function newCommandId(): string {
@@ -430,22 +431,16 @@ export class EdgeApi {
         });
     }
 
-    /** 示教遥操作（`robot teach <enabled>`，等于 teleop absolute）。 */
+    /** 示教遥操作（规范命令 `robot teleop` + `mode=absolute`）。 */
     robotTeach(enabled: boolean, followAxes?: string[], followSpace?: string): Promise<CommandResponse> {
-        return this.command("robot/teach", {
-            enabled,
-            ...(enabled && followSpace ? { follow_space: followSpace } : {}),
-            ...(enabled && followAxes ? { follow_axes: followAxes } : {}),
-        });
+        const request = teleopCommand(enabled, "absolute", followAxes, followSpace);
+        return this.command(request.capability, request.params);
     }
 
-    /** 人工接管（`robot takeover <enabled>`，等于 teleop delta：锚点增量，接管瞬间不突变）。 */
+    /** 人工接管（规范命令 `robot teleop` + `mode=delta`：锚点增量，接管瞬间不突变）。 */
     robotTakeover(enabled: boolean, followAxes?: string[], followSpace?: string): Promise<CommandResponse> {
-        return this.command("robot/takeover", {
-            enabled,
-            ...(enabled && followSpace ? { follow_space: followSpace } : {}),
-            ...(enabled && followAxes ? { follow_axes: followAxes } : {}),
-        });
+        const request = teleopCommand(enabled, "delta", followAxes, followSpace);
+        return this.command(request.capability, request.params);
     }
 
     /** 机器人复位到 home（`robot reset`）。 */

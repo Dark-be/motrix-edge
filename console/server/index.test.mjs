@@ -22,17 +22,20 @@ test("runtime policy directory replaces built-in presets", (t) => {
         "preset:\n  id: future-remote\n  label: future remote\npolicy:\n  type: lerobot-remote\n"
     );
 
-    assert.deepEqual(loadPolicyPresets(directory).map(({ id, policyType }) => ({ id, policyType })), [
-        { id: "future-remote", policyType: "lerobot-remote" },
-    ]);
+    assert.deepEqual(
+        loadPolicyPresets(directory).map(({ id, policyType }) => ({ id, policyType })),
+        [{ id: "future-remote", policyType: "lerobot-remote" }]
+    );
 });
 
 test("built-in policy presets are used when the runtime directory is absent", () => {
     const missing = join(tmpdir(), `missing-motrix-policy-${process.pid}-${Date.now()}`);
-    assert.deepEqual(loadPolicyPresets(missing).map((preset) => preset.id).sort(), [
-        "lerobot-remote-default",
-        "openpi-default",
-    ]);
+    assert.deepEqual(
+        loadPolicyPresets(missing)
+            .map((preset) => preset.id)
+            .sort(),
+        ["lerobot-remote-default", "openpi-default"]
+    );
 });
 
 test("server CLI separates listen overrides from the public OAuth URL", () => {
@@ -64,12 +67,12 @@ test("tenant allowlist accepts configured tenants and rejects others", () => {
     assert.doesNotThrow(() => requireAllowedTenant(new Set(), "development-tenant"));
 });
 
-test("trusted LAN capture sync replaces spoofed operator identity", () => {
+test("trusted LAN capture sync preserves operator attribution but replaces spoofed identity", () => {
     const body = bindTrustedCaptureBody(
         Buffer.from(
             JSON.stringify({
                 meta: {
-                    operator: "伪造",
+                    operator: "张三,李四",
                     operator_identity: { subject: "attacker" },
                     capture_context: { source: "browser" },
                     task_name: "整理桌面",
@@ -87,11 +90,21 @@ test("trusted LAN capture sync replaces spoofed operator identity", () => {
         "2026-11-03T00:00:00.000Z"
     );
     const { meta } = JSON.parse(body.toString("utf8"));
-    assert.equal(meta.operator, "张三");
+    assert.equal(meta.operator, "张三,李四");
     assert.equal(meta.operator_identity.subject, "feishu:tenant:ou_user");
     assert.equal(meta.capture_context.source, "motrix_console_trusted_network");
     assert.equal(meta.capture_context.lease_id, "lease-1");
     assert.equal(meta.task_name, "整理桌面");
+});
+
+test("trusted LAN capture sync defaults a blank operator to the authenticated display name", () => {
+    const body = bindTrustedCaptureBody(
+        Buffer.from(JSON.stringify({ meta: { operator: "   ", task_name: "整理桌面" } })),
+        { subject: "feishu:tenant:ou_user", display_name: "张三" },
+        "lease-1"
+    );
+
+    assert.equal(JSON.parse(body.toString("utf8")).meta.operator, "张三");
 });
 
 test("checked-in Console registry contains only trusted static Edge targets", () => {

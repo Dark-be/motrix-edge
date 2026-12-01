@@ -12,7 +12,23 @@ export function missingCaptureMeta(meta: Record<string, unknown>): string[] {
     }).map(({ label }) => label);
 }
 
-/** 组装同步请求的 meta：包含登录态注入的 operator，并统一裁剪空白值。 */
+/**
+ * 组装多采集人署名：登录人固定为第一位，追加人员裁剪空白、去空值并按首次出现去重。
+ * wire 格式保持单个字符串，人员之间只使用 ASCII 逗号。
+ */
+export function joinOperators(primary: string, additional: string[]): string {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const raw of [primary, ...additional]) {
+        const name = raw.trim();
+        if (name === "" || seen.has(name)) continue;
+        seen.add(name);
+        names.push(name);
+    }
+    return names.join(",");
+}
+
+/** 组装同步请求的 meta：包含 UI 组装的 operator，并统一裁剪空白值。 */
 export function captureSyncMeta(selection: Record<string, string>): Record<string, string> {
     const meta: Record<string, string> = {};
     for (const [key, value] of Object.entries(selection)) {

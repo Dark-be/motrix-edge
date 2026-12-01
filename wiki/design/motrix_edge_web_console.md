@@ -16,13 +16,13 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
 
 ## 目标与原则
 
--   **子项目隔离**：Console BFF 不改变 Edge 采集 / 推理内核，只消费现有 HTTP API 契约（见 [HTTP 控制面（server）](./motrix_edge_server.md)
-    / [Edge 级租约（lease）](./motrix_edge_lease.md) / [FrameManager 与 WebRTC 推流](./motrix_edge_frame_webrtc.md)）。
--   **信息尽可能完整**：每个面板展示原始契约字段 + 派生信息（如租约到期倒计时）；错误展示 HTTP status / detail。
--   **按钮即命令**：每个控制按钮即一个 HTTP 动作，UI 标注其对应命令名。
--   **租约自动维护**：激活后按 `renew_interval` 自动续租（浏览器端定时器）+ 到期倒计时；可手动续租 / 释放。
--   **受控操作带租约**：所有受控请求携带 `X-Lease-Id` 头；退出经 query `lease_id` 提交。
--   **轮询刷新**：只读状态轮询（1s，`usePolling`）；**上一发未返回则跳过本轮**、页面不可见时暂停（切回立即补一次），避免慢请求叠加；观测预览（全部数值字段 / 图像）独立开关。
+- **子项目隔离**：Console BFF 不改变 Edge 采集 / 推理内核，只消费现有 HTTP API 契约（见 [HTTP 控制面（server）](./motrix_edge_server.md)
+  / [Edge 级租约（lease）](./motrix_edge_lease.md) / [FrameManager 与 WebRTC 推流](./motrix_edge_frame_webrtc.md)）。
+- **信息尽可能完整**：每个面板展示原始契约字段 + 派生信息（如租约到期倒计时）；错误展示 HTTP status / detail。
+- **按钮即命令**：每个控制按钮即一个 HTTP 动作，UI 标注其对应命令名。
+- **租约自动维护**：激活后按 `renew_interval` 自动续租（浏览器端定时器）+ 到期倒计时；可手动续租 / 释放。
+- **受控操作带租约**：所有受控请求携带 `X-Lease-Id` 头；退出经 query `lease_id` 提交。
+- **轮询刷新**：只读状态轮询（1s，`usePolling`）；**上一发未返回则跳过本轮**、页面不可见时暂停（切回立即补一次），避免慢请求叠加；观测预览（全部数值字段 / 图像）独立开关。
 
 ## 页面布局（单页分区）
 
@@ -39,9 +39,9 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
 
 2. **会话区（采集 / 推理二选一）**：同一时刻只可能有一个会话，故两张卡共用一块位置——顶部「会话类型」分段控件切换（会话进行中则锁定为当前会话）；只有被选中的那张面板参与渲染。
 
-3. **采集会话面板**：进入采集（enter）/ 退出采集（exit）；**采集开始 / 结束 / 取消（`capture episode start/end/cancel`）按采集运行位互锁**——`capture_status.running=true` 时「开始」置灰、「结束」与「取消」使能，反之亦然，避免把异步命令的入队回执误当作机器人侧状态已经切换；取消会丢弃尚未封闭的当前 episode。另提供「预检」（`GET /v1/captures/precheck`：节点 / 会话 / 机器人就绪 + 磁盘 + 可否签发租约）。**采集元信息**（`capture meta`）按 `GET /v1/captures/meta` 返回的**分类动态渲染**（不硬编码分类，`capture.yml` 新增分类即出现），选中后 `POST /v1/captures/sync` 同步到机器人进程（进程保存数据时附加）；同一面板的「管理选项」展开后可直接增 / 改 / 删选项与分类（`POST` / `PATCH` / `DELETE /v1/captures/meta`，配置级、与节点 / 会话状态无关，写操作须持租约，回执 `{meta: 全量}` 就地刷新列表）。面板另按下文「契约要点」的统一字段定义展示 `GET /v1/captures` 的 `capture_status`。
+3. **采集会话面板**：进入采集（enter）/ 退出采集（exit）；**采集开始 / 结束 / 取消（`capture episode start/end/cancel`）按采集运行位互锁**——`capture_status.running=true` 时「开始」置灰、「结束」与「取消」使能，反之亦然，避免把异步命令的入队回执误当作机器人侧状态已经切换；取消会丢弃尚未封闭的当前 episode。另提供「预检」（`GET /v1/captures/precheck`：节点 / 会话 / 机器人就绪 + 磁盘 + 可否签发租约）。**采集元信息**（`capture meta`）按 `GET /v1/captures/meta` 返回的**分类动态渲染**（不硬编码分类，`capture.yml` 新增分类即出现），选中后 `POST /v1/captures/sync` 同步到机器人进程（进程保存数据时附加）；采集人默认包含当前飞书登录人，旁边的 `+` 可追加多名采集人，最终按输入顺序去空白、去重并以英文逗号连接写入单个 `operator` 字段。飞书登录主体是控制面身份，不等同于这条数据署名。同一面板的「管理选项」展开后可直接增 / 改 / 删选项与分类（`POST` / `PATCH` / `DELETE /v1/captures/meta`，配置级、与节点 / 会话状态无关，写操作须持租约，回执 `{meta: 全量}` 就地刷新列表）。面板另按下文「契约要点」的统一字段定义展示 `GET /v1/captures` 的 `capture_status`。
 
-4. **机器人命令卡片**：estop / reset / execute / teleop / **人工接管（`mode=delta` 增量）** 命令控制；头部显示**当前遥操作位**（程控 / 遥操作（absolute）/ 人工接管（增量）），关遥操作在未开启时置灰。
+4. **机器人命令卡片**：estop / reset / execute / teleop / **人工接管（`mode=delta` 增量）** 命令控制；示教与人工接管都发送规范能力 `robot/teleop`，分别携带 `mode=absolute` 与 `mode=delta`，关闭时向同一能力发送 `enabled=false`。头部显示**当前遥操作位**（程控 / 遥操作（absolute）/ 人工接管（增量）），开关只以轮询回读的 `teleop` / `teleop_mode` 为权威。
 
 5. **租约面板（右栏）**：租约状态 + 到期倒计时 + 签发 / 续租 / 撤销 + 自动续租开关（默认开）。
 
@@ -114,36 +114,38 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
 | `POST /v1/infers/rtc`                                  | `infer rtc set <json>`     |
 | `DELETE /v1/infers?lease_id=`                          | `session quit`             |
 | `POST /v1/commands`（`capability=robot/estop`）        | `robot estop`              |
+| `POST /v1/commands`（`capability=robot/teleop`）       | `robot teleop`             |
 
 > ⚠️ 上表的 `<scope>/<verb>` 能力名（`robot/estop` 一类）来自**命名统一 MR**，master 上仍是
 > `estop` / `robot_execute` 这样的扁平名（兼容别名也在同一 MR 内）。
 
 ## 契约要点（前端实现，单点定义）
 
--   受控请求封装：统一注入 `X-Lease-Id`；非 2xx 抛出 `{ status, detail }`；**请求带超时**（缺省 15s，上传扫描 / 打包 120s），超时抛明确文案而不是永久 busy。
--   命令回执 `POST /v1/commands`：`status` 即命令结果（`ok` / `rejected` / `error`；`accepted` = push 型无回执），`data` 带结果字段（teleop 的 `teleop`/`mode`、episode 的 `episode`；仅推理会话额外回显 `recording`）。采集按钮以 `capture_status.running` 为权威，推理录制按钮可按回执即时翻转。
--   租约状态 `GET /v1/leases`：`expires_at` 为 ISO 字符串（北京时区），倒计时 = 本地时间差；续租定时器 = `renew_interval * 1000` ms。
--   会话状态 `GET /v1/captures` / `/v1/infers`：`node_state` / `session_type` / `state` / adapter / policy / lease_id；两者的 `capture_status` 都展示机器人进程缓存的 `running`、`meta` 元信息全集与 `recording` recorder 诊断；只有 `/v1/captures.capture_status` 额外提供 `data_dir`，`/v1/infers.capture_status` 不提供（机器人进程原始字段以 [`http_contract.py`](../../src/motrix_edge/adapter/http_contract.py) 为准）；adapter 段带**遥操作位**（`teleop` / `teleop_mode`）；推理状态额外返回连接成功后的 `metadata`、`prompt` / `recording` / **`continuous`**（持续推理运行位）。
--   采集元信息选项：`GET /v1/captures/meta` 读列表（免租约）与写回执同构 `{meta: {分类: [选项]}}`；前端按返回的分类动态渲染选择框与管理的下拉（不硬编码分类，新分类无需改前端）。
--   推理面板提供 Prompt 输入（`POST /v1/infers/prompt` 预置，推理/录制前必须非空）；单步响应展示最后动作及 `actions` 列表。
--   **RTC 卡片**：展示 `GET /v1/infers` 的 `rtc`（enabled / 块长 H / 执行段 E / 后缀 S / 聚合函数 /
-    步号与剩余 / 最近一块的 prefix·execution·suffix 切分），并可经 `POST /v1/infers/rtc` 运行期改参数。
--   WebRTC：`RTCPeerConnection` recvonly 视频轨 → `createOffer` → `setLocalDescription` →
-    `POST /v1/webrtc/offer`（body `{sdp: pc.localDescription.sdp, type}`）→ `setRemoteDescription(answer)`；
-    **必须发送含 ICE 候选的 `localDescription.sdp`**。
--   错误语义：`409`（无租约 / 已在环境 / 非法状态转移 / 节点未就绪）、`403`（异租约）、`410`（租约过期）、
-    `501`（服务未注入）。UI 一律展示。
+- 受控请求封装：统一注入 `X-Lease-Id`；非 2xx 抛出 `{ status, detail }`；**请求带超时**（缺省 15s，上传扫描 / 打包 120s），超时抛明确文案而不是永久 busy。
+- 命令回执 `POST /v1/commands`：`status` 即命令结果（`ok` / `rejected` / `error`；`accepted` = push 型无回执），`data` 带结果字段（teleop 的 `teleop`/`mode`、episode 的 `episode`；仅推理会话额外回显 `recording`）。采集按钮以 `capture_status.running` 为权威，推理录制按钮可按回执即时翻转。
+- 租约状态 `GET /v1/leases`：`expires_at` 为 ISO 字符串（北京时区），倒计时 = 本地时间差；续租定时器 = `renew_interval * 1000` ms。
+- 会话状态 `GET /v1/captures` / `/v1/infers`：`node_state` / `session_type` / `state` / adapter / policy / lease_id；两者的 `capture_status` 都展示机器人进程缓存的 `running`、`meta` 元信息全集与 `recording` recorder 诊断；只有 `/v1/captures.capture_status` 额外提供 `data_dir`，`/v1/infers.capture_status` 不提供（机器人进程原始字段以 [`http_contract.py`](../../src/motrix_edge/adapter/http_contract.py) 为准）；adapter 段带**遥操作位**（`teleop` / `teleop_mode`）；推理状态额外返回连接成功后的 `metadata`、`prompt` / `recording` / **`continuous`**（持续推理运行位）。
+- 采集元信息选项：`GET /v1/captures/meta` 读列表（免租约）与写回执同构 `{meta: {分类: [选项]}}`；前端按返回的分类动态渲染选择框与管理的下拉（不硬编码分类，新分类无需改前端）。
+- `operator` 是逗号分隔的数据署名，不承担鉴权；登录主体由 BFF / Edge 的可信身份字段单独表达。多名采集人只使用 ASCII `,` 连接，不写数组或中文逗号。
+- 推理面板提供 Prompt 输入（`POST /v1/infers/prompt` 预置，推理/录制前必须非空）；单步响应展示最后动作及 `actions` 列表。
+- **RTC 卡片**：展示 `GET /v1/infers` 的 `rtc`（enabled / 块长 H / 执行段 E / 后缀 S / 聚合函数 /
+  步号与剩余 / 最近一块的 prefix·execution·suffix 切分），并可经 `POST /v1/infers/rtc` 运行期改参数。
+- WebRTC：`RTCPeerConnection` recvonly 视频轨 → `createOffer` → `setLocalDescription` →
+  `POST /v1/webrtc/offer`（body `{sdp: pc.localDescription.sdp, type}`）→ `setRemoteDescription(answer)`；
+  **必须发送含 ICE 候选的 `localDescription.sdp`**。
+- 错误语义：`409`（无租约 / 已在环境 / 非法状态转移 / 节点未就绪）、`403`（异租约）、`410`（租约过期）、
+  `501`（服务未注入）。UI 一律展示。
 
 ## 布局与可用性
 
--   **卡片可折叠**：收起暂时不用的卡片；头部保留关键摘要（租约状态 + 到期倒计时、node_state / session_state、「可发命令」、日志条数），收起也不丢状态。
--   **默认收起**：RTC 参数（高级）默认收起，需要时再展开；观测预览是**左栏首卡、默认展开**（见第 1 条），只有头部「预览显示」开关能收起它。
--   **按钮互锁与原因提示**：采集 / 录制的开始与结束 / 取消、持续推理 / 停止按运行位互锁；置灰时 `title` 说明「为什么不能点」（而不只是默默变灰）。
--   **快捷反馈**：右下角 toast（一行摘要，自动消失）+ 左下角日志抽屉（完整历史）；快捷键 `Esc` = 急停（输入框 / 下拉聚焦时不抢键）。
--   按钮 / 输入框设最小长度与 `whitespace-nowrap`，防止文字被挤压到两行。
--   状态值（如会话状态）在小屏**纵向堆叠**（label 在上、value 在下），避免右对齐覆盖输入框。
+- **卡片可折叠**：收起暂时不用的卡片；头部保留关键摘要（租约状态 + 到期倒计时、node_state / session_state、「可发命令」、日志条数），收起也不丢状态。
+- **默认收起**：RTC 参数（高级）默认收起，需要时再展开；观测预览是**左栏首卡、默认展开**（见第 1 条），只有头部「预览显示」开关能收起它。
+- **按钮互锁与原因提示**：采集 / 录制的开始与结束 / 取消、持续推理 / 停止按运行位互锁；置灰时 `title` 说明「为什么不能点」（而不只是默默变灰）。
+- **快捷反馈**：右下角 toast（一行摘要，自动消失）+ 左下角日志抽屉（完整历史）；快捷键 `Esc` = 急停（输入框 / 下拉聚焦时不抢键）。
+- 按钮 / 输入框设最小长度与 `whitespace-nowrap`，防止文字被挤压到两行。
+- 状态值（如会话状态）在小屏**纵向堆叠**（label 在上、value 在下），避免右对齐覆盖输入框。
 
 ## 后续
 
--   多路相机选择 / 切换；遥操作（双向数据通道）按钮。
--   部署：`vite build` 产物由 Edge 静态托管（`server` 挂载 dist）。
+- 多路相机选择 / 切换；遥操作（双向数据通道）按钮。
+- 部署：`vite build` 产物由 Edge 静态托管（`server` 挂载 dist）。
