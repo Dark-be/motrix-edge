@@ -3,7 +3,7 @@
 ## 摘要
 
 robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot server 进程内由 `BaseEnv`
-驱动机器人。多频模式把主臂目标读取、控制状态拍、每路相机读取、预览组装与磁盘写入分层调度；相机
+驱动机器人。运行时把主臂目标读取、控制状态拍、每路相机读取、预览组装与磁盘写入分层调度；相机
 或磁盘抖动不会占住机械臂控制循环。本文只描述 env / robot 这一层运行时；项目结构、硬件接入与 /v1 契约见
 [robot-pipeline README](../../robot-pipeline/README.md) 与 [机器人适配器（adapter）](./motrix_edge_adapter.md)。
 
@@ -11,7 +11,7 @@ robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot s
 
 -   **控制节拍必须稳定**：`step_rad` 限速步进按固定频率下发，掉拍会让机械臂运动不连续。
     相机取帧（RealSense `wait_for_frames` 最长 5s、V4L2 `select` 0.2s）与 MCAP 落盘都可能阻塞。
--   **控制与状态同拍**：多频模式下，主臂只按 `leader_read_hz` 更新目标；控制 worker 以
+-   **控制与状态同拍**：主臂只按 `leader_read_hz` 更新目标；控制 worker 以
     `control_hz` 对缓存目标限速推进，并在同一 worker 的状态拍紧接着读取从臂 qpos。刚成功下发的
     action 与 qpos 组成一个原子 state 事件；`follower_state_hz` 不得高于 `control_hz`。
 -   **相机频率独立**：每路相机按自己的 `read_hz` 读取 raw RGB，并进入各自独立队列。预览观测只是
@@ -51,7 +51,7 @@ flowchart LR
 
 -   **HTTP 线程**（server handler）把 `execute` / `rollout` 入队并等待控制线程同步回执（不直接碰
     robot），读取 env 缓存（`observe()` / `health()` / `capture_status()`）；其它控制指令仍只入队。
--   **多频控制 worker**：按 `leader_read_hz` 刷新遥操作目标，每个控制拍执行 `robot.step()`；到状态拍时
+-   **控制 worker**：按 `leader_read_hz` 刷新遥操作目标，每个控制拍执行 `robot.step()`；到状态拍时
     立即调用 `sample_state_event()`，把 qpos 与该拍实际 action 及共同源时间作为一个不可拆分事件更新
     缓存并送入 state 队列。
 -   **逐相机线程**：每路 worker 独占一台相机，更新最新 raw RGB；录制开启时送入该相机队列。
@@ -67,11 +67,11 @@ flowchart LR
 | 观测线程    | `OBS_HZ`                           | 预览 `observation`、episode 生命周期           | `capture_commands` | 组合缓存 → `on_frame`                                              |
 | writer 线程 | 尽快排空                           | collector、JPEG 编码、MCAP/JSON 文件           | 所有录制队列       | 公平轮询 → 编码/写入 → finish 或 cancel                            |
 
-未开启 `streams.enabled` 时保留兼容调度：控制线程同时采样状态，观测线程取整帧；提供 `collect()`
-的兼容 collector 把完整观测作为一个原子事件交给 recorder，保持同拍 state/image 共用 sequence。
-仅提供拆分接口的 collector 才回退为 state/image 两个事件。观测线程不直接写传感器事件；无存活
-writer 时的 `capture_sync` 只把 metadata 委托给 recorder，由 recorder 在后端锁内更新 collector。
-兼容模式不下发多频相机 profile，并继续让 RealSense 输出 JPEG；raw RGB 只用于启用 profile 的多频路径。
+`streams` 是每份机型配置的必填运行时契约；只接受 `enabled: true`。包内置的 dual Piper、
+dual Alicia + Piper、single Piper 和 test robot 都走同一条多流路径，不再根据开关回退到
+“观测线程取整帧 + `collector.collect()`”。无相机的自定义机型仍使用同一调度，但相机 profile 为空。
+recorder 后端必须提供独立的 `collect_state()` / `collect_images()`；观测线程不直接写传感器事件。
+无存活 writer 时的 `capture_sync` 仍由 recorder 在后端锁内串行更新 collector。
 
 `step()` 先构造候选执行值，只有所有硬件下发调用成功后才提交公开 `action`；下发异常会清空
 不可信执行缓存并使本拍观测失效。下一拍在刷新遥操作 target **之前**把硬件反馈读入局部控制
@@ -90,8 +90,8 @@ writer 时的 `capture_sync` 只把 metadata 委托给 recorder，由 recorder �
 
 -   **同一拍**内 drain 到 `capture start` + `capture end`（`capturing` 先真后假、`_episode_open`
     从未置位）→ **不产出任何文件**（静默丢弃，连空 episode 都没有）；
--   兼容调度在相邻两拍分别生效时只接收 start 拍的一份完整观测；多频调度则在 admission 开启期间
-    分别接收状态与各相机 producer 的独立事件，数量由各流频率和实际调度决定，不等同于预览拍数。
+-   admission 开启期间分别接收状态与各相机 producer 的独立事件，数量由各流频率和
+    实际调度决定，不等同于预览拍数。
 
 ### 跨队列顺序（有意弱化）
 
@@ -137,10 +137,10 @@ env **不在控制流程内自行启动采集**，故 `capture start`
 -   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
     （同样在取帧完成后打点 `timestamp`）。
 
-⚠️ 相机取帧会阻塞，**控制 worker 不得调用取相机的方法**。多频模式由每路相机线程读硬件，
-观测线程只组合缓存；兼容模式才由观测线程调用 `build_observation()` 现场取整帧。
+⚠️ 相机取帧会阻塞，**控制 worker 不得调用取相机的方法**。每路相机线程独占读硬件，
+观测线程只组合缓存。
 
-录制事件的逐流时间、来源审计与兼容回退只在[录制队列与落盘边界](#录制队列与落盘边界)定义。
+录制事件的逐流时间与来源审计只在[录制队列与落盘边界](#录制队列与落盘边界)定义。
 
 ## 观测（`observations/qpos` / `pose`）+ 实际执行向量 `action`
 
@@ -183,7 +183,7 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
 
 ## 频率与诊断
 
--   **频率**：多频模式分别配置 `control_hz`、`follower_state_hz`、`leader_read_hz`、逐相机
+-   **频率**：运行时分别配置 `control_hz`、`follower_state_hz`、`leader_read_hz`、逐相机
     `read_hz` 和 `observation_hz`。当前 dual Piper 为主臂读取 30Hz、控制与从臂 qpos/action 状态拍
     100Hz、三路相机硬件流和读取均 640×480@30Hz。关节 action 在两次主臂读数间按限速逐控制拍推进；
     夹爪目标零阶保持。writer 不设人为频率，按可用磁盘吞吐排空。
@@ -200,17 +200,12 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
 -   **慢帧告警**：观测拍耗时超过 `OBS_SLOW_FRAME_S` 时限流告警；各相机错误另存于运行时状态，
     告警中的频率明确标为最近成功样本 cadence，并同时给出最后成功样本年龄；单路失败不阻断其它相机
     或控制循环。
--   **ready 语义**：`health.ready` 要求机器人就绪、控制状态采样路径与观测线程存活、多频模式下全部
+-   **ready 语义**：`health.ready` 要求机器人就绪、控制状态采样路径与观测线程存活、全部
     相机至少已产出首帧，且 `last_error`、`loop_error`、`state_error`、`_camera_errors` 及
-    `robot.last_error` 均为空。多频模式的单路读取失败，以及兼容模式整帧读取中的单路失败 / 缺帧，
-    都会记录到 `_camera_errors` 并把 ready 降为 false，避免上层把缺相机的数据当成可采集状态；它不
-    停止 robot-pipeline 控制循环，也不做额外防抖。多频模式下单路相机下一次成功读取即清除该路
-    错误；兼容模式以完整观测为成功边界，须整帧成功后才清除相机错误并恢复 ready。Edge 在 READY /
-    ACTIVE 轮询到该非就绪状态时会执行软停、终止当前会话并进入 ERROR；因此兼容模式的单帧相机失败
-    也可能触发该安全路径。兼容模式的一帧是不可拆分的原子观测，任一路失败或缺帧都会使该帧直接
-    丢弃；这里选择立即降 ready，以数据完整性优先于瞬时可用性，不在诊断层用连续失败阈值掩盖已知坏帧。
-    若未来需要容忍瞬时故障，应作为独立的采集策略定义阈值、窗口与恢复语义。进入 ERROR 后 Edge
-    会话命令通路已终止，`capture episode cancel` 不再可达
+    `robot.last_error` 均为空。单路相机读取失败会记录到 `_camera_errors` 并把 ready 降为 false，避免上层把
+    缺相机的数据当成可采集状态；它不停止 robot-pipeline 控制循环，也不做额外防抖。该相机下一次成功读取
+    即清除错误。Edge 在 READY / ACTIVE 轮询到该非就绪状态时会执行软停、终止当前会话并进入 ERROR。
+    进入 ERROR 后 Edge 会话命令通路已终止，`capture episode cancel` 不再可达
     （节点级命令分发见 [Edge 节点](./motrix_edge_node.md#命令分发)）；若仍需丢弃机器人进程中尚未封闭的
     episode，运维方可直接调用该进程的 `POST /v1/capture/cancel`，该端点不受 `health.ready` 限制。
 
@@ -221,12 +216,10 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     `buffer_seconds: 1.0` 对应 state 100 个事件、每路相机各 30 帧；相机之间不共享容量。
 -   生产者用非阻塞入队。某个队列满时拒绝该流新事件并累计 `dropped`；已接收事件不会被覆盖，
     其它流也不受影响。recorder 状态暴露各流容量、深度、accepted、dropped、错误和上轮摘要。
--   `dropped` / `data_loss` 覆盖 recorder 拒收、写入错误和多频 producer 显式上报的源头读取错误。
-    兼容模式的整帧读取失败发生在 recorder 之前，不进入这两个字段，产物也无法独立还原这类丢帧；
-    该过渡路径将由多频模式替代，本设计不再为其新增源头丢帧统计机制。
+-   `dropped` / `data_loss` 覆盖 recorder 拒收、写入错误和 producer 显式上报的源头读取错误。
 -   相机队列保存 raw RGB；writer 才按 collector 的 `jpeg_quality` 编码一次并写入 MCAP，避免相机
     worker 承担 CPU/磁盘抖动。qpos 与 action 是一个 state 事件，只能一起接收或一起丢弃。
--   多频模式的每个 state / image 事件都必须携带自己的 `timestamps_ns`：qpos/action 在状态读取开始前
+-   每个 state / image 事件都必须携带自己的 `timestamps_ns`：qpos/action 在状态读取开始前
     同拍打点且必须成对出现；每路 RealSense 优先采用映射到 OS 时钟域的 `global_time`，其次采用
     `system_time` 主机时钟。只有时间与取帧起点相差不超过一天时才接受，否则回退主机开始等待该帧的
     时间。`timestamp_sources` 的来源标签固定为 `global_time`（设备时间已映射到 OS 时钟）、
@@ -235,8 +228,7 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     `publish_time`（图片同时写入 `header.stamp`）。writer 的排空顺序不保证 MCAP 物理消息顺序按
     `log_time` 单调；需要时间序列的消费方必须按 `log_time` 排序。episode `duration` 按所有已写事件的
     最小/最大源头时间计算，因此不受 writer 排空顺序与积压影响。图像时间来源随内存事件传递，并在同名 JSON 的
-    `timestamp_sources` 中按话题和来源汇总成功落盘帧数。兼容模式只使用聚合观测的帧级 `timestamp`
-    回退，不增加逐流时间字段。
+    `timestamp_sources` 中按话题和来源汇总成功落盘帧数。
 -   正常 `capture/end` 先封闭入队，由 writer 在后台排空所有已接收事件，最后写 footer 与同名 JSON；
     观测线程不等待收尾，预览继续发布。收尾期间的新 start 等 writer 完成后再开下一轮，capture-sync
     暂存为下一轮元信息。`capture/cancel` 封闭入队、丢弃尚未写出的传感器事件并删除本轮 MCAP/JSON。
