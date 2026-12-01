@@ -33,6 +33,7 @@ export function InferOps({
     const warmedUp = infers?.warmed_up ?? false;
     const warmupError = infers?.warmup_error ?? null;
     const continuous = infers?.continuous ?? false;
+    const chunking = infers?.chunking ?? false;
     const droppedActions = infers?.dropped_actions ?? 0;
     // warmup_required 是公共配置项（缺省 true）：为真时「已预热」是 rollout 的硬前置
     const warmupRequired = (infers?.policy_config?.values?.warmup_required ?? true) !== false;
@@ -54,7 +55,7 @@ export function InferOps({
             command: "infer rollout",
             endpoint: "POST /v1/infers/rollout",
             variant: "default",
-            enabled: connected && hasLease && inInfer && warmupReady && !continuous,
+            enabled: connected && hasLease && inInfer && warmupReady && !continuous && !chunking,
             whyDisabled: !inInfer
                 ? "需先进入推理会话"
                 : !warmupReady
@@ -67,14 +68,28 @@ export function InferOps({
             },
         },
         {
-            label: continuous ? "停止推理" : "持续推理",
-            command: continuous ? "infer rollout stop" : "infer rollout continuous",
-            endpoint: continuous ? "POST /v1/infers/rollout/stop" : "POST /v1/infers/rollout",
-            variant: continuous ? "danger" : "primary",
-            enabled: connected && hasLease && inInfer && (continuous || warmupReady),
+            label: chunking ? "执行块中…" : "推理一块",
+            command: "infer rollout chunk",
+            endpoint: "POST /v1/infers/rollout",
+            variant: "default",
+            enabled: connected && hasLease && inInfer && warmupReady && !continuous && !chunking,
+            whyDisabled: !inInfer
+                ? "需先进入推理会话"
+                : !warmupReady
+                  ? "需先「连接并预热」"
+                  : "已有推理正在执行",
+            run: () => api!.inferRollout("chunk"),
+        },
+        {
+            label: continuous || chunking ? "停止推理" : "持续推理",
+            command: continuous || chunking ? "infer rollout stop" : "infer rollout continuous",
+            endpoint: continuous || chunking ? "POST /v1/infers/rollout/stop" : "POST /v1/infers/rollout",
+            variant: continuous || chunking ? "danger" : "primary",
+            enabled: connected && hasLease && inInfer && (continuous || chunking || warmupReady),
             whyDisabled: !inInfer ? "需先进入推理会话" : "需先「连接并预热」（未预热时 rollout 会 409）",
             run: async () => {
-                const resp = continuous ? await api!.stopInferRollout() : await api!.inferRollout("continuous");
+                const resp =
+                    continuous || chunking ? await api!.stopInferRollout() : await api!.inferRollout("continuous");
                 onRollout?.(resp as InferRolloutResponse);
                 return resp;
             },

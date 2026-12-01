@@ -212,6 +212,7 @@ def parse_teleop_follow(raw_space, raw_axes) -> tuple[str | None, list[str] | No
 
 
 ROLLOUT_MODE_SINGLE = "single"  # 单步推理（infer rollout）
+ROLLOUT_MODE_CHUNK = "chunk"  # 执行一个 RTC execution 段后自动回 READY
 ROLLOUT_MODE_CONTINUOUS = "continuous"  # 持续推理（直到 infer rollout stop / session quit / estop）
 
 
@@ -230,8 +231,8 @@ def parse_rollout_mode(raw) -> str:
     text = str("" if raw is None else raw).strip().lower()
     if text in ("", "1"):
         return ROLLOUT_MODE_SINGLE
-    if text == ROLLOUT_MODE_CONTINUOUS:
-        return ROLLOUT_MODE_CONTINUOUS
+    if text in (ROLLOUT_MODE_CHUNK, ROLLOUT_MODE_CONTINUOUS):
+        return text
     if text == "drain":
         raise ValueError("rollout drain mode removed: use capture episode start/end to record a rollout")
     if text.isdigit():

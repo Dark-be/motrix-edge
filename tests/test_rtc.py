@@ -474,6 +474,20 @@ def test_rtc_reset_clears_queue_and_index():
     assert status["last_chunk"] is None
 
 
+def test_finish_window_discards_suffix_without_rewinding_index():
+    policy = _FakePolicy([[1] * 6])
+    rtc = _rtc(policy, action_horizon=6, prefix_len=0, execution_horizon=4, suffix_len=2)
+    rtc.infer(_obs())
+    before = rtc.status()
+    assert before["remaining"] == 5
+
+    rtc.finish_window()
+
+    after = rtc.status()
+    assert after["remaining"] == 0
+    assert after["index"] == 6
+
+
 # ---- 运行期参数 / 状态 ----------------------------------------------------------
 
 

@@ -333,6 +333,75 @@ def test_infer_rollout_single_step_replies_action(monkeypatch):
     assert len(replies[0].data["actions"]) == 1
 
 
+def test_infer_rollout_chunk_executes_one_rtc_execution_segment(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    chunk = _REGISTRY.parse_argv(["infer", "rollout", "chunk"])
+    replies = []
+    chunk.reply_to = replies.append
+    cfg = {
+        "policy": {
+            "infer_freq": 1000,
+            "warmup_required": False,
+            "rtc": {
+                "enabled": True,
+                "action_horizon": 3,
+                "prefix_len": 0,
+                "execution_horizon": 3,
+                "suffix_len": 0,
+                "aggregate_fn": "weighted_average",
+            },
+        }
+    }
+    session = infer_session.InferSession(
+        cfg,
+        command_source=make_signals(chunk, None, None, None, "session quit"),
+        adapter=adapter,
+    )
+
+    assert session.run() == RunResult.FINISHED
+    assert replies[0].status == "ok"
+    assert replies[0].data == {"state": "chunk", "started": True}
+    assert len(adapter.executed) == 3
+    assert session.chunking is False
+    assert session.rtc.status()["remaining"] == 0
+
+
+def test_infer_rollout_chunk_can_be_stopped_between_actions(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    chunk = _REGISTRY.parse_argv(["infer", "rollout", "chunk"])
+    stop = _REGISTRY.parse_argv(["infer", "rollout", "stop"])
+    replies = []
+    chunk.reply_to = replies.append
+    stop.reply_to = replies.append
+    cfg = {
+        "policy": {
+            "infer_freq": 1000,
+            "warmup_required": False,
+            "rtc": {
+                "enabled": True,
+                "action_horizon": 3,
+                "prefix_len": 0,
+                "execution_horizon": 3,
+                "suffix_len": 0,
+                "aggregate_fn": "weighted_average",
+            },
+        }
+    }
+    session = infer_session.InferSession(
+        cfg,
+        command_source=make_signals(chunk, None, stop, "session quit"),
+        adapter=adapter,
+    )
+
+    assert session.run() == RunResult.FINISHED
+    assert len(adapter.executed) == 1
+    assert replies[1].data["chunking"] is False
+
+
 def test_infer_rollout_forwards_configured_output_layout_and_arms(monkeypatch):
     adapter = _FakeAdapter(ready=True, action_dim=7)
     adapter.ARM_NAMES = ("left", "right")

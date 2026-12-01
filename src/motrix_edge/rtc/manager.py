@@ -338,6 +338,20 @@ class RTCManager:
             self._last_delay = 0.0
             self._last_error = None
 
+    def finish_window(self) -> None:
+        """结束一次有界执行窗口：丢弃剩余动作与预取，但保持绝对步号单调。
+
+        `chunk` rollout 只消费执行段 E；后缀 S 不能在下一次用户触发时作为旧动作继续执行。与
+        `reset()` 不同，本方法把 index 推进到当前队列末尾之后，不把流式策略时间倒回 0。
+        """
+        with self._lock:
+            self._generation += 1
+            self._job = None
+            if self._queue:
+                self._index = max(self._index, max(self._queue) + 1)
+            self._queue = {}
+            self._trigger_steps = None
+
     def close(self, timeout: float = 1.0) -> None:
         """停止预取工作线程（幂等；会话退出时调用）。
 

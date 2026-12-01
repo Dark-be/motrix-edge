@@ -89,13 +89,16 @@ capture）实例化；仅 infer 会话额外消费 `policy_type`（缺省用配�
     一个在飞请求（见 [policy 设计](./motrix_edge_policy.md) 的预热门控）。
 -   **回执有效期**：`infer rollout` 单步在下发动作前自查 `deadline_exceeded`（提交方已超时放弃）
     → **丢弃动作**（真机不动）并回执 504，丢弃步数计入 `dropped_actions`。
--   `infer rollout [mode]`：推理闭环步进，两种模式（参数缺省 = `single`）：
+-   `infer rollout [mode]`：推理闭环步进，三种模式（参数缺省 = `single`）：
     -   `single`（缺省）：单步推理 —— `obs = adapter.observe()` → `action = rtc.infer(obs)`
         → `adapter.rollout(action)`；回执含 `count=1` / `action` / `actions`。
     -   `continuous`（`infer rollout continuous`）：**持续推理** —— 启动即回执 `started`，
         然后持续执行推理闭环，直到 `infer rollout stop`（停止持续推理但保留会话）/
         `session quit` / `robot estop` 停止（持续期间每步轮询命令响应接管 / 交回 / 退出 /
         复位 / 急停；重复 `infer rollout` → rejected）。
+    -   `chunk`（`infer rollout chunk`）：启动即回执 `started`，消费本次 RTC 实际块的执行段 E 后
+        自动回到 READY。执行期间与 continuous 一样轮询命令，允许 `infer rollout stop`、人工接管、
+        急停或退出中断；不会把整块变成不可中断的阻塞动作。
     -   多步（`count`）与 `drain` 模式**已取消**：动作块只作策略内部缓存、由 rtc 统一管理；
         录制 rollout 走 `capture episode start/end/cancel`（多余的 `count` 字段被忽略）。
 -   命令：`infer connect`、`infer rollout [mode]`、`infer rollout stop`、`infer prompt` / `infer config` / `infer model`、

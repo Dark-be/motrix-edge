@@ -162,6 +162,7 @@ def infer_snapshot(node, leases) -> dict:
         "recording": bool(getattr(session, "recording", False)) if session is not None else False,
         # 持续推理是否正在运行（infer rollout continuous ↔ infer rollout stop）
         "continuous": bool(getattr(session, "continuous", False)) if session is not None else False,
+        "chunking": bool(getattr(session, "chunking", False)) if session is not None else False,
         "capture_status": capture_agent_status(node),
         "rtc": _rtc_status(session),
         "policy_config": _policy_config_status(node, session),

@@ -119,13 +119,13 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/v1/infers/rollout/stop")
     def infers_rollout_stop(x_lease_id: str | None = Header(default=None)):
-        """停止持续推理（``infer rollout stop``）：回到会话 READY，**不退会话、不断策略连接**。
+        """停止持续或单块推理（``infer rollout stop``）：回到会话 READY，**不退会话、不断策略连接**。
 
         与 ``DELETE /v1/infers``（session quit）的区别：会话与策略连接保留，仍可再次
         ``infer rollout`` / 改配置。未在持续推理中 → 409。受控操作：须持有租约。
         """
         data = _commands().submit(CMD_INFER_ROLLOUT_STOP, lease_id=x_lease_id)
-        return {**accepted(data), "continuous": False}  # 会话回执不含该位，按语义补（前端据此复位按钮）
+        return {**accepted(data), "continuous": False, "chunking": False}
 
     @router.post("/v1/infers/episode/start")
     def infers_episode_start(x_lease_id: str | None = Header(default=None)):

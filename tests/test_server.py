@@ -1158,6 +1158,10 @@ def test_optional_mode_parsers_do_not_treat_non_string_falsy_values_as_missing(r
         parse_rollout_mode(raw)
 
 
+def test_parse_rollout_mode_accepts_chunk():
+    assert parse_rollout_mode("chunk") == "chunk"
+
+
 def test_parse_pose_teleop_follow_contract():
     assert parse_teleop_follow("pose", ["x", "yaw"]) == ("pose", ["x", "yaw"])
     assert parse_teleop_follow("joint", None) == ("joint", None)

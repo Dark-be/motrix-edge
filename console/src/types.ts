@@ -421,6 +421,8 @@ export interface InferStatus {
     recording: boolean;
     /** 持续推理是否运行中（`infer rollout continuous` ↔ `infer rollout stop`） */
     continuous: boolean;
+    /** 一次 RTC execution 段是否正在执行。 */
+    chunking?: boolean;
     /** 机器人进程实际采集状态缓存（录制中 running=True + 已同步的元信息全集） */
     capture_status: CaptureStatusSnapshot | null;
     /** RTC（实时动作块）运行状态（enabled / params / index / remaining / last_chunk） */

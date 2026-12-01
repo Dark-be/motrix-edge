@@ -41,6 +41,7 @@ from motrix_edge.command import (
     CMD_ROBOT_RESET,
     CMD_ROBOT_TELEOP,
     CMD_SESSION_QUIT,
+    ROLLOUT_MODE_CHUNK,
     ROLLOUT_MODE_CONTINUOUS,
     CommandResult,
     deadline_exceeded,
@@ -144,6 +145,7 @@ class InferSession(BaseSession):
         # 持续推理运行位（infer rollout continuous ↔ infer rollout stop）：供 server
         # 上报（/v1/infers 的 continuous），前端据此门控「持续推理 / 停止推理」。
         self._continuous = False
+        self._chunking = False
 
         debug_print(
             self.name,
@@ -229,6 +231,11 @@ class InferSession(BaseSession):
     def continuous(self) -> bool:
         """持续推理是否正在运行（``infer rollout continuous`` 启动 → ``infer rollout stop`` 结束）。"""
         return bool(self._continuous)
+
+    @property
+    def chunking(self) -> bool:
+        """一次动作块执行段是否正在消费。"""
+        return bool(self._chunking)
 
     @property
     def prompt(self) -> str | None:
@@ -670,6 +677,21 @@ class InferSession(BaseSession):
                         continue
                     self.state = SessionState.FINISHED if result == RunResult.FINISHED else SessionState.ERROR
                     return result
+                if mode == ROLLOUT_MODE_CHUNK:
+                    if self._reject_expired_control(cmd, "chunk rollout start"):
+                        continue
+                    self._chunking = True
+                    self._reply(cmd, ok_result(state="chunk", started=True))
+                    try:
+                        result = self._run_chunk()
+                    finally:
+                        self.rtc.finish_window()
+                        self._chunking = False
+                    if result is None:
+                        self.state = SessionState.READY
+                        continue
+                    self.state = SessionState.FINISHED if result == RunResult.FINISHED else SessionState.ERROR
+                    return result
                 self._run_single(cmd)  # 单步推理（缺省）
             elif name == CMD_SESSION_QUIT:  # 退出推理会话
                 return self._quit_session(cmd, "Inference finished, robot reset to home.")
@@ -955,6 +977,71 @@ class InferSession(BaseSession):
                 # 遥操作关闭（robot teleop false）后自动恢复下发。
                 self._rollout_policy_action(action)
             time.sleep(self.step_interval)  # 按 infer_freq 控制步进节奏
+
+    def _run_chunk(self) -> RunResult | None:
+        """消费一次 RTC 实际块的执行段；可被 stop / reset / teleop / estop / quit 中断。"""
+        executed = 0
+        target_steps: int | None = None
+        while target_steps is None or executed < target_steps:
+            if self._stop_requested:
+                return RunResult.ERROR
+            cmd = self.command_source()
+            name = _cmd_name(cmd)
+            if name == CMD_INFER_ROLLOUT_STOP:
+                self._reply(cmd, ok_result(state="ready", continuous=False, chunking=False))
+                return None
+            if name == CMD_SESSION_QUIT:
+                return self._quit_session(cmd, "Chunk rollout stopped, inference finished.")
+            if name == CMD_ROBOT_ESTOP:
+                self.cancel_warmup("estop")
+                self.safe_stop()
+                self._reply(cmd, ok_result(node_state="error"))
+                return RunResult.ERROR
+            if name == CMD_ROBOT_RESET:
+                self._reset_robot(cmd, state="ready")
+                return None
+            if name == CMD_ROBOT_TELEOP:
+                self._set_teleop(cmd, state="chunk")
+                if bool(getattr(self.adapter, "teleop_enabled", False)):
+                    return None
+                continue
+            if name == CMD_INFER_ROLLOUT:
+                self._reply(
+                    cmd,
+                    CommandResult(status="rejected", error="chunk rollout already running", code=ErrorCode.CONFLICT),
+                )
+                continue
+            if self._handle_shared_cmd(name, cmd):
+                continue
+            if cmd is not None:
+                self._reply(
+                    cmd,
+                    CommandResult(
+                        status="rejected",
+                        error=f"{name} not applicable during chunk rollout",
+                        code=ErrorCode.CONFLICT,
+                    ),
+                )
+                continue
+
+            obs = self.adapter.observe()
+            if obs is None:
+                time.sleep(self.step_interval)
+                continue
+            action = self.rtc.infer(obs)
+            if action is None:
+                return None
+            accepted = self._rollout_policy_action(action)
+            if accepted is False:
+                return None
+            executed += 1
+            if target_steps is None:
+                chunk = self.rtc.status().get("last_chunk") or {}
+                lens = chunk.get("lens") or {}
+                target_steps = max(1, int(lens.get("execution", 1)))
+            if executed < target_steps:
+                time.sleep(self.step_interval)
+        return None
 
     def _quit_session(self, cmd, success_message: str) -> RunResult:
         """退出推理会话并回 home；reset 失败立即回 upstream_error，避免 submit 等满超时。"""
