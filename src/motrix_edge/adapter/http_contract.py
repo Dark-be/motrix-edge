@@ -76,11 +76,13 @@ from __future__ import annotations
 # ---- 端点路径 ----
 PATH_DISCOVER = "/v1/discover"  # 机器人进程自描述探活（不初始化；声明支持的 adapter 类型）
 PATH_HEALTH = "/v1/health"  # 健康检查
+PATH_CAMERAS = "/v1/cameras"  # 相机静态元数据
 PATH_RESET = "/v1/reset"  # 程序复位到 home
 PATH_EXECUTE = "/v1/execute"  # 直接下发 raw 动作
 PATH_ROLLOUT = "/v1/rollout"  # 推理闭环：模型 action（按 layout / arms 下发）
 PATH_TELEOP = "/v1/teleop"  # 设置遥操作（enabled=true 遥操作 / false 程控；mode 可选）
 PATH_SAFE_STOP = "/v1/safe_stop"  # 安全停止（软停：停发指令并保持位姿，不断电）
+PATH_TASK_STATUS = "/v1/task/status"  # 可选任务状态（成功判据 / 通用进度 + 任务详情）
 PATH_CAPTURE_STATUS = "/v1/capture/status"  # 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断）
 PATH_CAPTURE_SYNC = "/v1/capture/sync"  # 同步采集元信息到进程（保存数据时附加）
 PATH_CAPTURE_START = "/v1/capture/start"  # 开始一轮采集（episode 开始）
@@ -177,12 +179,14 @@ __all__ = [
     "PATH_CAPTURE_START",
     "PATH_CAPTURE_STATUS",
     "PATH_CAPTURE_SYNC",
+    "PATH_CAMERAS",
     "PATH_DISCOVER",
     "PATH_EXECUTE",
     "PATH_HEALTH",
     "PATH_RESET",
     "PATH_ROLLOUT",
     "PATH_SAFE_STOP",
+    "PATH_TASK_STATUS",
     "PATH_TELEOP",
     "TELEOP_MODES",
     "VALUE_LAYOUT_JOINT_GRIPPER",

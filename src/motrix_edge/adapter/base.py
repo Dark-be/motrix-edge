@@ -55,6 +55,8 @@ import numpy as np
 # 每臂「**值 + 夹爪**」交错（值段当前是关节角；机器人整体切位姿时
 # 只改语义、维度不变——逐维含义见采集 JSON 的 ``state_layout`` / ``state_dims``）。
 KEY_QPOS = "observations/qpos"
+# 仿真诊断：目标与实测关节的逐维误差；不属于策略必需输入，真机可不发布。
+KEY_QPOS_ERR = "observations/qpos_err"
 # ``action`` = **本拍实际执行向量**：与状态**同维同布局**（每臂「实际下发关节 + 夹爪」；无可信
 # 执行值时回退
 # ``KEY_QPOS`` 对应的状态向量）。

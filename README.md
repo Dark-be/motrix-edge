@@ -118,12 +118,16 @@ cp .env.example .env
 机器人承载端（robot-pipeline）为独立子项目，需单独 `uv sync`，详见
 [robot-pipeline/README.md](robot-pipeline/README.md)。
 
+仿真承载端（simulation-pipeline）也是独立 Python 3.11 子项目，通过同一 HTTP / 共享内存契约
+接入 Edge；启动、场景参数与评测方式见 [simulation-pipeline/README.md](simulation-pipeline/README.md)。
+
 ## 文档
 
 -   架构与设计：[wiki/design/index.md](wiki/design/index.md)；核心总览见
     [边缘节点架构](wiki/design/motrix_edge_architecture.md)
 -   实施计划：[wiki/plan/index.md](wiki/plan/index.md)
 -   robot-pipeline 子项目：[robot-pipeline/README.md](robot-pipeline/README.md)
+-   simulation-pipeline 子项目：[simulation-pipeline/README.md](simulation-pipeline/README.md)
 -   仓库约定：[CLAUDE.md](CLAUDE.md)
 
 ## 开发
