@@ -644,11 +644,37 @@ def test_dual_piper_camera_pixel_format_preserves_compatibility_mode(piper_modul
             "device": multirate_robot.camera_devices[name],
             "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
             "enable_depth": False,
+            "align_depth": False,
             "color_size": (640, 480),
             "color_fps": 30,
         }
         for name, sensor in multirate_robot.sensors.items()
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "enable_depth", "align_depth"),
+    [("off", False, False), ("stream_only", True, False), ("aligned", True, True)],
+)
+def test_dual_piper_forwards_separate_depth_stream_and_alignment_modes(piper_modules, mode, enable_depth, align_depth):
+    _, robot_module = piper_modules
+    config = _dual_piper_config(robot_module, {"profile": "default"})
+    robot = robot_module.DualPiperRobot(config)
+    profile = {
+        "width": 640,
+        "height": 480,
+        "stream_fps": 30,
+        "read_hz": 30,
+        "depth_mode": mode,
+    }
+    robot.configure_camera_profiles({name: profile for name in robot.IMAGE_NAMES})
+    robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
+    robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
+
+    robot.connect()
+
+    assert all(sensor.calls[0]["enable_depth"] is enable_depth for sensor in robot.sensors.values())
+    assert all(sensor.calls[0]["align_depth"] is align_depth for sensor in robot.sensors.values())
 
 
 @pytest.mark.parametrize(

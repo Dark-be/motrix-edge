@@ -84,6 +84,70 @@ def test_realsense_pipeline_reuses_context_where_global_time_is_enabled(monkeypa
     pipeline.start.assert_called_once_with(config)
 
 
+def test_realsense_stream_only_enables_depth_without_creating_alignment(monkeypatch):
+    option_sensor = Mock()
+    option_sensor.supports.return_value = False
+    device = Mock()
+    device.get_info.return_value = "serial"
+    device.query_sensors.return_value = [option_sensor]
+    context = Mock()
+    context.query_devices.return_value = [device]
+    pipeline = Mock()
+    config = Mock()
+    align = Mock()
+    monkeypatch.setattr(realsense_module.rs, "context", lambda: context)
+    monkeypatch.setattr(realsense_module.rs, "pipeline", lambda _context: pipeline)
+    monkeypatch.setattr(realsense_module.rs, "config", lambda: config)
+    monkeypatch.setattr(realsense_module.rs, "align", align)
+
+    sensor = realsense_module.RealsenseSensor("head")
+    sensor.connect("serial", enable_depth=True, align_depth=False)
+
+    assert sensor.enable_depth is True
+    assert sensor.align_depth is False
+    assert sensor.align is None
+    assert config.enable_stream.call_count == 2
+    align.assert_not_called()
+
+
+def test_realsense_stream_only_does_not_touch_depth_frame_or_pixels():
+    sensor = realsense_module.RealsenseSensor("head")
+    sensor.enable_depth = True
+    sensor.align_depth = False
+    color = Mock(
+        get_data=lambda: np.zeros((2, 3, 3), dtype=np.uint8),
+        get_frame_timestamp_domain=Mock(side_effect=RuntimeError("unavailable")),
+    )
+    depth = Mock()
+    frames = Mock(get_color_frame=lambda: color, get_depth_frame=Mock(return_value=depth))
+    sensor.pipeline = Mock(wait_for_frames=lambda: frames)
+
+    info = sensor.get_information()
+
+    frames.get_depth_frame.assert_not_called()
+    depth.get_data.assert_not_called()
+    assert "depth" not in info
+    assert info["timestamps_ns"].keys() == {"color"}
+
+
+def test_realsense_aligned_missing_depth_returns_current_color_without_depth():
+    sensor = realsense_module.RealsenseSensor("head")
+    sensor.enable_depth = True
+    sensor.align_depth = True
+    color = Mock(
+        get_data=lambda: np.zeros((2, 3, 3), dtype=np.uint8),
+        get_frame_timestamp_domain=Mock(side_effect=RuntimeError("unavailable")),
+    )
+    aligned = Mock(get_color_frame=lambda: color, get_depth_frame=lambda: None)
+    sensor.pipeline = Mock(wait_for_frames=lambda: object())
+    sensor.align = Mock(process=lambda _frames: aligned)
+
+    info = sensor.get_information()
+
+    assert "depth" not in info
+    assert info["timestamps_ns"].keys() == {"color"}
+
+
 def test_realsense_global_time_is_preserved_as_unix_nanoseconds():
     stamp_ms = 1_790_000_000_123.25
     frame = Mock(

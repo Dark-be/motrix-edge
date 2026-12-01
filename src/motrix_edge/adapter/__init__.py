@@ -50,6 +50,7 @@ from .base import (
 from .http_contract import (
     FIELD_ENDPOINT,
     FIELD_NAME,
+    FIELD_OBSERVATION_KEYS,
     FIELD_ROBOT,
     FIELD_RUNNING,
     FIELD_SHM_NAME,
@@ -136,6 +137,11 @@ def _robot_from_mapping(robot: dict) -> DiscoveredRobot:
         type=str(robot.get(FIELD_TYPE, "")),
         endpoint=robot.get(FIELD_ENDPOINT) or None,
         shm_name=robot.get(FIELD_SHM_NAME) or None,
+        observation_keys=(
+            [str(key) for key in robot[FIELD_OBSERVATION_KEYS]]
+            if isinstance(robot.get(FIELD_OBSERVATION_KEYS), list)
+            else None
+        ),
     )
 
 
@@ -170,11 +176,14 @@ def get_adapter(
 
     adapter_cls = eps[discovered.type].load()  # 此刻才 import，加载该适配器及其 SDK
     # 连接参数取进程自报值（None → 子类类常量回退）：discover 可达即指令可达
-    adapter = adapter_cls(
+    adapter_kwargs = dict(
         name=discovered.name,
         endpoint=discovered.endpoint,
         shm_name=discovered.shm_name,
     )
+    if discovered.observation_keys is not None:
+        adapter_kwargs["observation_keys"] = discovered.observation_keys
+    adapter = adapter_cls(**adapter_kwargs)
     if required_capability is not None and not adapter.capabilities.supports(required_capability):
         raise ValueError(
             f"Adapter '{discovered.type}' does not support capability '{required_capability.value}'. "

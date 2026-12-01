@@ -176,7 +176,11 @@ class TestRobot(BaseRobot):
         """连接 test 控制器与视觉传感器（虚拟，无硬件）。"""
         for ctrl in self.controllers.values():
             ctrl.connect()
-        self.sensors["cam_head"].connect(is_jpeg=True, seed=0, enable_depth="cam_head" in self.depth_cameras)
+        self.sensors["cam_head"].connect(
+            is_jpeg=True,
+            seed=0,
+            enable_depth="cam_head" in self.depth_stream_cameras,
+        )
         self.sensors["cam_left_wrist"].connect(is_jpeg=True, seed=1)
         self.sensors["cam_right_wrist"].connect(is_jpeg=True, seed=2)
         self.ready = True
@@ -227,7 +231,7 @@ class TestRobot(BaseRobot):
             raise RuntimeError(f"TestRobot.get_observation_frame: 相机 {name} JPEG 解码失败")
         return {
             "color": decoded[:, :, ::-1],
-            "depth": info.get("depth"),
+            "depth": info.get("depth") if name in getattr(self, "depth_cameras", ()) else None,
             KEY_TIMESTAMP_NS: capture_start_ns,
             KEY_TIMESTAMP_METADATA: {"color": {"source": "host_capture_start"}},
         }

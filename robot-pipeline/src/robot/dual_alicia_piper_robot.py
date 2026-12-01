@@ -121,7 +121,8 @@ class DualAliciaPiperRobot(BaseRobot):
                         "pixel_format": (
                             RealsenseSensor.PIXEL_FORMAT_RAW if profile else RealsenseSensor.PIXEL_FORMAT_JPG
                         ),
-                        "enable_depth": name in self.depth_cameras,
+                        "enable_depth": name in self.depth_stream_cameras,
+                        "align_depth": name in self.depth_cameras,
                     }
                     if profile:
                         options.update(
@@ -204,7 +205,7 @@ class DualAliciaPiperRobot(BaseRobot):
         metadata = info.get(KEY_TIMESTAMP_METADATA) or {"color": {"source": "host_capture_start"}}
         return {
             "color": decoded,
-            "depth": info.get("depth"),
+            "depth": info.get("depth") if name in getattr(self, "depth_cameras", ()) else None,
             KEY_TIMESTAMP_NS: info.get(KEY_TIMESTAMP_NS, capture_start_ns),
             KEY_TIMESTAMPS_NS: info.get(KEY_TIMESTAMPS_NS, {}),
             KEY_TIMESTAMP_METADATA: metadata,

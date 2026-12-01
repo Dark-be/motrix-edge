@@ -12,8 +12,6 @@ robot:
   name: test_001
   type: test_robot
   max_joint_speed_rad_s: 3.141592653589793 # 统一关节限速（π rad/s），按实际控制频率换算每拍增量
-  depth:
-    enabled: false # 合成深度在线观测默认关闭；不进入采集落盘
   init_joint: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] # 初始关节角（rad，每臂 6），env reset 时设置
   init_gripper: [1, 1] # 初始夹爪开合（每臂 1，1 = 张开）
 
@@ -26,9 +24,9 @@ streams:
     buffer_seconds: 1.0
   cameras:
     profiles:
-      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
+      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

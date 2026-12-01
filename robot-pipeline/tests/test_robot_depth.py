@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 import yaml
 from collector.mcap_collector import ActMcapCollector
+from env.base_env import BaseEnv
 from robot.base_robot import BaseRobot
+from server import contract_server
+from server.contract_server import _ShmPublisher
 
 
 class _DepthRobot(BaseRobot):
@@ -36,55 +39,226 @@ class _DepthRobot(BaseRobot):
         ]
 
 
-def _robot(depth=None):
+class _MultiDepthRobot(_DepthRobot):
+    IMAGE_NAMES = ["head", "left", "right"]
+    IMAGES = {name: (4, 3) for name in IMAGE_NAMES}
+    DEPTH_CAMERAS = tuple(IMAGE_NAMES)
+
+
+class _ColorRobot(_DepthRobot):
+    DEPTH_CAMERAS = ()
+
+
+_UNSET = object()
+
+
+def _robot(depth=_UNSET, cls=_DepthRobot):
     config = {"init_joint": [0.0]}
-    if depth is not None:
+    if depth is not _UNSET:
         config["depth"] = depth
-    return _DepthRobot(config)
+    return cls(config)
+
+
+def _configure(robot, modes=None):
+    modes = modes or {}
+    robot.configure_camera_profiles(
+        {
+            name: {
+                "width": 4,
+                "height": 3,
+                "stream_fps": 30,
+                "read_hz": 30,
+                **({"depth_mode": modes[name]} if name in modes else {}),
+            }
+            for name in robot.IMAGE_NAMES
+        }
+    )
+    return robot
 
 
 def test_depth_is_disabled_by_default():
     robot = _robot()
+
+    assert robot.depth_modes == {"head": "off"}
+    assert robot.depth_stream_camera_names() == []
+    assert robot.depth_camera_names() == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "streams", "published"),
+    [
+        ("off", [], []),
+        ("stream_only", ["head"], []),
+        ("aligned", ["head"], ["head"]),
+    ],
+)
+def test_per_camera_depth_modes(mode, streams, published):
+    robot = _configure(_robot(), {"head": mode})
+
+    assert robot.depth_modes == {"head": mode}
+    assert robot.depth_stream_camera_names() == streams
+    assert robot.depth_camera_names() == published
+
+
+def test_depth_camera_subset_uses_machine_order():
+    robot = _configure(
+        _robot(cls=_MultiDepthRobot),
+        {"head": "aligned", "left": "off", "right": "aligned"},
+    )
+
+    assert robot.depth_stream_camera_names() == ["head", "right"]
+    assert robot.depth_camera_names() == ["head", "right"]
+
+
+def test_stream_only_never_publishes_depth_observation():
+    robot = _configure(_robot(), {"head": "stream_only"})
     robot.sample_state()
 
     observation = robot.build_observation({"head": robot.get_observation_frames()[0]})
 
-    assert robot.depth_camera_names() == []
-    assert observation is not None
     assert not any(key.startswith(robot.DEPTH_PREFIX) for key in observation)
 
 
-def test_enabled_depth_is_online_observation_only():
-    robot = _robot({"enabled": True})
+def test_aligned_depth_is_online_observation_only():
+    robot = _configure(_robot(), {"head": "aligned"})
     robot.sample_state()
 
     observation = robot.build_observation({"head": robot.get_observation_frames()[0]})
 
-    assert robot.depth_camera_names() == ["head"]
-    assert observation is not None
     np.testing.assert_array_equal(observation["observations/depth/head"], np.full((3, 4), 1234, dtype=np.uint16))
     recorded_state = robot.state_observation(observation)
     assert "observations/depth/head" not in recorded_state
     assert "observations/images/head" not in recorded_state
 
 
-def test_depth_config_rejects_unknown_controls():
-    with pytest.raises(ValueError, match="未知键"):
-        _robot({"enabled": True, "cameras": ["head"]})
+@pytest.mark.parametrize(("mode", "depth_count"), [("off", 0), ("stream_only", 0), ("aligned", 1)])
+def test_shared_memory_depth_layout_only_tracks_aligned_publication(monkeypatch, mode, depth_count):
+    robot = _configure(_robot(), {"head": mode})
+    created = {}
+
+    class Writer:
+        def __init__(self, **kwargs):
+            created.update(kwargs)
+
+        def set_flags(self, **_kwargs):
+            pass
+
+    monkeypatch.setattr(contract_server, "ObsShmWriter", Writer)
+
+    _ShmPublisher(robot)._create_writer()
+
+    assert created["depth_count"] == depth_count
 
 
-@pytest.mark.parametrize("value", [[], "false", {"enabled": "false"}])
-def test_depth_config_rejects_ambiguous_types(value):
-    with pytest.raises(ValueError, match="mapping|boolean"):
-        config = {"init_joint": [0.0], "depth": value}
-        _DepthRobot(config)
+def test_missing_aligned_depth_publishes_current_invalid_pixels_instead_of_previous_frame():
+    robot = _configure(_robot(), {"head": "aligned"})
+    robot.sample_state()
+    publisher = _ShmPublisher(robot)
+
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        def write(self, **kwargs):
+            self.calls.append(kwargs)
+
+    writer = Writer()
+    publisher._writer = writer
+    color = np.zeros((3, 4, 3), dtype=np.uint8)
+    publisher.publish(
+        {
+            robot.KEY_QPOS: np.zeros(2),
+            robot.KEY_ACTION: np.zeros(2),
+            "observations/images/head": color,
+            "observations/depth/head": np.full((3, 4), 1234, dtype=np.uint16),
+        }
+    )
+    publisher.publish(
+        {
+            robot.KEY_QPOS: np.zeros(2),
+            robot.KEY_ACTION: np.zeros(2),
+            "observations/images/head": color,
+        }
+    )
+
+    assert np.all(writer.calls[0]["depths"][0] == 1234)
+    assert np.all(writer.calls[1]["depths"][0] == 0)
+    assert np.all(publisher.last_obs["observations/depth/head"] == 0)
 
 
-def test_all_packaged_robot_profiles_disable_depth():
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        {},
+        [],
+        "false",
+        {"enabled": False},
+        {"enabled": True},
+        {"enabled": "false"},
+        {"mode": "aligned"},
+        {"enabled": True, "unknown": True},
+    ],
+)
+def test_robot_depth_section_is_always_rejected(value):
+    with pytest.raises(ValueError, match="robot.depth is no longer supported"):
+        _robot(value)
+
+
+@pytest.mark.parametrize("mode", ["raw", True])
+def test_camera_profile_rejects_invalid_depth_mode(mode):
+    robot = _robot()
+    with pytest.raises(ValueError, match="one of"):
+        _configure(robot, {"head": mode})
+
+
+def test_camera_without_depth_hardware_rejects_enabled_depth_mode():
+    robot = _robot(cls=_ColorRobot)
+    with pytest.raises(ValueError, match="without depth support"):
+        _configure(robot, {"head": "aligned"})
+
+
+@pytest.mark.parametrize("mode", ["raw", True, None, [], {}])
+def test_stream_schema_rejects_invalid_camera_depth_mode(mode):
+    with pytest.raises(ValueError, match="depth_mode must be one of"):
+        BaseEnv.validate_stream_config(
+            {
+                "cameras": {
+                    "profiles": {
+                        "head": {
+                            "width": 4,
+                            "height": 3,
+                            "stream_fps": 30,
+                            "read_hz": 30,
+                            "depth_mode": mode,
+                        }
+                    }
+                }
+            }
+        )
+
+
+def test_packaged_capture_profiles_explicitly_select_stream_only():
     config_dir = Path(__file__).resolve().parents[1] / "src" / "config"
-    for path in sorted(config_dir.glob("*.yml")):
-        config = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert config["robot"]["depth"] == {"enabled": False}, path.name
+    expected = {
+        "dual_piper.yml": {
+            "cam_head": "stream_only",
+            "cam_left_wrist": "stream_only",
+            "cam_right_wrist": "stream_only",
+        },
+        "dual_alicia_piper.yml": {
+            "cam_head": "stream_only",
+            "cam_left_wrist": "off",
+            "cam_right_wrist": "off",
+        },
+        "single_piper.yml": {"cam_head": "stream_only", "cam_right_wrist": "stream_only"},
+        "test_robot.yml": {"cam_head": "off", "cam_left_wrist": "off", "cam_right_wrist": "off"},
+    }
+    for name, modes in expected.items():
+        config = yaml.safe_load((config_dir / name).read_text(encoding="utf-8"))
+        assert "depth" not in config["robot"]
+        profiles = config["streams"]["cameras"]["profiles"]
+        assert {camera: profile["depth_mode"] for camera, profile in profiles.items()} == modes
 
 
 def test_collector_does_not_treat_depth_as_recordable_image():

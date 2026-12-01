@@ -216,6 +216,7 @@ class DiscoveredRobot:
     type: str  # adapter 类型（entry point 名，用于加载 adapter 类）
     endpoint: str | None = None  # 进程自报的 SDK HTTP 指令地址（None = 用 adapter 类常量）
     shm_name: str | None = None  # 进程自报的观测共享内存名（None = 用 adapter 类常量）
+    observation_keys: list[str] | None = None  # 进程本次实际发布布局；None = 旧进程未声明
 
 
 class RobotAdapter(ABC):

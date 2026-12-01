@@ -296,8 +296,11 @@ class _ShmPublisher:
         for name in image_names:
             standard[f"{CAMERA_PREFIX}{name}"] = obs[f"{CAMERA_PREFIX}{name}"]
         depth_names = _robot_depth_names(self.robot)
+        image_size = next(iter(getattr(self.robot, "IMAGES", {}).values()), (640, 480))
+        invalid_depth = np.zeros((image_size[1], image_size[0]), dtype=np.uint16)
         for name in depth_names:
-            standard[f"{DEPTH_PREFIX}{name}"] = obs[f"{DEPTH_PREFIX}{name}"]
+            # RealSense 偶发缺深度时用当前帧全 0（既有无效像素约定），禁止复用上一拍数组。
+            standard[f"{DEPTH_PREFIX}{name}"] = obs.get(f"{DEPTH_PREFIX}{name}", invalid_depth)
         if self._writer is None:
             self._writer = self._create_writer()
         self._writer.write(

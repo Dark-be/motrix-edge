@@ -110,7 +110,8 @@ class SinglePiperRobot(BaseRobot):
                 options = {
                     "device": self.camera_devices[name],
                     "pixel_format": RealsenseSensor.PIXEL_FORMAT_RAW if profile else RealsenseSensor.PIXEL_FORMAT_JPG,
-                    "enable_depth": name in self.depth_cameras,
+                    "enable_depth": name in self.depth_stream_cameras,
+                    "align_depth": name in self.depth_cameras,
                 }
                 if profile:
                     options.update(
@@ -163,7 +164,7 @@ class SinglePiperRobot(BaseRobot):
             decoded = decoded[:, :, ::-1]
         return {
             "color": decoded,
-            "depth": info.get("depth"),
+            "depth": info.get("depth") if name in getattr(self, "depth_cameras", ()) else None,
             KEY_TIMESTAMP_NS: info[KEY_TIMESTAMP_NS],
             KEY_TIMESTAMPS_NS: info.get(KEY_TIMESTAMPS_NS, {}),
             KEY_TIMESTAMP_METADATA: info.get(KEY_TIMESTAMP_METADATA, {}),

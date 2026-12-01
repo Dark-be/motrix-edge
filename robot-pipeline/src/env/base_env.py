@@ -127,7 +127,9 @@ class BaseEnv:
         "cameras",
     }
     _CAMERA_KEYS = {"profiles"}
-    _PROFILE_KEYS = {"width", "height", "stream_fps", "read_hz"}
+    _PROFILE_REQUIRED_KEYS = {"width", "height", "stream_fps", "read_hz"}
+    _PROFILE_KEYS = _PROFILE_REQUIRED_KEYS | {"depth_mode"}
+    _DEPTH_MODES = {"off", "stream_only", "aligned"}
     _RECORDING_KEYS = {"buffer_seconds"}
 
     def __init__(self, robot, capture_config: dict | None = None, stream_config: dict | None = None):
@@ -317,13 +319,17 @@ class BaseEnv:
             path = f"streams.cameras.profiles.{name}"
             profile = cls._mapping(raw_profile, path)
             cls._reject_unknown_keys(profile, cls._PROFILE_KEYS, path)
-            missing = sorted(cls._PROFILE_KEYS - set(profile))
+            missing = sorted(cls._PROFILE_REQUIRED_KEYS - set(profile))
             if missing:
                 raise ValueError(f"{path} missing required keys: {missing}")
             cls._positive_integer(profile["width"], f"cameras.profiles.{name}.width")
             cls._positive_integer(profile["height"], f"cameras.profiles.{name}.height")
             cls._positive_integer(profile["stream_fps"], f"cameras.profiles.{name}.stream_fps")
             cls._positive_number(profile["read_hz"], f"cameras.profiles.{name}.read_hz")
+            if "depth_mode" in profile:
+                depth_mode = profile["depth_mode"]
+                if not isinstance(depth_mode, str) or depth_mode not in cls._DEPTH_MODES:
+                    raise ValueError(f"cameras.profiles.{name}.depth_mode must be one of {sorted(cls._DEPTH_MODES)}")
             normalized_profiles[name] = profile
 
         normalized = dict(config)

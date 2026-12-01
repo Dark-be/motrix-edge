@@ -129,6 +129,10 @@ class BaseRobot:
     INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     DEPTH_CAMERAS: tuple[str, ...] = ()  # 具备深度硬件能力的 IMAGE_NAMES 子集
+    DEPTH_MODE_OFF = "off"
+    DEPTH_MODE_STREAM_ONLY = "stream_only"
+    DEPTH_MODE_ALIGNED = "aligned"
+    DEPTH_MODES = (DEPTH_MODE_OFF, DEPTH_MODE_STREAM_ONLY, DEPTH_MODE_ALIGNED)
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
     ACTION_SPACE_JOINT = "joint"
@@ -217,7 +221,12 @@ class BaseRobot:
         if bool((tcp_section or {}).get("enabled", False)) and self.POSE <= 0:
             debug_print(self.name, "robot.tcp 已开启但当前机型不提供位姿，配置暂不参与动作换算", "WARNING")
         self._migrate_legacy_init_qpos()
-        self.depth_cameras = self._resolve_depth_cameras()
+        if "depth" in self.robot_config:
+            raise ValueError("robot.depth is no longer supported; configure depth_mode in streams camera profiles")
+        self.depth_modes: dict[str, str] = {}
+        self.depth_stream_cameras: list[str] = []
+        self.depth_cameras: list[str] = []
+        self._configure_depth_modes({})
         # 复位目标：关节段（init_joint，必填）+ 夹爪段（init_gripper，缺省全 1 = 张开）
         self.init_joint = self._init_vector("init_joint", self.JOINT, required=True)
         self.init_gripper = self._init_vector("init_gripper", self.GRIPPER, required=False, fill=1.0)
@@ -1150,31 +1159,31 @@ class BaseRobot:
             self.motion_state = state
         return state
 
-    def _resolve_depth_cameras(self) -> list[str]:
-        """解析 ``robot.depth``；缺段或 ``enabled: false`` 时严格关闭深度。
-
-        当前只开放整机型开关。启用后按 ``IMAGE_NAMES`` 顺序发布所有具备深度能力的相机，
-        避免机器人进程与 Edge 分别维护逐路顺序。
-        """
-        raw = self.robot_config.get("depth")
-        section = {} if raw is None else raw
-        if not isinstance(section, dict):
-            raise ValueError("robot.depth must be a mapping")
-        unknown = [key for key in section if key != "enabled"]
-        if unknown:
-            raise ValueError(f"robot.depth 未知键 {unknown}（可用：['enabled']）")
-        enabled = section.get("enabled", False)
-        if not isinstance(enabled, bool):
-            raise ValueError("robot.depth.enabled must be a boolean")
-        if not enabled:
-            return []
+    def _configure_depth_modes(self, profiles: dict[str, dict]) -> None:
+        """从逐相机 profile 派生硬件开流集合与在线发布集合。"""
         invalid = [name for name in self.DEPTH_CAMERAS if name not in self.IMAGE_NAMES]
         if invalid:
             raise ValueError(f"{type(self).__name__}.DEPTH_CAMERAS contains unknown cameras {invalid}")
-        return [name for name in self.IMAGE_NAMES if name in self.DEPTH_CAMERAS]
+        explicit = {name: profile["depth_mode"] for name, profile in profiles.items() if "depth_mode" in profile}
+        invalid_modes = {name: mode for name, mode in explicit.items() if mode not in self.DEPTH_MODES}
+        if invalid_modes:
+            raise ValueError(f"camera depth_mode must be one of {list(self.DEPTH_MODES)}: {invalid_modes}")
+        modes = {name: explicit.get(name, self.DEPTH_MODE_OFF) for name in self.IMAGE_NAMES}
+        unsupported = [
+            name for name, mode in modes.items() if mode != self.DEPTH_MODE_OFF and name not in self.DEPTH_CAMERAS
+        ]
+        if unsupported:
+            raise ValueError(f"cameras without depth support cannot enable depth_mode: {unsupported}")
+        self.depth_modes = modes
+        self.depth_stream_cameras = [name for name, mode in modes.items() if mode != self.DEPTH_MODE_OFF]
+        self.depth_cameras = [name for name, mode in modes.items() if mode == self.DEPTH_MODE_ALIGNED]
+
+    def depth_stream_camera_names(self) -> list[str]:
+        """本次启动硬件深度流的相机名；``stream_only`` 与 ``aligned`` 均可非空。"""
+        return list(self.depth_stream_cameras)
 
     def depth_camera_names(self) -> list[str]:
-        """当前生效的深度相机名；默认关闭时为空。"""
+        """实际发布在线深度观测的相机名；仅 ``aligned`` 模式可非空。"""
         return list(self.depth_cameras)
 
     def capture_images(self) -> dict:
@@ -1244,6 +1253,7 @@ class BaseRobot:
         values = {str(name): dict(profile or {}) for name, profile in (profiles or {}).items()}
         if values and set(values) != set(self.IMAGE_NAMES):
             raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
+        self._configure_depth_modes(values)
         self.camera_profiles = values
 
     def build_observation(

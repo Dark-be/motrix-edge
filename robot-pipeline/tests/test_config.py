@@ -66,7 +66,9 @@ def test_all_packaged_profiles_use_unified_multistream_runtime(monkeypatch, tmp_
         assert (streams["control_hz"], streams["follower_state_hz"], streams["leader_read_hz"]) == (100, 100, 30)
         assert set(profiles) == expected
         assert all(
-            profile == {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for profile in profiles.values()
+            {key: profile[key] for key in ("width", "height", "stream_fps", "read_hz")}
+            == {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+            for profile in profiles.values()
         )
         assert streams["recording"] == {"buffer_seconds": 1.0}
         assert config["collector"]["jpeg_quality"] == 90

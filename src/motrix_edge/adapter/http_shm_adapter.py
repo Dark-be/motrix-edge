@@ -53,6 +53,7 @@ from motrix_edge.adapter.base import (
     HealthStatus,
     RobotAdapter,
     RobotCapabilities,
+    depth_names_of,
 )
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
@@ -100,7 +101,14 @@ def _as_opt_float(value) -> float | None:
 class HttpShmAdapter(RobotAdapter):
     """HTTP + 共享内存中间件 adapter（子类声明类常量，行为全在此）。"""
 
-    def __init__(self, name: str = "", *, endpoint: str | None = None, shm_name: str | None = None):
+    def __init__(
+        self,
+        name: str = "",
+        *,
+        endpoint: str | None = None,
+        shm_name: str | None = None,
+        observation_keys: list[str] | None = None,
+    ):
         """中间件实例：身份与连接参数由 discover 赋予，缺省回退类常量。
 
         - ``name``：机器人进程 discover 解析出的名称（展示用；缺省回退类常量）。
@@ -118,6 +126,15 @@ class HttpShmAdapter(RobotAdapter):
         self.robot_model_id = self.ROBOT_MODEL_ID
         self.robot_model_version = self.ROBOT_MODEL_VERSION
         self._capabilities = dict(self.CAPABILITIES)
+        published_depths = list(self.DEPTH_CAMERAS) if observation_keys is None else depth_names_of(observation_keys)
+        unknown_depths = [name for name in published_depths if name not in self.DEPTH_CAMERAS]
+        if unknown_depths:
+            raise ValueError(f"discover declared unsupported depth cameras: {unknown_depths}")
+        published_set = set(published_depths)
+        self._published_depth_names = [name for name in self._full_image_names if name in published_set]
+        # 老进程不发布 observation_keys：读取仍沿用类级顺序兼容，但不能把未知运行时状态
+        # 宣称为能力。新版进程显式上报后，capabilities 才暴露对应深度键。
+        self._advertised_depth_names = [] if observation_keys is None else list(self._published_depth_names)
 
         # 中间件连接参数：进程自报优先，缺省回退类常量
         self.sdk_url = (endpoint or self.SDK_URL).rstrip("/")
@@ -185,6 +202,7 @@ class HttpShmAdapter(RobotAdapter):
             if self.HAS_POSE_TARGET:
                 obs_keys.append(KEY_POSE_TARGET)
         obs_keys += [f"{CAMERA_PREFIX}{img}" for img in self.images]
+        obs_keys += [f"{DEPTH_PREFIX}{name}" for name in self._advertised_depth_names if name in self.images]
         return RobotCapabilities(
             robot_model_id=self.robot_model_id,
             robot_model_version=self.robot_model_version,
@@ -436,7 +454,7 @@ class HttpShmAdapter(RobotAdapter):
                 obs[f"{CAMERA_PREFIX}{name}"] = self._encode_jpeg(image)
         depths = frame.get("depths")
         if depths is not None:
-            names = [name for name in self.DEPTH_CAMERAS if name in self._full_image_names]
+            names = self._published_depth_names
             if len(depths) != len(names):
                 problem = f"depth streams {len(depths)} != declared depth cameras {len(names)} {names}"
                 if problem != self._depth_problem_logged:

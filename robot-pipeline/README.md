@@ -332,13 +332,14 @@ streams:
         buffer_seconds: 1.0
     cameras:
         profiles:
-            cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-            cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-            cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+            cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
+            cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
+            cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
 ```
 
 `streams` 是运行时严格 schema：`enabled` 省略时视为 `true`，显式值只接受 `true`；段及其 `recording` / `cameras` / 逐相机 profile
-拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
+拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数；逐相机可选
+`depth_mode: off | stream_only | aligned`，省略即 `off`。配置错误会在启动时失败，
 不会静默回退到另一套运行时。`BaseEnv` 调用方完全省略 `streams` 时，也会按机器人声明的相机尺寸生成
 30 Hz profile 并进入同一套多流调度；包内机型配置仍显式写全实际频率。
 
@@ -424,8 +425,9 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 内部仍使用法兰。更换末端后必须实测修改 `robot.tcp.offset`，详见
 [末端 TCP 位姿](../wiki/design/robot_pipeline_tcp.md)。
 
-RealSense 深度可通过 `robot.depth.enabled: true` 加入在线观测，随包配置默认关闭；深度使用独立
-`observations/depth/<camera>` 通路，不进入 MCAP/数据集。详见
+RealSense 深度在逐相机 stream profile 中配置：`stream_only` 只开硬件流，`aligned` 才加入在线观测；
+深度使用独立 `observations/depth/<camera>` 通路，不进入 MCAP/数据集；旧 `robot.depth` 配置已移除，
+出现时启动失败。详见
 [深度观测](../wiki/design/robot_pipeline_depth.md)。
 
 ## 遥操作

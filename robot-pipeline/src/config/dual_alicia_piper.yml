@@ -13,8 +13,6 @@ robot:
   name: dual_alicia_piper_001
   type: dual_alicia_piper_robot # ROBOT_REGISTRY 键（get_robot 按此自动匹配）
   max_joint_speed_rad_s: 3.141592653589793 # 统一关节限速（π rad/s），按实际控制频率换算每拍增量
-  depth:
-    enabled: false # 在线观测能力，默认关闭；不进入采集落盘
   mit:
     profile: default # 自定义档案及按臂选择方式见 README 的 robot.mit 配置说明
   init_joint: [0, 0.1, 0, 0, 0, 0, 0, 0.1, 0, 0, 0, 0] # 初始关节角（rad，每臂 6）：joint 空间
@@ -51,9 +49,9 @@ streams:
     buffer_seconds: 1.0
   cameras:
     profiles:
-      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
-      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
+      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

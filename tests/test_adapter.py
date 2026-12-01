@@ -39,6 +39,7 @@ from motrix_edge.adapter import (
 from motrix_edge.adapter import test_adapter as test_adapter_mod
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
+    DEPTH_PREFIX,
     KEY_ACTION,
     KEY_POSE,
     KEY_POSE_TARGET,
@@ -162,6 +163,25 @@ def test_discover_adapter_uses_reported_connection_params(monkeypatch):
     assert adapter is not None
     assert adapter.sdk_url == "http://127.0.0.1:8091"  # 不是类常量缺省 8090
     assert adapter.shm_name == "reported_obs"
+
+
+def test_discover_adapter_uses_runtime_depth_publication_layout(monkeypatch):
+    robot = dict(
+        _ROBOT_DICT,
+        observation_keys=[
+            KEY_QPOS,
+            KEY_ACTION,
+            f"{CAMERA_PREFIX}cam_head",
+            f"{CAMERA_PREFIX}cam_left_wrist",
+            f"{CAMERA_PREFIX}cam_right_wrist",
+        ],
+    )
+    _patch_discover_client(monkeypatch, payload={"status": "accepted", "robot": robot})
+
+    adapter = discover_adapter(host="127.0.0.1", port=8090)
+
+    assert adapter is not None
+    assert not any(key.startswith(DEPTH_PREFIX) for key in adapter.capabilities.observation_keys)
 
 
 def test_adapter_falls_back_to_class_constants():

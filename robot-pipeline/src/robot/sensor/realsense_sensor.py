@@ -44,6 +44,7 @@ class RealsenseSensor(Sensor):
     def __init__(self, name):
         super().__init__(name)
         self.enable_depth = False
+        self.align_depth = False
         self.pixel_format = self.PIXEL_FORMAT_RAW  # 默认 raw（硬件 color 流恒为 BGR8）
         self.context = None
         self.devices = None
@@ -56,6 +57,7 @@ class RealsenseSensor(Sensor):
         device,
         pixel_format="raw",
         enable_depth=False,
+        align_depth=None,
         color_size=None,
         color_fps=30,
     ):
@@ -72,7 +74,17 @@ class RealsenseSensor(Sensor):
             self.pixel_format = self.PIXEL_FORMAT_RAW
         else:
             raise ValueError(f"Unsupported pixel_format: {pixel_format!r} (expected 'jpg' or 'raw')")
+        if not isinstance(enable_depth, bool):
+            raise ValueError("enable_depth must be a boolean")
+        if align_depth is None:
+            # 旧调用方只传 enable_depth=True 时保持原来的“对齐并返回深度”语义。
+            align_depth = enable_depth
+        if not isinstance(align_depth, bool):
+            raise ValueError("align_depth must be a boolean")
+        if align_depth and not enable_depth:
+            raise ValueError("align_depth requires enable_depth=True")
         self.enable_depth = enable_depth
+        self.align_depth = align_depth
         if color_size is None:
             color_size = (640, 480)
         else:
@@ -120,7 +132,7 @@ class RealsenseSensor(Sensor):
             debug_print(self.name, f"Started camera: {self.name} (SN: {serial})", "INFO")
         except RuntimeError as e:
             raise RuntimeError(f"Error starting camera: {str(e)}")
-        self.align = rs.align(rs.stream.color) if self.enable_depth else None
+        self.align = rs.align(rs.stream.color) if self.align_depth else None
 
     @staticmethod
     def _frame_time(frame, fallback_ns):
@@ -149,9 +161,12 @@ class RealsenseSensor(Sensor):
             frame = self.align.process(frame)
 
         times, metadata, source_frames = {}, {}, {}
-        for stream in ("color", "depth") if self.enable_depth else ("color",):
+        # stream_only 的深度帧留在 SDK 帧组中：不访问帧对象、不取时间、不复制像素。
+        for stream in ("color", "depth") if self.align_depth else ("color",):
             source_frame = getattr(frame, f"get_{stream}_frame")()
             if not source_frame:
+                if stream == "depth":
+                    continue
                 raise RuntimeError(f"Failed to get {stream} frame.")
             source_frames[stream] = source_frame
             times[stream], metadata[stream] = self._frame_time(source_frame, image[KEY_TIMESTAMP_NS])
@@ -168,7 +183,7 @@ class RealsenseSensor(Sensor):
             # BGR → RGB；复制 SDK 帧缓冲，保证相机下一次取帧不会改写已发布图像。
             image["color"] = np.ascontiguousarray(tmp_img[:, :, ::-1])
 
-        if self.enable_depth:
+        if "depth" in source_frames:
             depth_frame = source_frames["depth"]
             image["depth"] = np.asanyarray(depth_frame.get_data()).copy()
 

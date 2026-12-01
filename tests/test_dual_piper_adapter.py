@@ -317,6 +317,41 @@ def test_observe_exposes_depth_as_uint16_observation(monkeypatch):
         np.testing.assert_array_equal(observation[f"{DEPTH_PREFIX}{name}"], depth)
 
 
+def test_observe_maps_runtime_aligned_depth_subset_in_machine_order(monkeypatch):
+    depth = np.full((8, 8), 4321, dtype=np.uint16)
+
+    class _Reader:
+        def __init__(self, name):
+            pass
+
+        def read(self):
+            state = _state_vector(np.arange(12), _GRIPPER)
+            return {
+                "qpos": state,
+                "action": state,
+                "pose": _VALID_DUAL_ARM_POSE,
+                "images": [np.zeros((8, 8, 3), dtype=np.uint8) for _ in range(3)],
+                "depths": [depth.copy()],
+            }
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    adapter = DualPiperAdapter(
+        observation_keys=[
+            KEY_QPOS,
+            KEY_ACTION,
+            *(f"{CAMERA_PREFIX}{name}" for name in DualPiperAdapter.IMAGES),
+            f"{DEPTH_PREFIX}cam_right_wrist",
+        ]
+    )
+
+    observation = adapter.observe()
+
+    assert observation is not None
+    np.testing.assert_array_equal(observation[f"{DEPTH_PREFIX}cam_right_wrist"], depth)
+    assert f"{DEPTH_PREFIX}cam_head" not in observation
+    assert f"{DEPTH_PREFIX}cam_left_wrist" not in observation
+
+
 @pytest.mark.parametrize(("field", "width"), [("qpos", 7), ("action", 15)])
 def test_observe_drops_frame_with_arm_segment_width_mismatch(monkeypatch, field, width):
     """状态向量过短或带尾部时丢弃整帧，不把异常形状伪装成合法裁剪结果。"""
