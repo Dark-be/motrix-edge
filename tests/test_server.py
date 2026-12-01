@@ -125,6 +125,11 @@ def _isolate_base_cfg():
 def test_health_returns_identity_and_version():
     """/v1/health：版本 / identity / node 已绑定适配器 / 磁盘 / 时钟（不实时 discover）。"""
     node = FakeNode()  # 已绑定 adapter（type=test_robot, name=Test Robot）
+    node.adapter_health = SimpleNamespace(
+        control_hz=100.0,
+        measured_hz=99.0,
+        streams={"cameras": {"head": {"stream_hz": 30.0, "read_hz": 30.0, "measured_hz": 29.5}}},
+    )
     client = TestClient(create_app(BASE_CFG, node=node))
     resp = client.get("/v1/health")
     assert resp.status_code == 200
@@ -134,6 +139,7 @@ def test_health_returns_identity_and_version():
     assert body["identity"]["X-Edge-Name"] == "edge-test"
     assert body["identity"]["X-Edge-Version"] == "0.1.0"
     assert body["robot"]["type"] == "test_robot"
+    assert body["adapter"]["streams"]["cameras"]["head"]["measured_hz"] == 29.5
     assert "version" in body and "time" in body
     assert "adapters" in body and "robots" in body["adapters"]
     # robots = node 当前绑定（单 adapter 包）；policies = 当前配置选中的策略

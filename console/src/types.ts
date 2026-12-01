@@ -90,6 +90,8 @@ export interface HealthResponse {
     version: string;
     identity: Record<string, string>;
     robot: { name: string | null; type: string | null };
+    /** 当前 adapter 的缓存 health；新 Edge 提供，旧版本可缺失。 */
+    adapter?: BoundAdapter;
     adapters: { robots: AdapterRef[]; policies: PolicyRef[] };
     disk: DiskInfo;
     time: string;
@@ -128,7 +130,26 @@ export interface BoundAdapter {
     /** 名义控制频率（robot env 主循环 HZ，Hz；node 周期缓存 adapter.health） */
     control_hz?: number | null;
     /** 实测主循环帧率（robot 最近窗口统计，Hz；node 周期缓存 adapter.health） */
-    measured_hz?: number | null /** 遥操作（人工接管）是否开启：开启期间推理 rollout 会被进程拒绝 */;
+    measured_hz?: number | null;
+    /** 机械臂状态、观测与逐相机线程的目标 / 实测频率及错误诊断。 */
+    streams?: {
+        enabled?: boolean;
+        cameras?: Record<
+            string,
+            {
+                /** 相机硬件流配置频率，并非实测值。 */
+                stream_hz?: number | null;
+                /** 应用相机线程读取目标频率。 */
+                read_hz?: number | null;
+                /** 应用相机线程成功读取的最近窗口实测频率。 */
+                measured_hz?: number | null;
+                last_sample_age_s?: number | null;
+                error?: string | null;
+            }
+        >;
+        [key: string]: unknown;
+    };
+    /** 遥操作（人工接管）是否开启：开启期间推理 rollout 会被进程拒绝。 */
     teleop?: boolean;
     /** 遥操作模式：`absolute`（示教）/ `delta`（增量人工接管）；未开启为 null */
     teleop_mode?: string | null;

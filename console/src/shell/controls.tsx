@@ -52,9 +52,19 @@ export function Chip({
 }
 
 /** 顶栏遥测项（大写标签 + 等宽值）。 */
-export function Stat({ label, value, tone = "" }: { label: string; value: string; tone?: string }) {
+export function Stat({
+    label,
+    value,
+    tone = "",
+    title,
+}: {
+    label: string;
+    value: string;
+    tone?: string;
+    title?: string;
+}) {
     return (
-        <span className="inline-flex shrink-0 items-baseline gap-1">
+        <span className="inline-flex shrink-0 items-baseline gap-1" title={title}>
             <span className="text-[10px] uppercase tracking-wide text-faint">{label}</span>
             <span className={`tnum font-mono text-[11px] ${tone || "text-ink"}`}>{value}</span>
         </span>

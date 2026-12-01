@@ -28,7 +28,7 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
 
 总体：**顶部 sticky 状态条** + 两栏（左：观测与操作，右：租约与状态）；操作结果即时 toast，完整历史进左下角日志抽屉。
 
-0. **顶部状态条（sticky）**：Edge Base URL（默认 `http://localhost:8000`，localStorage 记忆 + **刷新自动重连**）+ 连接 / 断开 + 在线 / **离线（数据已过期）** + `node_state` + 当前会话类型 / 状态 + 租约状态与到期倒计时 + **全局急停**（须持租约；快捷键 `Esc`）。
+0. **顶部状态条（sticky）**：Edge Base URL（默认 `http://localhost:8000`，localStorage 记忆 + **刷新自动重连**）+ 连接 / 断开 + 在线 / **离线（数据已过期）** + `node_state` + 当前会话类型 / 状态 + 租约状态与到期倒计时 + **全局急停**（须持租约；快捷键 `Esc`）。原 `TX` 控制线程频率不在顶栏重复展示，改为 `CAM FPS`：读取 `GET /v1/health.adapter.streams.cameras.*.measured_hz`，单相机显示实测值，多相机显示实测最小值到最大值，悬浮展开逐相机的硬件 stream 目标、应用读取目标与成功读取实测值。缺少样本或旧机器人进程未上报时显示 `—`。
     - **顶部状态条常驻**：急停、租约倒计时、节点 / 会话状态不必滚到下面的卡片里找。
 1. **观测预览面板（左栏首卡，瞩目位置）**：WebRTC `<video>` 逐相机播放 + 连接状态 + 连接 / 断开按钮 + `GET /v1/preview` 的**全部数值字段**（`qpos` / `gripper` / `action` / 末端位姿 EEF 实测 `pose` / 目标 `pose_target`）与摄像头名列表（图像不内联）。所有数值**按 `arms` 切成每臂一段、同一行并列**（`LEFT qpos: …  RIGHT qpos: …`；EEF 段内为 `pos=[…] rpy=[…]`），3 位小数；无臂名或除不尽时退化为整条一行。**观测无需进入会话**（节点级持续观测）；默认展开，头部「预览显示」开关可收起（收起时停止轮询与推流，保留会话状态 / 相机路数 / 视频状态摘要）。
 
@@ -124,7 +124,7 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
 - 受控请求封装：统一注入 `X-Lease-Id`；非 2xx 抛出 `{ status, detail }`；**请求带超时**（缺省 15s，上传扫描 / 打包 120s），超时抛明确文案而不是永久 busy。
 - 命令回执 `POST /v1/commands`：`status` 即命令结果（`ok` / `rejected` / `error`；`accepted` = push 型无回执），`data` 带结果字段（teleop 的 `teleop`/`mode`、episode 的 `episode`；仅推理会话额外回显 `recording`）。采集按钮以 `capture_status.running` 为权威，推理录制按钮可按回执即时翻转。
 - 租约状态 `GET /v1/leases`：`expires_at` 为 ISO 字符串（北京时区），倒计时 = 本地时间差；续租定时器 = `renew_interval * 1000` ms。
-- 会话状态 `GET /v1/captures` / `/v1/infers`：`node_state` / `session_type` / `state` / adapter / policy / lease_id；两者的 `capture_status` 都展示机器人进程缓存的 `running`、`meta` 元信息全集与 `recording` recorder 诊断；只有 `/v1/captures.capture_status` 额外提供 `data_dir`，`/v1/infers.capture_status` 不提供（机器人进程原始字段以 [`http_contract.py`](../../src/motrix_edge/adapter/http_contract.py) 为准）；adapter 段带**遥操作位**（`teleop` / `teleop_mode`）；推理状态额外返回连接成功后的 `metadata`、`prompt` / `recording` / **`continuous`**（持续推理运行位）。
+- `GET /v1/health` 也返回与会话状态同构的 `adapter` 缓存快照；会话状态 `GET /v1/captures` / `/v1/infers` 继续提供 `node_state` / `session_type` / `state` / adapter / policy / lease_id。三者的 adapter 段都带 `streams` 与**遥操作位**（`teleop` / `teleop_mode`）。两种会话状态的 `capture_status` 都展示机器人进程缓存的 `running`、`meta` 元信息全集与 `recording` recorder 诊断；只有 `/v1/captures.capture_status` 额外提供 `data_dir`，`/v1/infers.capture_status` 不提供（机器人进程原始字段以 [`http_contract.py`](../../src/motrix_edge/adapter/http_contract.py) 为准）；推理状态额外返回连接成功后的 `metadata`、`prompt` / `recording` / **`continuous`**（持续推理运行位）。
 - 采集元信息选项：`GET /v1/captures/meta` 读列表（免租约）与写回执同构 `{meta: {分类: [选项]}}`；前端按返回的分类动态渲染选择框与管理的下拉（不硬编码分类，新分类无需改前端）。
 - `operator` 是逗号分隔的数据署名，不承担鉴权；登录主体由 BFF / Edge 的可信身份字段单独表达。多名采集人只使用 ASCII `,` 连接，不写数组或中文逗号。
 - 推理面板提供 Prompt 输入（`POST /v1/infers/prompt` 预置，推理/录制前必须非空）；单步响应展示最后动作及 `actions` 列表。

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { PREVIEW_RATES, useEdge } from "../edge";
+import { cameraFpsSummary } from "../cameraFps";
 import { Button, fmtDuration } from "../components/ui";
 import { useTheme } from "../theme";
 import { ConnectionMenu } from "./ConnectionMenu";
@@ -11,7 +12,7 @@ import { Stat } from "./controls";
 import { useElapsed } from "./useElapsed";
 
 /**
- * 顶部常驻状态条：品牌 + 遥测（机器人 / 控制频率 / 节点状态 / 推理耗时 / 步号 / 计时）
+ * 顶部常驻状态条：品牌 + 遥测（机器人 / 相机成功读取帧率 / 计时）
  * + 右侧下拉（连接 / 租约 / 节点）+ 主题切换 + 全局急停。
  *
  * **整条强制深色**（`dark` 类）：牌子区与浅色内容区形成对比；子树的主题令牌全部走深色一套，
@@ -33,7 +34,7 @@ export function TopBar() {
     const { theme, toggle } = useTheme();
     const elapsed = useElapsed(connected ? since : null);
 
-    const tx = adapter?.measured_hz ?? adapter?.control_hz ?? null;
+    const cameraFps = cameraFpsSummary((health?.adapter ?? adapter)?.streams);
 
     // Esc = 急停（须持租约；输入框 / 下拉聚焦时不抢键）
     useEffect(() => {
@@ -58,7 +59,7 @@ export function TopBar() {
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-l border-line pl-4">
                 <Stat label="robot" value={adapter?.name ?? health?.robot?.name ?? "—"} />
-                <Stat label="tx" value={tx !== null ? `${Number(tx).toFixed(1)}Hz` : "—"} />
+                <Stat label="cam fps" value={cameraFps.value} title={cameraFps.title} />
                 <Stat label="time" value={elapsed !== null ? fmtDuration(elapsed) : "—"} />
             </div>
 
@@ -108,8 +109,8 @@ export function TopBar() {
                         !connected
                             ? "未连接"
                             : !hasLease
-                            ? "须先持有租约（robot/estop）"
-                            : "全局急停 robot/estop（快捷键 Esc）"
+                              ? "须先持有租约（robot/estop）"
+                              : "全局急停 robot/estop（快捷键 Esc）"
                     }
                     onClick={estop}
                 >

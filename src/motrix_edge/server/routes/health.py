@@ -27,7 +27,7 @@ from motrix_edge.errors import ErrorCode, ServiceError
 from motrix_edge.lease import BEIJING_TZ
 from motrix_edge.server.deps import Services
 from motrix_edge.server.schemas import AdapterConfigRequest
-from motrix_edge.server.state import adapter_ref
+from motrix_edge.server.state import adapter_ref, adapter_state
 from motrix_edge.utils.version import get_package_version
 
 
@@ -78,6 +78,7 @@ def build_router(services: Services) -> APIRouter:
             "version": get_package_version(),
             "identity": identity.headers(),
             "robot": adapter_ref(node),
+            "adapter": adapter_state(node),
             "adapters": _adapters(node),
             "disk": disk,
             "time": datetime.now(BEIJING_TZ).isoformat(),

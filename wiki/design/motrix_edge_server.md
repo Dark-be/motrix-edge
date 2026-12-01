@@ -65,7 +65,7 @@ flowchart TD
 
 | 方法            | 路径                                                                                                                                              | 说明                                                                                                                               | 服务               |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| GET             | `/v1/health`                                                                                                                                      | 版本 / identity / 已绑定 adapter / 磁盘 / 时钟；`adapters.policies[].config_items` = 各策略的配置项 schema（前端据此动态渲染表单） | —（内建）          |
+| GET             | `/v1/health`                                                                                                                                      | 版本 / identity / 已绑定 `adapter` 缓存状态（含 streams）/ 磁盘 / 时钟；`adapters.policies[].config_items` = 各策略的配置项 schema（前端据此动态渲染表单） | —（内建）          |
 | GET             | `/v1/adapters`                                                                                                                                    | 静态列出全部注册适配器（不 discover / 不探活）                                                                                     | —（内建）          |
 | GET/POST        | `/v1/adapters/config`、`/v1/adapters/current`                                                                                                     | 运行时 adapter 能力配置（启用臂 / 相机；POST 须租约）                                                                              | EdgeNode           |
 | POST            | `/v1/commands`                                                                                                                                    | 受控命令（capability 映射，须租约）                                                                                                | CommandService     |
@@ -216,7 +216,9 @@ correlation 中间件（必须 `async def`）。原因：handler 内部全是**�
 状态」两段，统一由 `server/state.py` 提供（`adapter_ref` / `adapter_state` /
 `capture_status` / `capture_raw`）——**同一份字段定义，两个服务共用**，不再各自逐字段实现。
 
-只读 `EdgeNode` 的**缓存**字段（adapter 身份与心跳 `running` / `control_hz` / `measured_hz` /
+`GET /v1/health` 的 `adapter` 与 `/v1/captures`、`/v1/infers` 的 `adapter` 使用同一个
+`adapter_state` 契约，因此常驻探活也能读取逐相机实测频率而不依赖进入会话。只读 `EdgeNode` 的
+**缓存**字段（adapter 身份与心跳 `running` / `control_hz` / `measured_hz` /
 `streams`、遥操作位 `teleop` / `teleop_mode`、采集 `running` / `meta` / `recording`；由节点主循环
 周期刷新），**不**因前端轮询触发对机器人进程的实时请求：edge 运行不依赖前端。
 
