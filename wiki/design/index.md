@@ -34,6 +34,7 @@
 -   [robot-pipeline 重力前馈](./robot_pipeline_impedance.md)
 -   [robot-pipeline 末端 TCP 位姿](./robot_pipeline_tcp.md)
 -   [robot-pipeline 深度观测](./robot_pipeline_depth.md)
+-   [robot-pipeline 坐标系与外参标定](./robot_pipeline_frames.md)
 -   [仿真管线](./simulation_pipeline.md)
 
 <!-- 新增设计文档后在此登记标题链接。 -->
