@@ -12,6 +12,8 @@ robot:
   name: single_piper_001
   type: single_piper_robot
   max_joint_speed_rad_s: 3.141592653589793 # 统一关节限速（π rad/s），按实际控制频率换算每拍增量
+  depth:
+    enabled: false # 当前无深度相机；保留统一的显式关闭语义
   mit:
     profile: default # 内置缺省档案；自定义档案见 README 的 robot.mit 配置说明
   init_joint: [0, 0, 0, 0, 0, 0] # 初始关节角（rad，6 关节）：joint 空间

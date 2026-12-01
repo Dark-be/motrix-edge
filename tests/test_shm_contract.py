@@ -32,7 +32,7 @@ _IMAGE_COUNT = 1
 _QPOS_DIM = 2
 _ACTION_DIM = 2
 _POSE_DIM = 6  # 位姿区（双臂量级）；0 = 本机不提供位姿
-_EXPECTED_VERSION = 6
+_EXPECTED_VERSION = 7
 _STALE = 0.05  # 测试用陈旧阈值（秒）
 
 
@@ -80,6 +80,38 @@ def test_pose_region_roundtrip():
         assert frame is not None
         assert frame["pose"].tolist() == [0, 1, 2, 3, 4, 5]
         assert frame["pose_target"].tolist() == [10, 11, 12, 13, 14, 15]
+    finally:
+        reader.close()
+        writer.close()
+        writer.unlink()
+
+
+def test_depth_region_roundtrip_is_optional():
+    """深度区开启时透传 uint16；默认 writer 不创建深度区。"""
+    name = _new_name()
+    writer = ObsShmWriter(
+        name=name,
+        image_count=_IMAGE_COUNT,
+        image_size=_IMAGE_SIZE,
+        qpos_dim=_QPOS_DIM,
+        action_dim=_ACTION_DIM,
+        depth_count=1,
+    )
+    reader = ObsShmReader(name)
+    try:
+        depth = np.arange(_IMAGE_SIZE[0] * _IMAGE_SIZE[1], dtype=np.uint16).reshape(
+            _IMAGE_SIZE[1], _IMAGE_SIZE[0]
+        )
+        writer.write(
+            np.zeros(_QPOS_DIM),
+            np.zeros(_ACTION_DIM),
+            [np.zeros((_IMAGE_SIZE[1], _IMAGE_SIZE[0], 3), dtype=np.uint8)],
+            depths=[depth],
+        )
+        frame = reader.read()
+        assert frame is not None
+        assert reader.depth_count == 1
+        np.testing.assert_array_equal(frame["depths"][0], depth)
     finally:
         reader.close()
         writer.close()

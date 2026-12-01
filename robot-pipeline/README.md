@@ -412,6 +412,10 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 内部仍使用法兰。更换末端后必须实测修改 `robot.tcp.offset`，详见
 [末端 TCP 位姿](../wiki/design/robot_pipeline_tcp.md)。
 
+RealSense 深度可通过 `robot.depth.enabled: true` 加入在线观测，随包配置默认关闭；深度使用独立
+`observations/depth/<camera>` 通路，不进入 MCAP/数据集。详见
+[深度观测](../wiki/design/robot_pipeline_depth.md)。
+
 ## 遥操作
 
 -   `single_piper`：Leader 主臂（读取）+ Follower 从臂（执行），同构映射；

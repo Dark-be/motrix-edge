@@ -20,16 +20,20 @@ from .sensor import Sensor
 
 
 class TestVisionSensor(Sensor):
+    DEPTH_MM_AT_U0 = 1000
+
     def __init__(self, name="test_vision_sensor"):
         super().__init__(name)
         self.timestep = 0
         self.width = 640
         self.height = 480
         self.is_jpeg = True
+        self.enable_depth = False
 
-    def connect(self, is_jpeg=True, seed=0):
+    def connect(self, is_jpeg=True, seed=0, enable_depth=False):
         self.is_jpeg = is_jpeg
         self.seed = seed
+        self.enable_depth = bool(enable_depth)
 
     def get_information(self):
         """读取完整观测（color），不做 collect_info 过滤。"""
@@ -59,6 +63,10 @@ class TestVisionSensor(Sensor):
             image["color"] = jpeg_image
         else:
             image["color"] = img
+
+        if self.enable_depth:
+            column = np.arange(self.width, dtype=np.uint16) + np.uint16(self.DEPTH_MM_AT_U0)
+            image["depth"] = np.repeat(column[None, :], self.height, axis=0)
 
         return image
 

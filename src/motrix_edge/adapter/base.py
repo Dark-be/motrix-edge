@@ -68,6 +68,7 @@ KEY_POSE = "observations/pose"
 # 用途：让上位直接观察位姿动作的目标与稳态误差；机器人不提供时该键不出现。
 KEY_POSE_TARGET = "observations/pose_target"
 CAMERA_PREFIX = "observations/images/"
+DEPTH_PREFIX = "observations/depth/"
 
 # execute / rollout 的一维动作输入：CLI/HTTP 常用 list，policy 常用 ndarray。
 Action = Sequence[float] | np.ndarray
@@ -156,6 +157,11 @@ def image_names_of(keys) -> list[str]:
     ``RobotCapabilities.image_names`` 与 ``server/preview`` 共用本函数。
     """
     return [k[len(CAMERA_PREFIX) :] for k in keys if k.startswith(CAMERA_PREFIX)]
+
+
+def depth_names_of(keys) -> list[str]:
+    """从观测键里挑出深度相机名（``observations/depth/<name>`` → ``<name>``）。"""
+    return [k[len(DEPTH_PREFIX) :] for k in keys if k.startswith(DEPTH_PREFIX)]
 
 
 @dataclass
@@ -258,6 +264,7 @@ class RobotAdapter(ABC):
     DEFAULT_ENABLED_ARMS: tuple[str, ...] = ()
     # 相机布局：{相机名: 分辨率 (width, height)}（configure 校验 / 挑选用）
     IMAGES: dict[str, tuple[int, int]] = {}
+    DEPTH_CAMERAS: tuple[str, ...] = ()
 
     def __init__(self, name: str = "", *, endpoint: str | None = None, shm_name: str | None = None):
         """身份与连接参数由 discover 赋予（缺省为空 = 进程内测试，回退类常量）。

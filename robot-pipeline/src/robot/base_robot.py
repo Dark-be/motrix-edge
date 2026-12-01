@@ -124,6 +124,7 @@ class BaseRobot:
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
     INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
+    DEPTH_CAMERAS: tuple[str, ...] = ()  # 具备深度硬件能力的 IMAGE_NAMES 子集
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
     ACTION_SPACE_JOINT = "joint"
@@ -151,6 +152,7 @@ class BaseRobot:
     KEY_POSE_TARGET = "observations/pose_target"  # 目标关节段的 FK（支持位姿动作时写入）
     KEY_ACTION = "action"  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
     CAMERA_PREFIX = "observations/images/"  # 相机图像键前缀（<prefix><cam_name>）
+    DEPTH_PREFIX = "observations/depth/"  # 在线深度观测；独立于采集图片前缀
     KEY_TIMESTAMP = "timestamp"  # 观测帧时刻（观测线程打帧时写入，非控制拍采样时刻）
 
     # ---- 状态向量（``observations/qpos`` / ``action``）的布局 ----
@@ -159,7 +161,11 @@ class BaseRobot:
     @classmethod
     def state_observation(cls, observation: dict) -> dict:
         """Return the non-image part of a complete observation for the state queue."""
-        return {key: value for key, value in observation.items() if not key.startswith(cls.CAMERA_PREFIX)}
+        return {
+            key: value
+            for key, value in observation.items()
+            if not key.startswith((cls.CAMERA_PREFIX, cls.DEPTH_PREFIX))
+        }
 
     # ---- 遥操作模式（取值与 /v1/teleop 的 mode 同名；子类一般不用覆盖）----
     TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target（示教采集）
@@ -207,6 +213,7 @@ class BaseRobot:
         if bool((tcp_section or {}).get("enabled", False)) and self.POSE <= 0:
             debug_print(self.name, "robot.tcp 已开启但当前机型不提供位姿，配置暂不参与动作换算", "WARNING")
         self._migrate_legacy_init_qpos()
+        self.depth_cameras = self._resolve_depth_cameras()
         # 复位目标：关节段（init_joint，必填）+ 夹爪段（init_gripper，缺省全 1 = 张开）
         self.init_joint = self._init_vector("init_joint", self.JOINT, required=True)
         self.init_gripper = self._init_vector("init_gripper", self.GRIPPER, required=False, fill=1.0)
@@ -1123,6 +1130,33 @@ class BaseRobot:
             self.motion_state = state
         return state
 
+    def _resolve_depth_cameras(self) -> list[str]:
+        """解析 ``robot.depth``；缺段或 ``enabled: false`` 时严格关闭深度。
+
+        当前只开放整机型开关。启用后按 ``IMAGE_NAMES`` 顺序发布所有具备深度能力的相机，
+        避免机器人进程与 Edge 分别维护逐路顺序。
+        """
+        raw = self.robot_config.get("depth")
+        section = {} if raw is None else raw
+        if not isinstance(section, dict):
+            raise ValueError("robot.depth must be a mapping")
+        unknown = [key for key in section if key != "enabled"]
+        if unknown:
+            raise ValueError(f"robot.depth 未知键 {unknown}（可用：['enabled']）")
+        enabled = section.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ValueError("robot.depth.enabled must be a boolean")
+        if not enabled:
+            return []
+        invalid = [name for name in self.DEPTH_CAMERAS if name not in self.IMAGE_NAMES]
+        if invalid:
+            raise ValueError(f"{type(self).__name__}.DEPTH_CAMERAS contains unknown cameras {invalid}")
+        return [name for name in self.IMAGE_NAMES if name in self.DEPTH_CAMERAS]
+
+    def depth_camera_names(self) -> list[str]:
+        """当前生效的深度相机名；默认关闭时为空。"""
+        return list(self.depth_cameras)
+
     def capture_images(self) -> dict:
         """读取各相机帧并组装为契约键（``observations/images/<cam_name>``）——观测线程调用。
 
@@ -1133,15 +1167,34 @@ class BaseRobot:
             f"{self.CAMERA_PREFIX}{name}": img for name, img in zip(self.IMAGE_NAMES, self.get_observation_images())
         }
 
+    def capture_frames(self) -> dict:
+        """读取本拍彩色/深度帧并组装在线观测。"""
+        frames = dict(zip(self.IMAGE_NAMES, self.get_observation_frames(), strict=True))
+        return self.frames_observation(frames)
+
     def get_observation_image(self, name: str):
         """读取单个相机；支持多频读取的子类必须实现单 sensor 访问。"""
         if name not in self.IMAGE_NAMES:
             raise KeyError(f"unknown camera {name!r}")
         raise NotImplementedError(f"{type(self).__name__} does not implement independent camera reads")
 
-    def images_observation(self, images: dict) -> dict:
-        """把按相机名缓存的图像组装为契约键，不访问硬件。"""
-        return {f"{self.CAMERA_PREFIX}{name}": image for name, image in images.items()}
+    def get_observation_frame(self, name: str) -> dict:
+        """读取单相机同拍彩色/深度；旧实现默认只有彩色。"""
+        return {"color": self.get_observation_image(name), "depth": None}
+
+    def images_observation(self, images: dict, depths: dict | None = None) -> dict:
+        """把按相机名缓存的彩色与深度帧组装为契约键，不访问硬件。"""
+        observation = {f"{self.CAMERA_PREFIX}{name}": image for name, image in images.items()}
+        for name, depth in (depths or {}).items():
+            if name in self.depth_cameras and depth is not None:
+                observation[f"{self.DEPTH_PREFIX}{name}"] = depth
+        return observation
+
+    def frames_observation(self, frames: dict[str, dict]) -> dict:
+        """把 ``{camera: {color, depth?}}`` 转为在线观测键。"""
+        images = {name: frame["color"] for name, frame in frames.items()}
+        depths = {name: frame.get("depth") for name, frame in frames.items()}
+        return self.images_observation(images, depths)
 
     def configure_camera_profiles(self, profiles: dict | None) -> None:
         """绑定逐相机硬件 profile；具体机器人在 connect 时消费。"""
@@ -1150,7 +1203,7 @@ class BaseRobot:
             raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
         self.camera_profiles = values
 
-    def build_observation(self, images: dict | None = None) -> dict | None:
+    def build_observation(self, images: dict | None = None, depths: dict | None = None) -> dict | None:
         """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
 
         首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
@@ -1160,7 +1213,10 @@ class BaseRobot:
         with self._motion_lock:
             if self.motion_state is None:
                 return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
-        images = self.capture_images() if images is None else self.images_observation(images)
+        if images is None:
+            images = self.capture_frames() if self.depth_cameras else self.capture_images()
+        else:
+            images = self.images_observation(images, depths)
         with self._motion_lock:
             state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
             if state is None:
@@ -1177,7 +1233,7 @@ class BaseRobot:
         ⚠️ 相机取帧会阻塞，故**勿在控制 worker 调用**。本方法只供单线程脚本 / 调试整体取一帧。
         """
         state = self.sample_state()
-        images = self.capture_images()
+        images = self.capture_frames() if self.depth_cameras else self.capture_images()
         timestamp = time.time()  # 帧时刻（取帧完成后打点，与 build_observation 同口径）
         return {**state, **images, self.KEY_TIMESTAMP: timestamp}
 
@@ -1230,6 +1286,10 @@ class BaseRobot:
         读取异常必须包装为 ``CameraReadError(name, cause)``，供兼容调度精确上报故障相机。
         """
         raise NotImplementedError
+
+    def get_observation_frames(self) -> list[dict]:
+        """读取全部相机同拍帧；旧机器人默认只提供彩色。"""
+        return [{"color": image, "depth": None} for image in self.get_observation_images()]
 
     def get_action(self) -> np.ndarray | None:
         """当前实际执行动作（公开逐臂 ``[joint..., gripper]`` 布局）；尚未执行 → None。"""

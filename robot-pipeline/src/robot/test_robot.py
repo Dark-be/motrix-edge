@@ -56,6 +56,7 @@ class TestRobot(BaseRobot):
     # 虚拟 FK/IK 供离线契约测试复用，但 test_robot 不是 Piper，公开动作能力沿用基类的 joint / gripper。
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
+    DEPTH_CAMERAS: tuple[str, ...] = ("cam_head",)
     SHM_NAME = "test_robot_obs"
 
     def __init__(self, robot_config: dict | None = None):
@@ -170,7 +171,9 @@ class TestRobot(BaseRobot):
         """连接 test 控制器与视觉传感器（虚拟，无硬件）。"""
         for ctrl in self.controllers.values():
             ctrl.connect()
-        self.sensors["cam_head"].connect(is_jpeg=True, seed=0)
+        self.sensors["cam_head"].connect(
+            is_jpeg=True, seed=0, enable_depth="cam_head" in self.depth_cameras
+        )
         self.sensors["cam_left_wrist"].connect(is_jpeg=True, seed=1)
         self.sensors["cam_right_wrist"].connect(is_jpeg=True, seed=2)
         self.ready = True
@@ -193,7 +196,11 @@ class TestRobot(BaseRobot):
 
         从 test 视觉传感器读 color（JPEG），解码为 raw RGB——与真实 piper 接入位一致。
         """
-        images = []
+        return [frame["color"] for frame in self.get_observation_frames()]
+
+    def get_observation_frames(self) -> list[dict]:
+        """读取虚拟彩色帧与可选的合成深度。"""
+        frames = []
         for name in self.IMAGE_NAMES:
             try:
                 info = self.sensors[name].get_information()
@@ -203,9 +210,9 @@ class TestRobot(BaseRobot):
                 decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
                 if decoded is None:
                     raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} JPEG 解码失败")
-                images.append(decoded[:, :, ::-1])  # BGR → RGB
+                frames.append({"color": decoded[:, :, ::-1], "depth": info.get("depth")})
             except CameraReadError:
                 raise
             except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
                 raise CameraReadError(name, exc) from exc
-        return images
+        return frames

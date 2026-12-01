@@ -42,6 +42,7 @@ class RealsenseSensor(Sensor):
         self.devices = None
         self.pipeline = None
         self.config = None
+        self.align = None
 
     def connect(
         self,
@@ -107,11 +108,14 @@ class RealsenseSensor(Sensor):
             debug_print(self.name, f"Started camera: {self.name} (SN: {serial})", "INFO")
         except RuntimeError as e:
             raise RuntimeError(f"Error starting camera: {str(e)}")
+        self.align = rs.align(rs.stream.color) if self.enable_depth else None
 
     def get_information(self):
         """读取完整观测（color 恒取；depth 仅 enable_depth=True 时取），不做 collect_info 过滤。"""
         image = {}
         frame = self.pipeline.wait_for_frames()
+        if self.align is not None:
+            frame = self.align.process(frame)
 
         color_frame = frame.get_color_frame()
         if not color_frame:

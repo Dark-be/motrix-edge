@@ -28,3 +28,4 @@ class DualAliciaPiperAdapter(DualPiperAdapter):
     ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.GRIPPER)
     HAS_POSE_TARGET = False
     POSE_FRAME = "flange"
+    DEPTH_CAMERAS = ("cam_head",)

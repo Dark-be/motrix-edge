@@ -85,6 +85,7 @@ class DualPiperAdapter(HttpShmAdapter):
         "cam_left_wrist": (640, 480),
         "cam_right_wrist": (640, 480),
     }
+    DEPTH_CAMERAS = tuple(IMAGES)
 
     CAPABILITIES: dict[AdapterCapability, bool] = {
         AdapterCapability.CAPTURE: True,

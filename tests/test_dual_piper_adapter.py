@@ -20,6 +20,7 @@ import pytest
 
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
+    DEPTH_PREFIX,
     KEY_ACTION,
     KEY_POSE,
     KEY_POSE_TARGET,
@@ -288,6 +289,32 @@ def test_observe_crops_qpos_and_action_to_enabled_right_arm(monkeypatch):
     assert obs is not None
     np.testing.assert_array_equal(obs[KEY_QPOS], qpos[7:14])
     np.testing.assert_array_equal(obs[KEY_ACTION], action[7:14])
+
+
+def test_observe_exposes_depth_as_uint16_observation(monkeypatch):
+    """SHM 深度区只作为在线观测透传，不做 JPEG 编码。"""
+    depth = np.full((8, 8), 1234, dtype=np.uint16)
+
+    class _Reader:
+        def __init__(self, name):
+            pass
+
+        def read(self):
+            state = _state_vector(np.arange(12), _GRIPPER)
+            return {
+                "qpos": state,
+                "action": state,
+                "pose": _VALID_DUAL_ARM_POSE,
+                "images": [np.zeros((8, 8, 3), dtype=np.uint8) for _ in range(3)],
+                "depths": [depth.copy() for _ in range(3)],
+            }
+
+    monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
+    observation = DualPiperAdapter().observe()
+
+    assert observation is not None
+    for name in DualPiperAdapter.DEPTH_CAMERAS:
+        np.testing.assert_array_equal(observation[f"{DEPTH_PREFIX}{name}"], depth)
 
 
 @pytest.mark.parametrize(("field", "width"), [("qpos", 7), ("action", 15)])

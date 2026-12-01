@@ -43,6 +43,7 @@ import numpy as np
 
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
+    DEPTH_PREFIX,
     KEY_ACTION,
     KEY_POSE,
     KEY_POSE_TARGET,
@@ -130,6 +131,7 @@ class HttpShmAdapter(RobotAdapter):
         self._frame_dropped = False  # 最近一次 observe() 是否因状态 / 动作校验失败整帧丢弃
         self._state_problem_logged: str | None = None
         self._pose_problem_logged: dict[str, str] = {}
+        self._depth_problem_logged: str | None = None
 
         # 本地记录（便于调试与无硬件测试）
         self.executed: list[list[float]] = []
@@ -432,6 +434,19 @@ class HttpShmAdapter(RobotAdapter):
         for image, name in zip(frame["images"], self._full_image_names, strict=True):
             if name in self.images:
                 obs[f"{CAMERA_PREFIX}{name}"] = self._encode_jpeg(image)
+        depths = frame.get("depths")
+        if depths is not None:
+            names = [name for name in self.DEPTH_CAMERAS if name in self._full_image_names]
+            if len(depths) != len(names):
+                problem = f"depth streams {len(depths)} != declared depth cameras {len(names)} {names}"
+                if problem != self._depth_problem_logged:
+                    self._depth_problem_logged = problem
+                    debug_print(self.name, f"depth observation dropped ({problem})", "ERROR")
+            else:
+                self._depth_problem_logged = None
+                for depth, name in zip(depths, names, strict=True):
+                    if name in self.images:
+                        obs[f"{DEPTH_PREFIX}{name}"] = depth
         self._frame_dropped = False  # 只在完整有效帧构建成功后清除丢帧标记
         return obs
 

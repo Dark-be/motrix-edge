@@ -58,6 +58,7 @@ class DualAliciaPiperRobot(BaseRobot):
     POSE = 12  # 两个 slave 从臂的实测末端位姿（每臂 xyz + rpy）
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
+    DEPTH_CAMERAS: tuple[str, ...] = ("cam_head",)
     SHM_NAME = "dual_piper_obs"
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports / robot.cameras）----
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）
@@ -106,7 +107,11 @@ class DualAliciaPiperRobot(BaseRobot):
                     mit_profile=self.mit_profiles_by_arm[arm],
                 )
             debug_print(self.name, "Setup controllers done", "INFO")
-            self.sensors["cam_head"].connect(device=self.camera_devices["cam_head"], pixel_format="jpg")
+            self.sensors["cam_head"].connect(
+                device=self.camera_devices["cam_head"],
+                pixel_format="jpg",
+                enable_depth="cam_head" in self.depth_cameras,
+            )
             self.sensors["cam_left_wrist"].connect(device=self.camera_devices["cam_left_wrist"], pixel_format="jpg")
             self.sensors["cam_right_wrist"].connect(device=self.camera_devices["cam_right_wrist"], pixel_format="jpg")
             debug_print(self.name, "Setup sensors done", "INFO")
@@ -139,7 +144,11 @@ class DualAliciaPiperRobot(BaseRobot):
         相机按 sensor.pixel_format 区分：jpg → color 为 JPEG bytes（此处 imdecode）；
         raw → color 已解码为 RGB ndarray（直接使用）。
         """
-        images = []
+        return [frame["color"] for frame in self.get_observation_frames()]
+
+    def get_observation_frames(self) -> list[dict]:
+        """读取全部相机彩色帧，并在头部 RealSense 开启时携带同拍深度。"""
+        frames = []
         for name in self.IMAGE_NAMES:
             try:
                 sensor = self.sensors[name]
@@ -148,18 +157,19 @@ class DualAliciaPiperRobot(BaseRobot):
                 if color is None:
                     raise RuntimeError(f"DualAliciaPiperRobot.get_observation_images: 相机 {name} 无帧")
                 if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
-                    images.append(color)  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
-                    continue
-                decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-                if decoded is None:
-                    debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
-                    decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
-                images.append(decoded[:, :, ::-1])  # BGR → RGB
+                    decoded = color  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
+                else:
+                    decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+                    if decoded is None:
+                        debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
+                        decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
+                    decoded = decoded[:, :, ::-1]  # BGR → RGB
+                frames.append({"color": decoded, "depth": info.get("depth")})
             except CameraReadError:
                 raise
             except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
                 raise CameraReadError(name, exc) from exc
-        return images
+        return frames
 
     def _apply_action(self, action: np.ndarray):
         """把底层执行向量 ``[关节段 | 夹爪段]`` 拆分到 slave 从臂下发（关节限速已在 step() 内完成）。

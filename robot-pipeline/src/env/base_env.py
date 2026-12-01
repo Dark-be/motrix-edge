@@ -172,6 +172,7 @@ class BaseEnv:
         self._state_phase = 0.0
         self._leader_phase = 0.0
         self._camera_images: dict[str, object] = {}
+        self._camera_depths: dict[str, object] = {}
         self._camera_errors: dict[str, str] = {}
         self._camera_periods: dict[str, deque[float]] = {name: deque(maxlen=30) for name in self.robot.IMAGE_NAMES}
         self._camera_prev_t: dict[str, float] = {name: 0.0 for name in self.robot.IMAGE_NAMES}
@@ -635,6 +636,7 @@ class BaseEnv:
         self._inject_control_layout()  # 控制配置在 connect() 后才定型（重力前馈此时装载）
         with self._camera_lock:
             self._camera_images.clear()
+            self._camera_depths.clear()
             self._camera_errors.clear()
             for periods in self._camera_periods.values():
                 periods.clear()
@@ -856,7 +858,14 @@ class BaseEnv:
             if not self._running:
                 break
             try:
-                image = self.robot.get_observation_image(name)
+                depth_names = getattr(self.robot, "depth_camera_names", lambda: [])()
+                if depth_names:
+                    frame = self.robot.get_observation_frame(name)
+                    image = frame["color"]
+                    depth = frame.get("depth")
+                else:
+                    image = self.robot.get_observation_image(name)
+                    depth = None
             except Exception as exc:  # noqa: BLE001 单路失败不得拖垮其它相机/控制流
                 with self._camera_lock:
                     self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
@@ -865,6 +874,10 @@ class BaseEnv:
                 sample_now = time.perf_counter()
                 with self._camera_lock:
                     self._camera_images[name] = image
+                    if depth is None:
+                        self._camera_depths.pop(name, None)
+                    else:
+                        self._camera_depths[name] = depth
                     self._camera_errors.pop(name, None)
                     previous = self._camera_prev_t[name]
                     if previous:
@@ -1185,13 +1198,21 @@ class BaseEnv:
         if self.multirate:
             self._start_capture_if_needed()
         images = None
+        depths = None
         if self.multirate:
             with self._camera_lock:
                 if set(self._camera_images) != set(self.robot.IMAGE_NAMES):
                     return
                 images = dict(self._camera_images)
+                depths = dict(self._camera_depths)
         try:
-            observation = self.robot.build_observation(images) if self.multirate else self.robot.build_observation()
+            depth_names = getattr(self.robot, "depth_camera_names", lambda: [])()
+            if self.multirate and depth_names:
+                observation = self.robot.build_observation(images, depths)
+            elif self.multirate:
+                observation = self.robot.build_observation(images)
+            else:
+                observation = self.robot.build_observation()
         except CameraReadError as exc:
             if not self.multirate:
                 with self._camera_lock:

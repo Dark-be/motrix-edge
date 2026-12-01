@@ -41,7 +41,6 @@ from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E4
 from robot.dynamics.gravity import validate_gravity_config
 from robot.kinematics import IK_CONFIG_KEYS
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
-from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
 
 
 class DualPiperRobot(BaseRobot):
@@ -61,6 +60,7 @@ class DualPiperRobot(BaseRobot):
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
+    DEPTH_CAMERAS: tuple[str, ...] = tuple(IMAGE_NAMES)
     SHM_NAME = "dual_piper_obs"
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports / robot.cameras）----
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）
@@ -262,6 +262,7 @@ class DualPiperRobot(BaseRobot):
                 connect_options = {
                     "device": self.camera_devices[name],
                     "pixel_format": (RealsenseSensor.PIXEL_FORMAT_RAW if profile else RealsenseSensor.PIXEL_FORMAT_JPG),
+                    "enable_depth": name in self.depth_cameras,
                 }
                 if profile:
                     connect_options.update(
@@ -291,43 +292,41 @@ class DualPiperRobot(BaseRobot):
         相机按 sensor.pixel_format 区分：jpg → color 为 JPEG bytes（此处 imdecode）；
         raw → color 已解码为 RGB ndarray（直接使用）。
         """
-        images = []
+        return [frame["color"] for frame in self.get_observation_frames()]
+
+    def get_observation_frames(self) -> list[dict]:
+        """读取全部相机同拍彩色/深度帧。"""
+        frames = []
         for name in self.IMAGE_NAMES:
             try:
-                sensor = self.sensors[name]
-                info = sensor.get_information()
-                color = info.get("color") if info else None
-                if color is None:
-                    raise RuntimeError(f"DualPiperRobot.get_observation_images: 相机 {name} 无帧")
-                if getattr(sensor, "pixel_format", V4l2Sensor.PIXEL_FORMAT_JPG) != V4l2Sensor.PIXEL_FORMAT_JPG:
-                    images.append(color)  # raw（V4l2/Realsense）：已解码为 RGB（HxWx3）
-                    continue
-                decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-                if decoded is None:
-                    debug_print(self.name, f"相机 {name} JPEG 解码失败，返回空帧", "WARNING")
-                    decoded = np.zeros((self.IMAGES[name][1], self.IMAGES[name][0], 3), dtype=np.uint8)
-                images.append(decoded[:, :, ::-1])  # BGR → RGB
+                frames.append(self.get_observation_frame(name))
             except CameraReadError:
                 raise
             except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
                 raise CameraReadError(name, exc) from exc
-        return images
+        return frames
 
     def get_observation_image(self, name: str):
         """读取一台相机，供该相机专属 worker 使用。"""
+        return self.get_observation_frame(name)["color"]
+
+    def get_observation_frame(self, name: str) -> dict:
+        """单次传感器读取同时返回 RGB 与可选的对齐深度。"""
         if name not in self.sensors:
             raise KeyError(f"unknown camera {name!r}")
         sensor = self.sensors[name]
         info = sensor.get_information()
         color = info.get("color") if info else None
         if color is None:
-            raise RuntimeError(f"DualPiperRobot.get_observation_image: 相机 {name} 无帧")
+            raise RuntimeError(f"DualPiperRobot.get_observation_frame: 相机 {name} 无帧")
         if getattr(sensor, "pixel_format", RealsenseSensor.PIXEL_FORMAT_JPG) != RealsenseSensor.PIXEL_FORMAT_JPG:
-            return color
-        decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-        if decoded is None:
-            raise RuntimeError(f"DualPiperRobot.get_observation_image: 相机 {name} JPEG 解码失败")
-        return decoded[:, :, ::-1]
+            decoded = color
+        else:
+            decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+            if decoded is None:
+                raise RuntimeError(f"DualPiperRobot.get_observation_frame: 相机 {name} JPEG 解码失败")
+            decoded = decoded[:, :, ::-1]
+        return {"color": decoded, "depth": info.get("depth")}
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作**关节段**接入位：master 主手 → slave 从手（左→左、右→右）。

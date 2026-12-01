@@ -33,6 +33,7 @@
 -   [robot-pipeline 遥操作（绝对映射 / 增量接管）](./robot_pipeline_teleop.md)
 -   [robot-pipeline 重力前馈](./robot_pipeline_impedance.md)
 -   [robot-pipeline 末端 TCP 位姿](./robot_pipeline_tcp.md)
+-   [robot-pipeline 深度观测](./robot_pipeline_depth.md)
 -   [仿真管线](./simulation_pipeline.md)
 
 <!-- 新增设计文档后在此登记标题链接。 -->

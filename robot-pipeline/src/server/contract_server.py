@@ -53,6 +53,7 @@ from utils.logging import uvicorn_log_config
 
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
+    DEPTH_PREFIX,
     KEY_ACTION,
     KEY_POSE,
     KEY_POSE_TARGET,
@@ -178,6 +179,12 @@ def _robot_image_names(robot) -> list[str]:
     return []
 
 
+def _robot_depth_names(robot) -> list[str]:
+    """机器人配置后实际启用的深度相机名（默认空）。"""
+    getter = getattr(robot, "depth_camera_names", None)
+    return [str(name) for name in getter()] if callable(getter) else []
+
+
 def _robot_observation_keys(robot) -> list[str]:
     """机器人实际发布的 standard_obs 键（discover 自描述与 SHM publisher 共用口径）。"""
     keys = [KEY_QPOS, KEY_ACTION]
@@ -185,7 +192,9 @@ def _robot_observation_keys(robot) -> list[str]:
         keys.append(KEY_POSE)
     if _robot_pose_target_dim(robot) > 0:
         keys.append(KEY_POSE_TARGET)
-    return keys + [f"{CAMERA_PREFIX}{name}" for name in _robot_image_names(robot)]
+    keys.extend(f"{CAMERA_PREFIX}{name}" for name in _robot_image_names(robot))
+    keys.extend(f"{DEPTH_PREFIX}{name}" for name in _robot_depth_names(robot))
+    return keys
 
 
 def _robot_capabilities(robot) -> dict[str, bool]:
@@ -286,6 +295,9 @@ class _ShmPublisher:
             standard[KEY_POSE_TARGET] = obs[KEY_POSE_TARGET]
         for name in image_names:
             standard[f"{CAMERA_PREFIX}{name}"] = obs[f"{CAMERA_PREFIX}{name}"]
+        depth_names = _robot_depth_names(self.robot)
+        for name in depth_names:
+            standard[f"{DEPTH_PREFIX}{name}"] = obs[f"{DEPTH_PREFIX}{name}"]
         if self._writer is None:
             self._writer = self._create_writer()
         self._writer.write(
@@ -294,6 +306,7 @@ class _ShmPublisher:
             pose=standard.get(KEY_POSE),
             pose_target=standard.get(KEY_POSE_TARGET),
             images=[standard[f"{CAMERA_PREFIX}{n}"] for n in image_names],
+            depths=[standard[f"{DEPTH_PREFIX}{n}"] for n in depth_names] if depth_names else None,
         )
         self.last_obs = standard  # 只暴露已通过 writer 校验并完成 SHM 提交的帧
 
@@ -306,6 +319,7 @@ class _ShmPublisher:
         # 相机尺寸（假设各相机一致）；无相机机器人（IMAGES 为空）用占位尺寸，image_count=0 无图像数据
         image_size = next(iter(getattr(self.robot, "IMAGES", {}).values()), (640, 480))
         image_names = _robot_image_names(self.robot)
+        depth_names = _robot_depth_names(self.robot)
         qpos_dim = _robot_state_dim(self.robot)
 
         def build() -> ObsShmWriter:
@@ -317,6 +331,8 @@ class _ShmPublisher:
                 action_dim=qpos_dim,
                 pose_dim=_robot_pose_dim(self.robot),
                 pose_target_dim=_robot_pose_target_dim(self.robot),
+                depth_count=len(depth_names),
+                depth_size=image_size,
             )
 
         try:

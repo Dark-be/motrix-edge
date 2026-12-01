@@ -633,10 +633,11 @@ def test_dual_piper_camera_pixel_format_preserves_compatibility_mode(piper_modul
     assert all(
         sensor.calls[0]
         == {
-            "device": multirate_robot.camera_devices[name],
-            "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
-            "color_size": (640, 480),
-            "color_fps": 30,
+                "device": multirate_robot.camera_devices[name],
+                "pixel_format": robot_module.RealsenseSensor.PIXEL_FORMAT_RAW,
+                "enable_depth": False,
+                "color_size": (640, 480),
+                "color_fps": 30,
         }
         for name, sensor in multirate_robot.sensors.items()
     )
@@ -670,7 +671,6 @@ def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_mod
     )
     robot.sensors = {"head": sensor}
     monkeypatch.setattr(robot_module.RealsenseSensor, "PIXEL_FORMAT_JPG", "realsense-jpeg")
-    monkeypatch.setattr(robot_module.V4l2Sensor, "PIXEL_FORMAT_JPG", "v4l2-jpeg")
     decoded = np.zeros((1, 1, 3), dtype=np.uint8)
     monkeypatch.setattr(robot_module.cv2, "imdecode", lambda color, mode: decoded)
 
