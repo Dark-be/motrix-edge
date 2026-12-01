@@ -1,6 +1,10 @@
+import { useEffect, useState } from "react";
+
+import { parsePolicyImport } from "../configImport";
 import type { usePolicyConfig } from "../hooks/usePolicyConfig";
+import { loadInferPresets, type InferPreset } from "../inferPresets";
 import type { PolicyConfigItemValue, PolicyRef } from "../types";
-import { Badge, BlockTitle, plain } from "./ui";
+import { Badge, BlockTitle, Button, plain } from "./ui";
 
 /**
  * 策略配置表单（**按所选策略的 schema 动态生成**，前端不硬编码任何键名）。
@@ -27,9 +31,38 @@ export function PolicyConfigForm({
     cfg: ReturnType<typeof usePolicyConfig>;
 }) {
     const { activePolicyType, configItems, configValue, setField, configMissing, configReady, endpointMissing } = cfg;
+    const [presets, setPresets] = useState<InferPreset[]>([]);
+    const [selectedPresetId, setSelectedPresetId] = useState("");
+    const [yamlText, setYamlText] = useState("");
+    const [importError, setImportError] = useState<string | null>(null);
+    const [presetError, setPresetError] = useState<string | null>(null);
     // 选策略 / 填配置只改本地草稿（不发请求）→ 不要求租约，只在「进入并预热」时校验；
     // 会话内整张表单只读（`locked`）。
     const disabled = !connected || busy || locked;
+
+    useEffect(() => {
+        let cancelled = false;
+        loadInferPresets()
+            .then((items) => {
+                if (!cancelled) setPresets(items);
+            })
+            .catch((error) => {
+                if (!cancelled) setPresetError(error instanceof Error ? error.message : String(error));
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const importYaml = (source: string) => {
+        try {
+            const parsed = parsePolicyImport(source, policies);
+            cfg.replaceDraft(parsed.policyType, parsed.draft);
+            setImportError(null);
+        } catch (error) {
+            setImportError(error instanceof Error ? error.message : String(error));
+        }
+    };
 
     return (
         <div className={framed ? "rounded border border-slate-800 bg-slate-950/40 p-2" : ""}>
@@ -92,6 +125,51 @@ export function PolicyConfigForm({
                 <p className="mt-1 text-[11px] text-rose-300">推理端点未配置（{endpointMissing.join("、")}）</p>
             )}
             {!configReady && <p className="mt-1 text-[11px] text-rose-300">缺少必填（{configMissing.join("、")}）</p>}
+
+            <div className="mt-3 space-y-2 border-t border-slate-800 pt-2">
+                <div className="flex flex-wrap items-end gap-2">
+                    <label className="flex min-w-56 flex-1 flex-col gap-0.5">
+                        <span className="text-[10px] uppercase tracking-wide text-slate-500">配置预设</span>
+                        <select
+                            value={selectedPresetId}
+                            disabled={disabled || presets.length === 0}
+                            onChange={(event) => {
+                                const id = event.target.value;
+                                setSelectedPresetId(id);
+                                const preset = presets.find((item) => item.id === id);
+                                if (preset) setYamlText(preset.source);
+                            }}
+                            className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100 disabled:opacity-50"
+                        >
+                            <option value="">选择预设</option>
+                            {presets.map((preset) => (
+                                <option key={preset.id} value={preset.id}>
+                                    {preset.label} · {preset.policyType}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                </div>
+                <label className="flex flex-col gap-0.5">
+                    <span className="text-[10px] uppercase tracking-wide text-slate-500">YAML 导入</span>
+                    <textarea
+                        value={yamlText}
+                        onChange={(event) => setYamlText(event.target.value)}
+                        rows={9}
+                        spellCheck={false}
+                        disabled={disabled}
+                        className="w-full resize-y rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-slate-100 disabled:opacity-50"
+                    />
+                </label>
+                <div className="flex items-center gap-2">
+                    <Button size="xs" disabled={disabled || yamlText.trim() === ""} onClick={() => importYaml(yamlText)}>
+                        解析并应用
+                    </Button>
+                    <span className="text-[10px] text-slate-500">未知策略或字段会保留在 YAML 中，但当前契约会拒绝应用。</span>
+                </div>
+                {presetError && <p className="text-[11px] text-amber-300">{presetError}</p>}
+                {importError && <p className="text-[11px] text-rose-300">{importError}</p>}
+            </div>
         </div>
     );
 }

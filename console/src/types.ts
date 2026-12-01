@@ -17,8 +17,8 @@ export interface PolicyConfigItem {
     key: string;
     /** 展示名（表单标签） */
     label: string;
-    /** 控件 / 校验类型：text | int | float | bool */
-    type: "text" | "int" | "float" | "bool";
+    /** 控件 / 校验类型；map 与 rtc 类型由 YAML 配置层使用。 */
+    type: "text" | "int" | "float" | "bool" | "string_map" | "float_map" | "float_vector_map" | "rtc";
     /** 是否必填（缺失时 `missing` 会列出该项；推理 / 录制按钮据此门控） */
     required?: boolean;
     /** 会话内改动是否**立即生效**：true = 策略每次请求现读；false = 会话级 / 握手级（退出重进才生效） */
@@ -33,6 +33,8 @@ export interface PolicyConfigItem {
     /** 数值项下界 / 上界（`type` 为 int / float 时用于表单校验） */
     min?: number;
     max?: number;
+    /** float_vector_map 每个向量要求的固定长度。 */
+    vector_len?: number;
     /** 敏感项（密钥）：后端不回显值（`value` 恒空 + `configured` 标记），前端渲染密码框 */
     secret?: boolean;
     /** 代码缺省值（可选） */

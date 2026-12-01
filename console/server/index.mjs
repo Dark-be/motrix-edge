@@ -1,11 +1,15 @@
 import { createHmac, createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse } from "yaml";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = resolve(HERE, "..");
+const BUILTIN_POLICY_PRESET_DIR = resolve(ROOT, "..", "src", "motrix_edge", "config", "policy");
+const DEFAULT_RUNTIME_ROOT = resolve(ROOT, "..", "motrix-edge");
+const MAX_POLICY_PRESET_BYTES = 256 * 1024;
 const SIGNATURE_VERSION = "motrix-console-v1";
 const MIME = {
     ".css": "text/css; charset=utf-8",
@@ -54,6 +58,7 @@ export function loadConfig(path = process.env.MOTRIX_CONSOLE_CONFIG || join(ROOT
         stateTtl: Number(config.stateTtl || 600),
         appId: process.env.MOTRIX_CONSOLE_FEISHU_APP_ID,
         appSecret: process.env.MOTRIX_CONSOLE_FEISHU_APP_SECRET,
+        policyDir: join(resolve(process.env.MOTRIX_EDGE_DIR || DEFAULT_RUNTIME_ROOT), "policy"),
         allowedTenants: new Set(tenantSource.map((value) => String(value).trim()).filter(Boolean)),
         edges,
         harnessProviders,
@@ -209,6 +214,10 @@ export function createConsoleServer(config = loadConfig()) {
                 requireSession(req, sessions);
                 return json(res, 200, { edges: [...config.edges.values()].map(({ id, label }) => ({ id, label })) });
             }
+            if (url.pathname === "/api/policy-presets") {
+                requireSession(req, sessions);
+                return json(res, 200, { presets: loadPolicyPresets(config.policyDir) });
+            }
             if (url.pathname === "/api/harness/providers") {
                 requireSession(req, sessions);
                 return json(res, 200, {
@@ -271,6 +280,48 @@ export function createConsoleServer(config = loadConfig()) {
             return json(res, error.status || 500, { detail: error.message || "internal error" });
         }
     });
+}
+
+export function loadPolicyPresets(policyDir, builtinDir = BUILTIN_POLICY_PRESET_DIR) {
+    const directory = policyDir && existsSync(policyDir) ? policyDir : builtinDir;
+    const presets = new Map();
+    if (!directory || !existsSync(directory)) return [];
+    for (const name of readdirSync(directory).sort()) {
+        if (!/\.ya?ml$/i.test(name)) continue;
+        const path = join(directory, name);
+        const info = statSync(path);
+        if (!info.isFile()) continue;
+        if (info.size > MAX_POLICY_PRESET_BYTES) {
+            throw new Error(`policy preset ${path} exceeds ${MAX_POLICY_PRESET_BYTES} bytes`);
+        }
+        const source = readFileSync(path, "utf8");
+        let root;
+        try {
+            root = parse(source);
+        } catch (error) {
+            throw new Error(`invalid policy preset ${path}: ${error.message}`);
+        }
+        if (!isObject(root) || !isObject(root.preset) || !isObject(root.policy)) {
+            throw new Error(`policy preset ${path} must contain preset and policy objects`);
+        }
+        const id = stringField(root.preset.id);
+        const label = stringField(root.preset.label);
+        const policyType = stringField(root.policy.type);
+        if (!id || !label || !policyType) {
+            throw new Error(`policy preset ${path} requires preset.id, preset.label and policy.type`);
+        }
+        if (presets.has(id)) throw new Error(`duplicate policy preset id ${id} in ${directory}`);
+        presets.set(id, { id, label, policyType, source });
+    }
+    return [...presets.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN"));
+}
+
+function isObject(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function stringField(value) {
+    return typeof value === "string" ? value.trim() : "";
 }
 
 function allowedHarnessTarget(method, target) {

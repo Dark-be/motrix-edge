@@ -63,6 +63,9 @@ Node BFF + Tailwind CSS）：BFF 负责静态页面、登录与受信 Edge / Har
       先退出推理（写内存态，下一会话生效）。必填项缺失（`missing` 非空）或端点项
       （`group=endpoint`）为空 / 越界时「进入推理」禁用（端点门控按 schema 的端点分组推导，
       不硬编码键名）。
+      配置卡片还可从 YAML 导入整份 `policy`：Console BFF 的鉴权接口 `/api/policy-presets`
+      优先读取运行目录 `policy/`，目录不存在时回退包内预设。预设可以先于对应策略实现落地；当前
+      Edge 未注册该策略时仍可查看和编辑 YAML，但“解析并应用”会明确拒绝未知策略。
     - **进入推理 = 进入会话 + 自动连接预热**：`POST /v1/infers` 成功后**前端自动调用**
       `POST /v1/infers/connect`（`infer connect`：连接策略服务端 → lerobot-act 下发策略指令 /
       服务端加载模型，openpi 预热一帧），**连接成功后其余操作（推理一步 / 持续推理 / 重新连接 /

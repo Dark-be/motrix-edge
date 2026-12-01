@@ -66,6 +66,10 @@ export function usePolicyConfig({
     };
 
     const setField = (key: string, value: string) => setDraft((prev) => ({ ...prev, [key]: value }));
+    const replaceDraft = (policyType: string, values: Record<string, string>) => {
+        setSelectedPolicy(policyType);
+        setDraft(values);
+    };
 
     /** 缺失的必填项：会话内用后端结论，未进入会话前端自查。 */
     const configMissing = useSessionConfig
@@ -121,6 +125,7 @@ export function usePolicyConfig({
         configItems,
         configValue,
         setField,
+        replaceDraft,
         configMissing,
         configReady,
         endpointMissing,

@@ -1,14 +1,39 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
     bindTrustedCaptureBody,
     loadConfig,
+    loadPolicyPresets,
     parseServerArgs,
     requireAllowedTenant,
     safeReturnTo,
     signIdentityHeaders,
 } from "./index.mjs";
+
+test("runtime policy directory replaces built-in presets", (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "motrix-policy-presets-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    writeFileSync(
+        join(directory, "future.yml"),
+        "preset:\n  id: future-remote\n  label: future remote\npolicy:\n  type: lerobot-remote\n"
+    );
+
+    assert.deepEqual(loadPolicyPresets(directory).map(({ id, policyType }) => ({ id, policyType })), [
+        { id: "future-remote", policyType: "lerobot-remote" },
+    ]);
+});
+
+test("built-in policy presets are used when the runtime directory is absent", () => {
+    const missing = join(tmpdir(), `missing-motrix-policy-${process.pid}-${Date.now()}`);
+    assert.deepEqual(loadPolicyPresets(missing).map((preset) => preset.id).sort(), [
+        "lerobot-remote-default",
+        "openpi-default",
+    ]);
+});
 
 test("server CLI separates listen overrides from the public OAuth URL", () => {
     assert.deepEqual(
