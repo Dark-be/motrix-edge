@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cameraFpsSummary } from "./cameraFps.ts";
+import { cameraFpsSummary, runtimeRateSummary } from "./cameraFps.ts";
+
+test("collapsed rates summary includes arm control and camera measurements", () => {
+    assert.equal(runtimeRateSummary(99.04, { cameras: { head: { measured_hz: 29.54 } } }), "arm 99.0Hz · cam 29.5Hz");
+    assert.equal(runtimeRateSummary(null, { cameras: { head: { read_hz: 30 } } }), "arm — · cam —");
+});
 
 test("camera FPS summary uses measured reads and exposes configured targets as details", () => {
     assert.deepEqual(

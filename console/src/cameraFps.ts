@@ -5,6 +5,13 @@ export interface CameraRate {
 }
 
 export interface CameraStreams {
+    state_hz?: number | null;
+    measured_state_hz?: number | null;
+    state_last_sample_age_s?: number | null;
+    leader_read_hz?: number | null;
+    observation_hz?: number | null;
+    measured_observation_hz?: number | null;
+    observation_last_sample_age_s?: number | null;
     cameras?: Record<string, CameraRate>;
 }
 
@@ -13,8 +20,16 @@ export interface CameraFpsSummary {
     title: string;
 }
 
-function rate(value: number | null | undefined): string {
+export function formatRate(value: number | null | undefined): string {
     return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(1)}Hz` : "—";
+}
+
+/** RATES 收起态：机械臂控制实测值 + 相机成功读取实测值。 */
+export function runtimeRateSummary(
+    measuredControlHz: number | null | undefined,
+    streams: CameraStreams | null | undefined
+): string {
+    return `arm ${formatRate(measuredControlHz)} · cam ${cameraFpsSummary(streams).value}`;
 }
 
 /** 顶栏相机成功读取频率摘要；目标频率只放在 tooltip，不冒充实测值。 */
@@ -36,7 +51,7 @@ export function cameraFpsSummary(streams: CameraStreams | null | undefined): Cam
             : entries
                   .map(
                       ([name, camera]) =>
-                          `${name}: stream ${rate(camera.stream_hz)} / read ${rate(camera.read_hz)} / measured ${rate(camera.measured_hz)}`
+                          `${name}: stream ${formatRate(camera.stream_hz)} / read ${formatRate(camera.read_hz)} / measured ${formatRate(camera.measured_hz)}`
                   )
                   .join("\n");
     return { value, title };

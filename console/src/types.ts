@@ -134,6 +134,13 @@ export interface BoundAdapter {
     /** 机械臂状态、观测与逐相机线程的目标 / 实测频率及错误诊断。 */
     streams?: {
         enabled?: boolean;
+        state_hz?: number | null;
+        measured_state_hz?: number | null;
+        state_last_sample_age_s?: number | null;
+        leader_read_hz?: number | null;
+        observation_hz?: number | null;
+        measured_observation_hz?: number | null;
+        observation_last_sample_age_s?: number | null;
         cameras?: Record<
             string,
             {

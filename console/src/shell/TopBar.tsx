@@ -1,13 +1,13 @@
 import { useEffect } from "react";
 
 import { PREVIEW_RATES, useEdge } from "../edge";
-import { cameraFpsSummary } from "../cameraFps";
 import { Button, fmtDuration } from "../components/ui";
 import { useTheme } from "../theme";
 import { ConnectionMenu } from "./ConnectionMenu";
 import { AuthMenu } from "./AuthMenu";
 import { LeaseMenu } from "./LeaseMenu";
 import { NodeMenu } from "./NodeMenu";
+import { RatesMenu } from "./RatesMenu";
 import { Stat } from "./controls";
 import { useElapsed } from "./useElapsed";
 
@@ -34,8 +34,6 @@ export function TopBar() {
     const { theme, toggle } = useTheme();
     const elapsed = useElapsed(connected ? since : null);
 
-    const cameraFps = cameraFpsSummary((health?.adapter ?? adapter)?.streams);
-
     // Esc = 急停（须持租约；输入框 / 下拉聚焦时不抢键）
     useEffect(() => {
         if (!connected || !hasLease) return;
@@ -59,7 +57,7 @@ export function TopBar() {
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-l border-line pl-4">
                 <Stat label="robot" value={adapter?.name ?? health?.robot?.name ?? "—"} />
-                <Stat label="cam fps" value={cameraFps.value} title={cameraFps.title} />
+                <RatesMenu />
                 <Stat label="time" value={elapsed !== null ? fmtDuration(elapsed) : "—"} />
             </div>
 
