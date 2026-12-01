@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +13,13 @@ import {
     safeReturnTo,
     signIdentityHeaders,
 } from "./index.mjs";
+
+test("npm server commands load the repository env file", () => {
+    const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+
+    assert.equal(packageJson.scripts.server, "node --env-file-if-exists=../.env server/index.mjs");
+    assert.equal(packageJson.scripts.start, "npm run build && node --env-file-if-exists=../.env server/index.mjs");
+});
 
 test("runtime policy directory replaces built-in presets", (t) => {
     const directory = mkdtempSync(join(tmpdir(), "motrix-policy-presets-"));
@@ -34,7 +41,7 @@ test("built-in policy presets are used when the runtime directory is absent", ()
         loadPolicyPresets(missing)
             .map((preset) => preset.id)
             .sort(),
-        ["lerobot-remote-default", "openpi-default"]
+        ["lerobot-act-default", "openpi-default"]
     );
 });
 

@@ -8,7 +8,8 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "server": "node server/index.mjs",
+    "start": "npm run build && node --env-file-if-exists=../.env server/index.mjs",
+    "server": "node --env-file-if-exists=../.env server/index.mjs",
     "test:client": "node --experimental-strip-types --test src/*.test.mjs",
     "test:server": "node --test server/index.test.mjs"
   },
