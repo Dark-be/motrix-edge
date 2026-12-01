@@ -124,6 +124,7 @@ class _MitRobot:
 
     def __init__(self):
         self.commands = []
+        self.fail_joint = None
 
     def set_joint_limits_enabled(self, enabled):
         self.joint_limits_enabled = enabled
@@ -144,6 +145,8 @@ class _MitRobot:
         return True
 
     def move_mit(self, **command):
+        if command["joint_index"] == self.fail_joint:
+            raise OSError("MIT command failed")
         self.commands.append(command)
 
 
@@ -236,6 +239,7 @@ def test_piper_set_joint_returns_the_clipped_sdk_command(piper_modules):
     robot = _JointRobot()
     controller.robot = robot
     controller.ctrl_mode = "joint"
+    controller.last_tau_ff = np.ones(6)
     limits = controller_module._KINEMATICS.joint_limits
     requested = limits[:, 1] + 1.0
 
@@ -243,6 +247,7 @@ def test_piper_set_joint_returns_the_clipped_sdk_command(piper_modules):
 
     np.testing.assert_allclose(actual, limits[:, 1])
     np.testing.assert_allclose(robot.commands, [limits[:, 1]])
+    assert controller.last_tau_ff is None
 
 
 def test_piper_rejects_internal_non_finite_feedforward_before_sdk_call(piper_modules, monkeypatch):
@@ -271,6 +276,96 @@ def test_inactive_gravity_keeps_mit_profile_torque_reference(piper_modules):
     controller.set_joint(np.zeros(6))
 
     np.testing.assert_allclose([command["t_ff"] for command in controller.robot.commands], np.arange(1, 7) * 0.1)
+    np.testing.assert_allclose(controller.last_tau_ff, np.arange(1, 7) * 0.1)
+
+
+def test_piper_records_explicit_feedforward_only_after_complete_mit_command(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    controller.robot = _MitRobot()
+    expected = np.arange(6, dtype=np.float64) + 0.25
+
+    controller.set_joint(np.zeros(6), expected)
+
+    assert [command["joint_index"] for command in controller.robot.commands] == list(range(1, 7))
+    np.testing.assert_allclose([command["t_ff"] for command in controller.robot.commands], expected)
+    np.testing.assert_allclose(controller.last_tau_ff, expected)
+
+
+@pytest.mark.parametrize("method", ["set_pose", "set_position"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_pose_command_invalidates_recordable_feedforward(piper_modules, method, fail):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    controller.robot = _MitRobot()
+    controller.set_joint(np.zeros(6))
+    assert controller.tau_ff_valid
+
+    def move_p(values):
+        if fail:
+            raise OSError("pose failed")
+
+    controller.robot.move_p = move_p
+    if fail:
+        with pytest.raises(OSError, match="pose failed"):
+            getattr(controller, method)(np.zeros(6))
+    else:
+        getattr(controller, method)(np.zeros(6))
+        assert controller.last_tau_ff is None
+    assert not controller.tau_ff_valid
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "set_leader_mode",
+        "set_follower_mode",
+        "move_leader_to_home",
+        "restore_leader_drag_mode",
+        "emergency_stop",
+        "disconnect",
+    ],
+)
+@pytest.mark.parametrize("fail", [False, True])
+def test_mode_and_lifecycle_commands_invalidate_feedforward_before_sdk(piper_modules, method, fail):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    controller.robot = _MitRobot()
+    controller.set_joint(np.zeros(6))
+    assert controller.tau_ff_valid
+
+    def sdk_command():
+        assert not controller.tau_ff_valid
+        if fail:
+            raise OSError("SDK failed")
+
+    sdk_method = "electronic_emergency_stop" if method == "emergency_stop" else method
+    setattr(controller.robot, sdk_method, sdk_command)
+    if fail:
+        with pytest.raises(OSError, match="SDK failed"):
+            getattr(controller, method)()
+    else:
+        getattr(controller, method)()
+    assert not controller.tau_ff_valid
+
+
+def test_piper_preserves_previous_feedforward_when_mit_command_partially_fails(piper_modules):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    robot = _MitRobot()
+    controller.robot = robot
+    previous = np.arange(6, dtype=np.float64) + 0.25
+    controller.set_joint(np.zeros(6), previous)
+    robot.fail_joint = 3
+
+    with pytest.raises(OSError, match="MIT command failed"):
+        controller.set_joint(np.ones(6), np.arange(6, dtype=np.float64) + 1.25)
+
+    np.testing.assert_allclose(controller.last_tau_ff, previous)
+    assert controller.tau_ff_valid is False
+    robot.fail_joint = None
+    controller.set_joint(np.zeros(6), previous)
+    assert controller.tau_ff_valid is True
 
 
 @pytest.mark.parametrize(("key", "value"), [("alpha", float("nan")), ("alpha", -1.0), ("t_ff_limit", float("nan"))])
@@ -347,7 +442,7 @@ def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
     monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
     controller = controller_module.PiperController("test")
     controller._gravity_warned = "stale gravity warning"
-    controller._motor_state_error = "stale motor-state warning"
+    controller._motor_state_warning_at = 123.0
 
     # 旧公开契约的第 5 个位置参数是 mit_profile；新增 gravity 不能占掉这个位置。
     controller.connect("can0", "mit", "follower", controller_module.PiperFW.V188, selected)
@@ -355,12 +450,24 @@ def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
 
     assert controller.mit_profile.name == "capture"
     assert controller._gravity_warned is None
-    assert controller._motor_state_error is None
+    assert controller._motor_state_warning_at == float("-inf")
     # 四个字段全部进入 move_mit：只断言 kp 会漏掉 v_des / kd / t_ff 回落。
     assert [command["v_des"] for command in robot.commands] == [0.1 * (i + 1) for i in range(6)]
     assert [command["kp"] for command in robot.commands] == [float(i + 1) for i in range(6)]
     assert [command["kd"] for command in robot.commands] == [0.5 + i for i in range(6)]
     assert [command["t_ff"] for command in robot.commands] == [0.01 * (i + 1) for i in range(6)]
+
+
+def test_piper_connect_clears_stale_feedforward(piper_modules, monkeypatch):
+    controller_module, _ = piper_modules
+    robot = _MitRobot()
+    monkeypatch.setattr(controller_module.AgxArmFactory, "create_arm", lambda config: robot, raising=False)
+    controller = controller_module.PiperController("test")
+    controller.last_tau_ff = np.ones(6)
+
+    controller.connect(role="follower")
+
+    assert controller.last_tau_ff is None
 
 
 def test_piper_rejects_invalid_gravity_config_before_creating_sdk_arm(piper_modules, monkeypatch):
@@ -527,6 +634,89 @@ def test_motor_state_snapshot_reports_values_and_controller_read_interval(piper_
     assert snapshot.read_started_s == 10.0
     assert snapshot.read_finished_s == 10.006
     assert snapshot.read_duration_s == pytest.approx(0.006)
+
+
+@pytest.mark.parametrize("field", ["position", "velocity", "torque"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        np.asarray([complex(1, float("nan"))]),
+        [1.0, float("nan")],
+        [],
+        [[1.0]],
+        float("inf"),
+        "1",
+        True,
+        np.ma.array([1.0], mask=[True]),
+        np.ma.array(1.0, mask=True),
+        [np.ma.masked],
+    ],
+)
+def test_motor_state_snapshot_rejects_invalid_sdk_scalars(piper_modules, monkeypatch, field, value):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    warnings = []
+    monkeypatch.setattr(controller_module, "debug_print", lambda *args: warnings.append(args))
+    message = SimpleNamespace(position=1.0, velocity=2.0, torque=3.0)
+    setattr(message, field, value)
+    controller.robot = SimpleNamespace(get_motor_states=lambda _index: SimpleNamespace(msg=message))
+    assert controller.get_motor_telemetry_snapshot() is None
+    assert f"J1 {field}:" in warnings[0][1]
+
+
+@pytest.mark.parametrize("value", [1, 1.0, np.float32(1), [1.0], (1,), np.asarray(1.0), np.asarray([1.0])])
+@pytest.mark.parametrize("method", ["get_motor_state_snapshot", "get_motor_telemetry_snapshot"])
+def test_motor_state_snapshot_accepts_sdk_scalar_encodings(piper_modules, value, method):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    message = SimpleNamespace(position=value, velocity=value, torque=value)
+    controller.robot = SimpleNamespace(get_motor_states=lambda _index: SimpleNamespace(msg=message))
+    snapshot = getattr(controller, method)()
+    assert snapshot is not None
+    for values in (snapshot.q, snapshot.vel, snapshot.tau):
+        np.testing.assert_array_equal(values, np.ones(6))
+
+
+@pytest.mark.parametrize("value", [[[1.0]], [1.0, float("nan")], "1", True])
+@pytest.mark.parametrize("field", ["position", "velocity", "torque"])
+def test_recording_decoder_does_not_change_gravity_snapshot_behavior(piper_modules, value, field):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    message = SimpleNamespace(position=1.0, velocity=2.0, torque=3.0)
+    setattr(message, field, value)
+    controller.robot = SimpleNamespace(get_motor_states=lambda _index: SimpleNamespace(msg=message))
+    controller.gravity = SimpleNamespace(active=True, last_note=None, torque=lambda q: q * 2)
+    np.testing.assert_array_equal(controller._gravity_torque_ff(), np.full(6, 2.0))
+    assert controller.get_motor_telemetry_snapshot() is None
+    np.testing.assert_array_equal(controller._gravity_torque_ff(), np.full(6, 2.0))
+
+
+@pytest.mark.parametrize("method", ["get_motor_state_snapshot", "get_motor_telemetry_snapshot"])
+def test_motor_snapshot_warning_is_bounded_across_sdk_recovery(piper_modules, monkeypatch, method):
+    controller_module, _ = piper_modules
+    controller = controller_module.PiperController("test")
+    now = [0.0]
+    fail = [True]
+    warnings = []
+    monkeypatch.setattr(controller_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(controller_module, "debug_print", lambda *args: warnings.append(args))
+
+    def read_motor(index):
+        if fail[0]:
+            raise OSError(f"unavailable joint {index}")
+        return SimpleNamespace(msg=SimpleNamespace(position=1.0, velocity=2.0, torque=3.0))
+
+    controller.robot = SimpleNamespace(get_motor_states=read_motor)
+    for tick in range(500):
+        now[0] = tick / 100
+        fail[0] = tick % 2 == 0
+        snapshot = getattr(controller, method)()
+        assert (snapshot is None) == fail[0]
+    assert len(warnings) == 1
+    now[0] = 5.0
+    fail[0] = True
+    assert getattr(controller, method)() is None
+    assert len(warnings) == 2
 
 
 def test_motor_state_snapshot_turns_sdk_exception_into_missing_sample(piper_modules):

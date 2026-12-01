@@ -126,7 +126,7 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 | `can.bindings`           | `{USB 物理口 bus-info: "<角色>:<波特率>"}`（CAN 脚本后续 MR 起消费）                                                                                                                    |
 | `robot.name`             | 展示名 / discover 上报名（可选；缺省用机器人类 `NAME`）                                                                                                                                 |
 | `collector.save_dir`     | 每机数据目录（缺键 / `null` / 空串 / 全空白 → `./data`；其它类型报错）。档案只写这一个键也安全：采集配置按**键**补默认值（`type` 缺省 `act_mcap`），不会因为「段里没有 `type`」而起不来 |
-| `streams`                | 多频调度覆盖：`enabled`、控制/状态/主臂/预览频率、逐相机 profile 与录制缓冲。该段由运行时严格校验，未知键、非映射或非 bool 的 `enabled` 均在启动时报错                                  |
+| `streams`                | 运行时配置按键深合并。                                                                                                                                                                  |
 | `machine`（顶层）        | 档案名（写档工具默认 `default`），与文件名对齐即可                                                                                                                                      |
 
 档案名与机型配置名都只能是文件名（不含路径分隔符，不以 `-` 开头，不能是 `.` / `..`；`.yml` 后缀可省）：路径由它
@@ -178,8 +178,7 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 -   档案目前需手写（格式见上）：设备探测 + 交互填档工具在后续 MR 提供，本层不承担。
 -   **未知键通常静默合并**：档案里写错段名 / 键名（`robots:`、`robot: {port: …}`、
     `collector.save_dirx`）不会在深合并阶段报错；下游若没有自己的严格 schema，就会按白名单忽略它。
-    `streams` 是例外：运行时会拒绝该段及其 `recording` / `cameras` / profile 内的未知键，避免频率笔误
-    静默回落。其它段排障时仍需先核对上表键名。
+    排障时仍需先核对上表键名。
 -   **machine 行的两种「无档案」**：`（无档案 → 按机型默认）` 表示压根没给档案名；若
     `$MOTRIX_ROBOT_PIPELINE_MACHINE` 给了名字却没有这份档案，server 静默不叠加，清单会把那个名字
     一并打出来（`…；MOTRIX_ROBOT_PIPELINE_MACHINE=<名> 未匹配，已忽略`）——这是「以为加载了档案」最

@@ -36,6 +36,10 @@ robot:
     t_ff_limit: 16.0 # 单关节前馈上限（N·m）：固件硬限幅 ±16，这里只能收紧
     params: gravity/piper_6dof.json # 缺省参数（随包那份；换机械臂类型、运动学模型或负载后必须重标）
 
+streams:
+  motor:
+    enabled: true # joint velocity / measured torque / submitted tau_ff，仅录制
+
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:
   type: act_mcap # 采集器类型：act_mcap（act_hdf5 暂不可用）

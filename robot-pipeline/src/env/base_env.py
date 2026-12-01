@@ -63,6 +63,7 @@ from collector.mcap_collector import DEFAULT_SAVE_DIR
 from robot.base_robot import BaseRobot, CameraReadError
 from streams import MultiStreamRecorder
 from utils.data_handler import debug_print
+from utils.recording_contract import RECORDING_ONLY_KEYS
 
 from motrix_edge.adapter.http_contract import MOTION_REPLY_TIMEOUT
 
@@ -125,11 +126,13 @@ class BaseEnv:
         "leader_read_hz",
         "observation_hz",
         "recording",
+        "motor",
         "cameras",
     }
     _CAMERA_KEYS = {"profiles"}
     _PROFILE_KEYS = {"width", "height", "stream_fps", "read_hz"}
     _RECORDING_KEYS = {"buffer_seconds"}
+    _MOTOR_KEYS = {"enabled"}
 
     def __init__(self, robot, capture_config: dict | None = None, stream_config: dict | None = None):
         self.robot = robot
@@ -159,6 +162,10 @@ class BaseEnv:
         configure_cameras = getattr(self.robot, "configure_camera_profiles", None)
         if self.multirate and callable(configure_cameras):
             configure_cameras(self._camera_profiles)
+        motor_config = self.stream_config.get("motor", {})
+        configure_motor = getattr(self.robot, "configure_motor_telemetry", None)
+        if callable(configure_motor):
+            configure_motor(motor_config.get("enabled", False))
         self._running = False
         self._stop_incomplete = False
         self._control_thread: threading.Thread | None = None
@@ -225,7 +232,7 @@ class BaseEnv:
             )
         set_state_layout = getattr(self._collector, "set_state_layout", None)
         if set_state_layout is not None:
-            set_state_layout(self.robot.state_layout())
+            set_state_layout(self.robot.recording_layout())
         self._recorder = MultiStreamRecorder(
             self._collector,
             capacities=capacities,
@@ -301,6 +308,11 @@ class BaseEnv:
         if "buffer_seconds" in recording:
             cls._positive_number(recording["buffer_seconds"], "recording.buffer_seconds")
 
+        motor = cls._mapping(config["motor"], "streams.motor") if "motor" in config else {}
+        cls._reject_unknown_keys(motor, cls._MOTOR_KEYS, "streams.motor")
+        if "enabled" in motor and not isinstance(motor["enabled"], bool):
+            raise ValueError("streams.motor.enabled must be a bool")
+
         cameras = cls._mapping(config["cameras"], "streams.cameras") if "cameras" in config else {}
         cls._reject_unknown_keys(cameras, cls._CAMERA_KEYS, "streams.cameras")
         profiles = cls._mapping(cameras["profiles"], "streams.cameras.profiles") if "profiles" in cameras else {}
@@ -324,6 +336,8 @@ class BaseEnv:
         normalized["enabled"] = enabled
         if "recording" in config:
             normalized["recording"] = recording
+        if "motor" in config:
+            normalized["motor"] = motor
         if "cameras" in config:
             normalized["cameras"] = dict(cameras)
             if "profiles" in cameras:
@@ -593,11 +607,13 @@ class BaseEnv:
         ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）。已落盘的
         ``meta.recording`` 摘要从 meta 视图过滤，当前 writer 诊断单独以顶层 ``recording`` 上报，
         避免上一 episode 摘要与当前运行态混淆。本端点同时**合并**原 ``data_status`` 的数据目录。
+        仅录制的 ``signal_layouts`` 留在 episode JSON，不向在线状态透传。
         """
         meta = self._recorder.meta or {}
         # The persisted previous-episode summary remains in the JSON sidecar. The HTTP status uses
         # recorder.status() below for the current writer and filters the duplicate stale meta view.
         meta.pop("recording", None)
+        meta.pop("signal_layouts", None)
         return {
             "running": self.capturing,
             "meta": meta,
@@ -631,6 +647,8 @@ class BaseEnv:
             return
         if self._stop_incomplete:
             raise RuntimeError("Previous stop did not complete; retry stop() before start()")
+        self.robot.invalidate_motion_state()
+        self.observation = {}
         self.robot.connect()
         self._inject_control_layout()  # 控制配置在 connect() 后才定型（重力前馈此时装载）
         with self._camera_lock:
@@ -1186,12 +1204,12 @@ class BaseEnv:
     def step_observe(self):
         """观测拍：组装最新状态/帧 → 更新预览副本 → 帧回调，并管理 episode 生命周期。
 
-        ``robot.build_observation()`` 只在本方法调用；帧回调（如共享内存发布）读
+        兼容模式调用 ``robot.build_observation_pair()``，多频模式只组装公开预览；帧回调读
         ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
         本拍无观测；正常控制更新期间继续使用上一份完整快照。若取帧完成时缓存仍因并发失败而
         处于失效状态，本拍观测会被丢弃；当前不检测无异常的控制停滞。
 
-        观测帧的 ``timestamp`` 由 ``build_observation()``（本线程）在打帧时写入，故帧时刻反映
+        观测帧的 ``timestamp`` 由机器人观测组装（本线程）在打帧时写入，故帧时刻反映
         观测节奏（``OBS_HZ``），不是控制拍的机械臂采样时刻。
         """
         self._drain_capture_commands()
@@ -1212,7 +1230,10 @@ class BaseEnv:
                     return
                 frames = dict(self._camera_frames)
         try:
-            observation = self.robot.build_observation(frames) if self.multirate else self.robot.build_observation()
+            if self.multirate:
+                observation = self.robot.build_observation(frames)
+            else:
+                observation, recording_observation = self.robot.build_observation_pair()
         except CameraReadError as exc:
             if not self.multirate:
                 with self._camera_lock:
@@ -1248,33 +1269,31 @@ class BaseEnv:
             self._observe_prev_t = observation_now
         if self.on_frame is not None:
             self.on_frame(self.observation)
-        self._update_capture()
+        if not self.multirate:
+            self._update_capture(recording_observation)
 
-    def _update_capture(self):
-        """capturing=True 时记录当前有效观测。
+    def _update_capture(self, recording_observation: dict):
+        """兼容模式下 capturing=True 时记录当前完整观测。
 
         ⚠️ 采集开关在同一拍**开头**（``_drain_capture_commands``）统一生效：同一拍内 drain 到
         ``capture_start`` + ``capture_end``（``capturing`` 先真后假、``_episode_open`` 从未置位）
         → **不产出任何文件**。兼容调度在相邻两拍分别生效时只接收 start
-        拍的一份完整观测；多频调度在 admission 开启期间独立接收状态与相机事件，
-        数量不由预览循环拍数决定。
+        拍的一份完整观测。
 
-        多频模式在观测拍处理 start 命令后立即启动 recorder，状态/图像由各生产线程独立入队；
-        兼容模式仍在首个完整观测到来时启动；优先沿用 collector 的整帧 ``collect()`` 契约，
+        首个完整观测到来时启动 recorder；优先沿用 collector 的整帧 ``collect()`` 契约，
         只有 split-only collector 才把它拆成 state 与 image 两个事件。
         writer 排空队列并独占 episode 数据写入，生产线程不会等待磁盘写入。
         """
         if not self.capturing:
             return
-        # Keep direct step/update callers compatible; step_observe starts earlier so multirate
-        # producers do not wait for a complete preview frame.
         self._start_capture_if_needed()
-        if not self.multirate:
-            if self._recorder_split_events:
-                self._recorder.publish_state(self.robot.state_observation(self.observation))
-                self._recorder.publish_image(self.observation)
-            else:
-                self._recorder.publish_state(self.observation)
+        if self._recorder_split_events:
+            self._recorder.publish_state(self.robot.state_observation(recording_observation))
+            self._recorder.publish_image(
+                {key: value for key, value in recording_observation.items() if key not in RECORDING_ONLY_KEYS}
+            )
+        else:
+            self._recorder.publish_state(recording_observation)
 
     def _start_capture_if_needed(self) -> None:
         """Start admission once per requested episode, independently of preview readiness."""

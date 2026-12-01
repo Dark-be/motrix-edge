@@ -320,6 +320,8 @@ streams:
     enabled: true
     control_hz: 100
     follower_state_hz: 100
+    motor:
+        enabled: true # 可选电机遥测录制
     leader_read_hz: 30
     recording:
         buffer_seconds: 1.0
@@ -330,8 +332,8 @@ streams:
             cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
 ```
 
-`streams` 是运行时严格 schema：`enabled` 只能是 bool，段及其 `recording` / `cameras` / 逐相机 profile
-拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
+`streams` 是运行时严格 schema：`enabled` 和 `motor.enabled` 只能是 bool，段及其 `motor` / `recording` /
+`cameras` / 逐相机 profile 拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
 不会静默回退兼容频率。
 未启用时不下发相机 profile，RealSense 保持兼容路径的 JPEG 输出。
 
@@ -340,11 +342,11 @@ streams:
     = 每臂「值 + 夹爪」交错）/ `action`（**实际执行向量**，同维同布局）用
     `std_msgs/msg/Float64MultiArray`，`observations/images/<cam>` 用
     `sensor_msgs/msg/CompressedImage`（JPEG）。qpos 与 action 作为一个 state 事件原子入队和写入；
-    两条消息使用相同 sequence，任一写入失败都会使当前 episode 失效并删除本轮产物。
+    二者使用相同 sequence，任一写入失败都会使当前 episode 失效并删除本轮产物。
     每路相机独立读取并入队，不能把预览观测的组合节奏当成录制节奏。
 
--   队列拓扑、容量计算、满队列与停机语义以
-    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「录制队列与落盘边界」为单一事实来源。
+-   队列拓扑、容量、满队列与停机语义见
+    [录制队列与落盘边界](../wiki/design/robot_pipeline_runtime.md#录制队列与落盘边界)。
 -   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
     线程重复编码。
 -   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。
@@ -395,10 +397,11 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
     （采集开始时间，ISO）以及 recorder 的 `recording` 摘要（`started_ns` /
     `stopped_ns`、各流 accepted/dropped、data_loss、errors、cancelled；`accepted.meta` 表示本轮已接收
     的元信息更新次数）。
+-   上方 JSON 仅列常用字段。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge
     侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
     在采集开始前或采集中同步均可；结束写 JSON 时附加。`recording` 是 recorder 保留字段，不能用作
-    自定义同步字段。
+    自定义同步字段；`signal_layouts` 也由机器人录制布局生成，不用于自定义同步。
 
 ## 位姿与作用域动作
 

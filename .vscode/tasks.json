@@ -26,19 +26,8 @@
     {
       "label": "Add Header",
       "type": "shell",
-      "command": "npx",
-      "args": [
-        "unified-ci",
-        "add-header",
-        "--replace",
-        "--ignore",
-        ".prettierignore",
-        "--extensions",
-        "py,pyi",
-        "--comment",
-        "\"#\""
-      ],
-      "dependsOn": ["NPM Install"],
+      "command": "npm",
+      "args": ["run", "add-header"],
       "options": {
         "statusbar": {
           "hide": true
@@ -48,9 +37,8 @@
     {
       "label": "Prettier",
       "type": "shell",
-      "command": "npx",
-      "args": ["prettier", "-w", "."],
-      "dependsOn": ["NPM Install"],
+      "command": "node",
+      "args": ["./node_modules/prettier/bin-prettier.js", "-w", "."],
       "options": {
         "statusbar": {
           "hide": true
@@ -72,10 +60,10 @@
       }
     },
     {
-      "label": "NPM Install",
+      "label": "NPM CI",
       "type": "shell",
       "command": "npm",
-      "args": ["install", "--ignore-scripts"],
+      "args": ["ci", "--include=dev", "--ignore-scripts"],
       "options": {
         "statusbar": {
           "hide": true

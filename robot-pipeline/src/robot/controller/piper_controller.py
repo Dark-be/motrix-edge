@@ -20,6 +20,7 @@ import numpy as np
 from config import resolve_config_file
 from pyAgxArm import AgxArmFactory, ArmModel, PiperFW, create_agx_arm_config
 from utils.data_handler import debug_print, set_log_level
+from utils.recording_contract import recording_real_array
 
 from robot.dynamics.gravity import (
     DEFAULT_ALPHA,
@@ -40,8 +41,19 @@ _KINEMATICS = PiperKinematics()
 
 
 def _scalar(value) -> float:
-    """取标量（SDK 个别字段是长度 1 的序列；统一成 ``float``）。"""
+    """保留控制/标定路径的 SDK 标量解码约定。"""
     return float(np.asarray(value, dtype=np.float64).reshape(-1)[0])
+
+
+def _recording_scalar(value) -> float:
+    """接收 SDK 的实数标量或一维单元素序列，拒绝有损转换。"""
+    values = recording_real_array(value)
+    if values.shape not in ((), (1,)):
+        raise ValueError("motor state field must be a real scalar or one-element vector")
+    result = float(values.item())
+    if not np.isfinite(result):
+        raise ValueError("motor state field must be finite")
+    return result
 
 
 class MotorStateSnapshot(NamedTuple):
@@ -115,7 +127,9 @@ class PiperController(ArmController):
         # 重力前馈（可选，缺省 None = 纯位置环）：装载见 enable_gravity_compensation()
         self.gravity: GravityCompensator | None = None
         self._gravity_warned: str | None = None  # 前馈降级 / 限幅告警去重（同一原因只打一条）
-        self._motor_state_error: str | None = None
+        self._motor_state_warning_at = float("-inf")
+        self.last_tau_ff: np.ndarray | None = None
+        self.tau_ff_valid = False
 
     def connect(
         self,
@@ -138,7 +152,9 @@ class PiperController(ArmController):
         # 而不是在 follower 已切模式并使能后才抛异常。未配置时也清掉旧状态，避免重连沿用前次前馈。
         self.gravity = None
         self._gravity_warned = None
-        self._motor_state_error = None
+        self._motor_state_warning_at = float("-inf")
+        self.last_tau_ff = None
+        self.tau_ff_valid = False
         if gravity is not None and role == "follower":
             self.enable_gravity_compensation(gravity)
 
@@ -172,6 +188,7 @@ class PiperController(ArmController):
     def set_leader_mode(self):
         """切换为 Leader（主臂）模式：之后用 get_leader_joint_angles() 读取主臂关节。"""
         self._require_role_switchable()
+        self.tau_ff_valid = False
         self.robot.set_leader_mode()
         self.role = "leader"
         debug_print(self.name, f"Piper on port {self.port} switched to leader mode", "INFO")
@@ -180,6 +197,7 @@ class PiperController(ArmController):
     def set_follower_mode(self):
         """切换为 Follower（从臂）模式：接收总线上 Leader（主臂）的角度用于跟随。"""
         self._require_role_switchable()
+        self.tau_ff_valid = False
         self.robot.set_follower_mode()
         self.role = "follower"
         debug_print(self.name, f"Piper on port {self.port} switched to follower mode", "INFO")
@@ -195,12 +213,14 @@ class PiperController(ArmController):
     @_require_robot
     def move_leader_to_home(self):
         self._require_writable_connection()
+        self.tau_ff_valid = False
         self.robot.move_leader_to_home()
         debug_print(self.name, "Leader moving to home (0 point)", "INFO")
 
     @_require_robot
     def restore_leader_drag_mode(self):
         self._require_writable_connection()
+        self.tau_ff_valid = False
         self.robot.restore_leader_drag_mode()
         debug_print(self.name, "Leader restored to zero-gravity drag mode", "INFO")
 
@@ -216,6 +236,7 @@ class PiperController(ArmController):
         return self.robot.get_arm_status()
 
     def disconnect(self):
+        self.tau_ff_valid = False
         if self.robot is not None:
             robot = self.robot
             robot.disconnect()
@@ -249,12 +270,16 @@ class PiperController(ArmController):
     def get_motor_state_snapshot(self) -> MotorStateSnapshot | None:
         """组装一次 6 关节实测 ``q`` / ``vel`` / ``tau``；任一关节拿不到 → ``None``。
 
-        读的是 SDK 后台读取线程已解析好的**缓存帧**（``connect(start_read_thread=True)``），
-        不是请求 / 应答——所以可以在控制拍里每拍取（``get_motor_states(i).msg.torque``，i 从 1 起）。
-        SDK 没有在本项目中暴露六关节原子帧或各帧时间戳，因此这里只保证六次缓存读取均成功，
-        并用单调时钟记录整个读取区间；不会把它宣称为硬件同拍。重力前馈与后续力矩观测都应
-        复用这个控制器边界，标定脚本也不再自己访问 SDK。
+        读取 SDK 缓存，返回六次读取的单调时钟区间；不保证硬件原子同拍。
         """
+        return self._read_motor_state_snapshot(_scalar)
+
+    @_require_robot
+    def get_motor_telemetry_snapshot(self) -> MotorStateSnapshot | None:
+        """录制专用严格解码；不改变重力/标定快照的兼容行为。"""
+        return self._read_motor_state_snapshot(_recording_scalar)
+
+    def _read_motor_state_snapshot(self, decode) -> MotorStateSnapshot | None:
         q = np.zeros(6, dtype=np.float64)
         vel = np.zeros(6, dtype=np.float64)
         tau = np.zeros(6, dtype=np.float64)
@@ -264,19 +289,21 @@ class PiperController(ArmController):
                 state = self.robot.get_motor_states(index + 1)
                 if state is None:
                     raise RuntimeError(f"J{index + 1} state unavailable")
-                q[index] = _scalar(state.msg.position)
-                vel[index] = _scalar(state.msg.velocity)
-                tau[index] = _scalar(state.msg.torque)
+                for field, values in (("position", q), ("velocity", vel), ("torque", tau)):
+                    try:
+                        values[index] = decode(getattr(state.msg, field))
+                    except Exception as exc:  # noqa: BLE001 SDK 帧字段异常同样属于单拍读失败
+                        raise ValueError(f"J{index + 1} {field}: {exc}") from exc
             if not all(np.all(np.isfinite(values)) for values in (q, vel, tau)):
                 raise ValueError("motor state contains non-finite values")
         except Exception as exc:  # noqa: BLE001 SDK / 缓存帧异常属于可恢复的单拍读失败
             reason = str(exc) or exc.__class__.__name__
-            if reason != self._motor_state_error:
-                self._motor_state_error = reason
+            now = time.monotonic()
+            if now - self._motor_state_warning_at >= 5.0:
+                self._motor_state_warning_at = now
                 debug_print(self.name, f"Failed to read motor states: {reason}", "WARNING")
             return None
         read_finished_s = time.monotonic()
-        self._motor_state_error = None
         return MotorStateSnapshot(
             q=q,
             vel=vel,
@@ -330,7 +357,9 @@ class PiperController(ArmController):
         values = np.asarray(pose, dtype=np.float64).reshape(-1)
         if values.size != 6 or not np.all(np.isfinite(values)):
             raise ValueError(f"{self.name}: pose must contain six finite values in metres/radians")
+        self.tau_ff_valid = False
         self.robot.move_p(values.tolist())
+        self.last_tau_ff = None
         debug_print(self.name, f"set pose to {values}", "DEBUG")
 
     def set_position(self, position: np.ndarray) -> None:
@@ -394,6 +423,14 @@ class PiperController(ArmController):
             self._limit_warned = None  # 回到限位内：下次超限重新告警一条
 
         if self.ctrl_mode == "mit":
+            effective_tau_ff = np.asarray(
+                [
+                    params.t_ref if torque_ff is None else float(torque_ff[i])
+                    for i, params in enumerate(self.mit_profile.joints)
+                ],
+                dtype=np.float64,
+            )
+            self.tau_ff_valid = False
             for i in range(6):
                 params = self.mit_profile.joints[i]
                 self.robot.move_mit(
@@ -402,10 +439,14 @@ class PiperController(ArmController):
                     v_des=params.vel_ref,
                     kp=params.kp,
                     kd=params.kd,
-                    t_ff=params.t_ref if torque_ff is None else float(torque_ff[i]),
+                    t_ff=float(effective_tau_ff[i]),
                 )
+            self.last_tau_ff = effective_tau_ff.copy()
+            self.tau_ff_valid = True
         elif self.ctrl_mode == "joint":
+            self.tau_ff_valid = False
             self.robot.move_j(joint.tolist())
+            self.last_tau_ff = None
         else:
             raise RuntimeError(f"{self.name}: unsupported control mode {self.ctrl_mode!r}")
 
@@ -575,6 +616,7 @@ class PiperController(ArmController):
     @_require_robot
     def emergency_stop(self):
         """硬件急停（断电 e-stop）：安全例外，observer 也允许触发；当前无调用方，保留待后续接入。"""
+        self.tau_ff_valid = False
         self.robot.electronic_emergency_stop()
 
 

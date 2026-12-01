@@ -17,6 +17,7 @@
 import json
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import collector.mcap_collector as collector_module
@@ -28,6 +29,7 @@ import streams.recording as recording_module
 from collector.mcap_collector import ActMcapCollector
 from mcap_ros2.reader import read_ros2_messages
 from streams.recording import MultiStreamRecorder
+from utils.recording_contract import recording_real_array
 
 
 class Collector:
@@ -771,6 +773,263 @@ def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
         assert decoded.shape == (480, 640, 3)
 
 
+def test_mcap_records_motor_telemetry_with_state_time_and_layout(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    signal_layouts = {
+        topic: {"space": space, "unit": unit, "dims": [{"index": 0, "arm": "left", "kind": space, "name": "j1"}]}
+        for topic, space, unit in (
+            ("observations/joint_velocity", "joint_velocity", "rad/s"),
+            ("observations/torque", "joint_torque", "N·m"),
+            ("observations/tau_ff", "joint_torque_feedforward", "N·m"),
+        )
+    }
+    collector.set_state_layout(
+        {
+            "state_layout": "joint+gripper",
+            "state_dims": [{"index": 0}],
+            "action_layout": "joint+gripper",
+            "action_dims": [{"index": 0}],
+            "signal_layouts": signal_layouts,
+        }
+    )
+    collector.start()
+    stamp_ns = time.time_ns()
+    collector.collect_state(
+        {
+            "observations/qpos": np.asarray([1.0]),
+            "action": np.asarray([2.0]),
+            "observations/joint_velocity": np.asarray([3.0]),
+            "observations/torque": np.asarray([4.0]),
+            "observations/tau_ff": np.asarray([5.0]),
+            "timestamps_ns": {"observations/qpos": stamp_ns, "action": stamp_ns},
+            "timestamp_metadata": {topic: {"capture_start_ns": stamp_ns} for topic in ("observations/qpos", "action")},
+        }
+    )
+    path = collector.finish()
+
+    messages = list(read_ros2_messages(path))
+    assert {message.channel.topic for message in messages} == {
+        "observations/qpos",
+        "action",
+        *signal_layouts,
+    }
+    assert {message.log_time_ns for message in messages} == {stamp_ns}
+    assert {message.publish_time_ns for message in messages} == {stamp_ns}
+    assert {message.sequence_count for message in messages} == {0}
+    assert {message.channel.topic: list(message.ros_msg.data) for message in messages} == {
+        "observations/qpos": [1.0],
+        "action": [2.0],
+        "observations/joint_velocity": [3.0],
+        "observations/torque": [4.0],
+        "observations/tau_ff": [5.0],
+    }
+    metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert metadata["signal_layouts"] == signal_layouts
+
+
+@pytest.mark.parametrize("layouts", [{}, {"signal_layouts": {}}])
+def test_mcap_rejects_empty_telemetry_without_layout_before_writing(tmp_path, monkeypatch, layouts):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.set_state_layout(layouts)
+    collector.start()
+    writes = []
+    monkeypatch.setattr(collector._writer, "write_message", lambda **kwargs: writes.append(kwargs))
+    with pytest.raises(ValueError, match="non-empty declared layout"):
+        collector.collect_state(
+            {
+                "observations/qpos": [1.0],
+                "action": [2.0],
+                "observations/joint_velocity": [],
+                "observations/torque": [],
+                "observations/tau_ff": [],
+            }
+        )
+    assert writes == []
+    collector.cancel()
+
+
+def test_declared_telemetry_layout_does_not_imply_messages(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    layouts = {
+        key: {"dims": [{"index": 0}]}
+        for key in ("observations/joint_velocity", "observations/torque", "observations/tau_ff")
+    }
+    collector.set_state_layout({"signal_layouts": layouts})
+    collector.start()
+    collector.collect_state({"observations/qpos": [1.0], "action": [2.0]})
+    path = collector.finish()
+    assert {message.channel.topic for message in read_ros2_messages(path)} == {"observations/qpos", "action"}
+    assert json.loads(path.with_suffix(".json").read_text())["signal_layouts"] == layouts
+
+
+@pytest.mark.parametrize(
+    "present_keys",
+    [
+        ("observations/joint_velocity",),
+        ("observations/torque",),
+        ("observations/tau_ff",),
+        ("observations/joint_velocity", "observations/torque"),
+        ("observations/joint_velocity", "observations/tau_ff"),
+        ("observations/torque", "observations/tau_ff"),
+    ],
+)
+def test_mcap_rejects_every_partial_motor_telemetry_group_before_writing(tmp_path, monkeypatch, present_keys):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.start()
+    write_calls = []
+    monkeypatch.setattr(collector._writer, "write_message", lambda **kwargs: write_calls.append(kwargs))
+    observation = {
+        "observations/qpos": np.asarray([1.0]),
+        "action": np.asarray([2.0]),
+        **{key: np.asarray([3.0]) for key in present_keys},
+    }
+
+    with pytest.raises(ValueError, match="motor telemetry must provide all three signals"):
+        collector.collect_state(observation)
+
+    assert write_calls == []
+    assert collector.meta["frames"] == 0
+    collector.cancel()
+
+
+@pytest.mark.parametrize(
+    ("signal", "message"),
+    [
+        (np.asarray([3.0]), "dim 1 != declared 2"),
+        (np.asarray([3.0, np.nan]), "contains non-finite values"),
+        (np.asarray([[3.0, 4.0]]), "must be a one-dimensional vector"),
+        (np.asarray([complex(3, float("nan")), 4]), "must contain real values"),
+        (np.asarray([3 + 2j, 4]), "must contain real values"),
+        (np.asarray([True, False]), "must contain real values"),
+        (np.asarray(["3", "4"]), "must contain real values"),
+        (np.asarray([3, 4], dtype=object), "must contain real values"),
+        ([True, 2.5], "must contain real values"),
+        ((2.5, np.bool_(False)), "must contain real values"),
+        (np.ma.array([3.0, 4.0], mask=[False, True]), "must contain real values"),
+        ([3.0, np.ma.masked], "must contain real values"),
+        (deque([True, 2.5]), "must contain real values"),
+        (deque([3.0, 4.0]), "must contain real values"),
+    ],
+)
+@pytest.mark.parametrize("key", ["observations/joint_velocity", "observations/torque", "observations/tau_ff"])
+def test_mcap_rejects_invalid_motor_telemetry_before_writing(tmp_path, monkeypatch, signal, message, key):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.set_state_layout(
+        {
+            "signal_layouts": {
+                key: {"dims": [{"index": 0}, {"index": 1}]}
+                for key in (
+                    "observations/joint_velocity",
+                    "observations/torque",
+                    "observations/tau_ff",
+                )
+            }
+        }
+    )
+    collector.start()
+    write_calls = []
+    monkeypatch.setattr(collector._writer, "write_message", lambda **kwargs: write_calls.append(kwargs))
+
+    with pytest.raises(ValueError, match=message):
+        collector.collect_state(
+            {
+                "observations/qpos": np.asarray([1.0]),
+                "action": np.asarray([2.0]),
+                "observations/joint_velocity": np.asarray([3.0, 4.0]),
+                "observations/torque": np.asarray([4.0, 5.0]),
+                "observations/tau_ff": np.asarray([6.0, 7.0]),
+                key: signal,
+            }
+        )
+
+    assert write_calls == []
+    assert collector.meta["frames"] == 0
+    collector.cancel()
+
+
+@pytest.mark.parametrize(
+    "dims",
+    ["ab", {"0": {}, "1": {}}, ["a", "b"], [{"index": False}, {"index": 1}], [{"index": 1}, {"index": 0}], [{}, {}]],
+)
+def test_mcap_rejects_malformed_motor_dimensions_before_any_write(tmp_path, monkeypatch, dims):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    keys = ("observations/joint_velocity", "observations/torque", "observations/tau_ff")
+    collector.set_state_layout({"signal_layouts": {key: {"dims": dims} for key in keys}})
+    collector.start()
+    writes = []
+    monkeypatch.setattr(collector._writer, "write_message", lambda **kwargs: writes.append(kwargs))
+    try:
+        with pytest.raises(ValueError, match="ordered list of indexed dimension objects"):
+            collector.collect_state({"observations/qpos": [1.0], "action": [2.0], **{key: [3.0, 4.0] for key in keys}})
+        assert writes == []
+        assert collector.meta["frames"] == 0
+    finally:
+        collector.cancel()
+
+
+def test_mcap_rejects_inconsistent_motor_joint_counts_before_writing(tmp_path, monkeypatch):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    signals = {
+        "observations/joint_velocity": [1.0],
+        "observations/torque": [2.0, 3.0],
+        "observations/tau_ff": [4.0, 5.0],
+    }
+    collector.set_state_layout(
+        {"signal_layouts": {key: {"dims": [{"index": i} for i in range(len(value))]} for key, value in signals.items()}}
+    )
+    collector.start()
+    writes = []
+    monkeypatch.setattr(collector._writer, "write_message", lambda **kwargs: writes.append(kwargs))
+    try:
+        with pytest.raises(ValueError, match="same joint count"):
+            collector.collect_state({"observations/qpos": [0.0], "action": [0.0], **signals})
+        assert writes == []
+    finally:
+        collector.cancel()
+
+
+def test_motor_telemetry_write_failure_invalidates_and_discards_episode(tmp_path, monkeypatch):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.set_state_layout(
+        {
+            "signal_layouts": {
+                key: {"dims": [{"index": 0}]}
+                for key in (
+                    "observations/joint_velocity",
+                    "observations/torque",
+                    "observations/tau_ff",
+                )
+            }
+        }
+    )
+    collector.start()
+    writer = collector._writer
+    original_write = writer.write_message
+
+    def fail_torque_write(**kwargs):
+        if kwargs["topic"] == "observations/torque":
+            raise OSError("torque write failed")
+        return original_write(**kwargs)
+
+    monkeypatch.setattr(writer, "write_message", fail_torque_write)
+    with pytest.raises(OSError, match="torque write failed"):
+        collector.collect_state(
+            {
+                "observations/qpos": np.asarray([1.0]),
+                "action": np.asarray([2.0]),
+                "observations/joint_velocity": np.asarray([3.0]),
+                "observations/torque": np.asarray([4.0]),
+                "observations/tau_ff": np.asarray([5.0]),
+            }
+        )
+
+    monkeypatch.setattr(writer, "write_message", original_write)
+    with pytest.raises(RuntimeError, match="episode is unusable after a state write failure"):
+        collector.collect_state({"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0])})
+    assert collector.finish() is None
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_raw_rgb_encoding_uses_configured_jpeg_quality(tmp_path, monkeypatch):
     collector = ActMcapCollector({"save_dir": str(tmp_path), "jpeg_quality": 37})
     encoded = np.asarray([1, 2, 3], dtype=np.uint8)
@@ -918,6 +1177,17 @@ def test_invalid_payload_does_not_extend_episode_time_range(tmp_path):
 
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     assert metadata["duration"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "value", [[1, 2.5], (np.int32(1), np.float32(2.5)), np.array([1.0, 2.5]), np.ma.array([1.0, 2.5], mask=False)]
+)
+def test_recording_real_array_preserves_valid_numeric_vectors(value):
+    result = recording_real_array(value)
+    np.testing.assert_array_equal(result, [1.0, 2.5])
+    assert result.shape == (2,)
+    if np.ma.isMaskedArray(value):
+        assert not np.ma.is_masked(result)
 
 
 def test_episode_duration_uses_timestamp_range_instead_of_write_order(tmp_path):

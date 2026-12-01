@@ -14,14 +14,18 @@
 
 """BaseRobot 观测组装契约。"""
 
+import json
 import threading
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from collector.mcap_collector import ActMcapCollector
 from env import base_env as env_module
 from env.base_env import BaseEnv
 from fastapi.testclient import TestClient
+from mcap_ros2.reader import read_ros2_messages
+from robot import base_robot as robot_module
 from robot.base_robot import BaseRobot, CameraReadError
 from robot.test_robot import TestRobot as VirtualTestRobot
 from server.contract_server import _robot_action_dims, _robot_observation_keys, _ShmPublisher, create_app
@@ -154,6 +158,43 @@ class _StateController:
 
     def get_gripper(self):
         return self.gripper
+
+
+class _MotorController(_StateController):
+    def __init__(self, *, offset=0.0):
+        super().__init__(np.asarray([1.0, 2.0]) + offset, np.asarray([0.5]))
+        self.ctrl_mode = "mit"
+        self.last_tau_ff = np.asarray([0.3, 0.4]) + offset
+        self.tau_ff_valid = True
+        self.snapshot = SimpleNamespace(
+            vel=np.asarray([0.1, 0.2]) + offset,
+            tau=np.asarray([0.6, 0.7]) + offset,
+        )
+        self.snapshot_calls = 0
+
+    def get_motor_telemetry_snapshot(self):
+        self.snapshot_calls += 1
+        return self.snapshot
+
+
+class _MotorRobot(_ControllerBackedRobot):
+    def __init__(self):
+        super().__init__({"init_joint": [0.0, 0.0], "init_gripper": [0.0]})
+        self.left_arm = _MotorController()
+        self.controllers = {"left_arm": self.left_arm}
+
+
+class _DualMotorRobot(_ControllerBackedRobot):
+    JOINT = 4
+    GRIPPER = 2
+    ARM_NAMES = ("left", "right")
+    ARM_CONTROLLERS = {"left": "left_arm", "right": "right_arm"}
+
+    def __init__(self):
+        super().__init__({"init_joint": [0.0] * self.JOINT, "init_gripper": [0.0] * self.GRIPPER})
+        self.left_arm = _MotorController(offset=0.0)
+        self.right_arm = _MotorController(offset=10.0)
+        self.controllers = {"left_arm": self.left_arm, "right_arm": self.right_arm}
 
 
 @pytest.mark.parametrize("sample_event", [False, True])
@@ -331,6 +372,329 @@ def test_test_robot_compatibility_read_preserves_failing_camera_name():
     assert isinstance(raised.value.cause, OSError)
 
 
+def test_motor_telemetry_is_recorded_but_excluded_from_public_observation():
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+
+    state = robot.sample_state()
+    observation, recording = robot.build_observation_pair()
+
+    assert recording is not None
+    np.testing.assert_allclose(state[robot.KEY_JOINT_VELOCITY], [0.1, 0.2])
+    np.testing.assert_allclose(state[robot.KEY_TORQUE], [0.6, 0.7])
+    np.testing.assert_allclose(state[robot.KEY_TAU_FF], [0.3, 0.4])
+    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(observation)
+    assert set(robot.RECORDING_ONLY_KEYS).issubset(recording)
+    np.testing.assert_array_equal(observation[robot.KEY_QPOS], recording[robot.KEY_QPOS])
+    np.testing.assert_array_equal(observation[robot.KEY_ACTION], recording[robot.KEY_ACTION])
+    np.testing.assert_array_equal(recording[robot.KEY_JOINT_VELOCITY], state[robot.KEY_JOINT_VELOCITY])
+    np.testing.assert_array_equal(recording[robot.KEY_TORQUE], state[robot.KEY_TORQUE])
+    np.testing.assert_array_equal(recording[robot.KEY_TAU_FF], state[robot.KEY_TAU_FF])
+    assert observation[robot.KEY_TIMESTAMP] == recording[robot.KEY_TIMESTAMP]
+    assert "signal_layouts" not in robot.state_layout()
+    assert robot.recording_layout()["signal_layouts"][robot.KEY_TORQUE]["unit"] == "N·m"
+
+
+def test_multirate_motor_preview_callback_excludes_recording_signals(tmp_path, monkeypatch):
+    robot = _MotorRobot()
+    robot.INDEPENDENT_CAMERA_READS = True  # 此替身无相机；允许构造多频 env 以检验真实观测组装。
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "motor": {"enabled": True}},
+    )
+    frames = []
+    env.on_frame = frames.append
+    state = robot.sample_state_event()
+    monkeypatch.setattr(robot, "build_observation_pair", lambda *_args: pytest.fail("multirate built recording view"))
+
+    env.step_observe()
+    observation = frames[0]
+
+    assert env.observation is observation
+    assert set(robot.RECORDING_ONLY_KEYS).issubset(state)
+    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(observation)
+    assert "timestamps_ns" not in observation
+    assert "timestamp_metadata" not in observation
+    np.testing.assert_array_equal(observation[robot.KEY_QPOS], state[robot.KEY_QPOS])
+
+
+def test_invalidated_feedforward_omits_telemetry_until_recovered():
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    robot.left_arm.tau_ff_valid = False
+    assert robot.get_motor_telemetry() is None
+    assert robot.left_arm.snapshot_calls == 0
+    robot.left_arm.tau_ff_valid = True
+    assert robot.get_motor_telemetry() is not None
+
+
+def test_disabled_motor_telemetry_does_not_read_or_declare_signals():
+    robot = _MotorRobot()
+
+    assert robot.get_motor_telemetry() is None
+    state = robot.sample_state()
+
+    assert robot.left_arm.snapshot_calls == 0
+    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(state)
+    assert "signal_layouts" not in robot.recording_layout()
+
+
+def test_unsupported_motor_telemetry_warns_and_stays_disabled(monkeypatch):
+    robot = _Robot({"init_joint": [0.0, 0.0]})
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+
+    robot.configure_motor_telemetry(True)
+
+    assert robot.motor_telemetry_enabled is False
+    assert robot.get_motor_telemetry() is None
+    assert any("unsupported" in str(message) for message in warnings)
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "tau_ff"),
+    [
+        (None, np.asarray([0.3, 0.4])),
+        (SimpleNamespace(vel=np.asarray([0.1, 0.2]), tau=np.asarray([0.6, 0.7])), None),
+        (SimpleNamespace(vel=np.asarray([0.1]), tau=np.asarray([0.6, 0.7])), np.asarray([0.3, 0.4])),
+        (SimpleNamespace(vel=np.asarray([0.1, np.nan]), tau=np.asarray([0.6, 0.7])), np.asarray([0.3, 0.4])),
+        (SimpleNamespace(vel=np.asarray([0.1, 0.2]), tau=np.asarray([0.6, 0.7])), np.asarray([0.3])),
+        (SimpleNamespace(vel=np.asarray([0.1, 0.2]), tau=np.asarray([0.6, 0.7])), np.asarray([0.3, np.nan])),
+        (SimpleNamespace(vel=object(), tau=np.asarray([0.6, 0.7])), np.asarray([0.3, 0.4])),
+        (SimpleNamespace(vel=np.asarray([0.1, 0.2])), np.asarray([0.3, 0.4])),
+    ],
+)
+def test_invalid_motor_snapshot_omits_complete_telemetry_group(snapshot, tau_ff):
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    assert set(robot.RECORDING_ONLY_KEYS).issubset(robot.sample_state())
+    robot.left_arm.snapshot = snapshot
+    robot.left_arm.last_tau_ff = tau_ff
+    robot.left_arm.joint = np.asarray([3.0, 4.0])
+    robot.action = np.asarray([7.0, 8.0, 0.7])
+
+    state = robot.sample_state()
+
+    np.testing.assert_array_equal(state[robot.KEY_QPOS], [3.0, 4.0, 0.5])
+    np.testing.assert_array_equal(state[robot.KEY_ACTION], [7.0, 8.0, 0.7])
+    np.testing.assert_array_equal(robot.motion_state[robot.KEY_QPOS], state[robot.KEY_QPOS])
+    np.testing.assert_array_equal(robot.motion_state[robot.KEY_ACTION], state[robot.KEY_ACTION])
+    assert robot.KEY_JOINT_VELOCITY not in state
+    assert robot.KEY_TORQUE not in state
+    assert robot.KEY_TAU_FF not in state
+
+
+def test_dual_arm_motor_telemetry_uses_declared_arm_order():
+    robot = _DualMotorRobot()
+    robot.configure_motor_telemetry(True)
+
+    state = robot.sample_state()
+
+    np.testing.assert_allclose(state[robot.KEY_JOINT_VELOCITY], [0.1, 0.2, 10.1, 10.2])
+    np.testing.assert_allclose(state[robot.KEY_TORQUE], [0.6, 0.7, 10.6, 10.7])
+    np.testing.assert_allclose(state[robot.KEY_TAU_FF], [0.3, 0.4, 10.3, 10.4])
+
+
+def test_observe_debug_does_not_expose_recording_signal_layouts(monkeypatch):
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    env = SimpleNamespace(
+        robot=robot,
+        start=lambda: None,
+        stop=lambda: None,
+        health=lambda: {"ready": True},
+    )
+    writer = SimpleNamespace(write=lambda **_values: None)
+    monkeypatch.setattr(_ShmPublisher, "_create_writer", lambda _self: writer)
+    app = create_app(env)
+
+    robot.sample_state()
+    observation = robot.build_observation()
+    env.on_frame(observation)
+    observe = next(route.endpoint for route in app.routes if getattr(route, "path", None) == "/observe")
+
+    assert "signal_layouts" not in observe()["state_layout"]
+
+
+def test_motor_telemetry_skips_hardware_snapshot_outside_mit_mode():
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    robot.left_arm.ctrl_mode = "joint"
+
+    state = robot.sample_state()
+
+    assert robot.KEY_JOINT_VELOCITY not in state
+    assert robot.KEY_TORQUE not in state
+    assert robot.KEY_TAU_FF not in state
+    assert robot.left_arm.snapshot_calls == 0
+
+
+def test_motor_telemetry_warning_is_rate_limited_across_recovery(monkeypatch):
+    robot = _MotorRobot()
+    now = [0.0]
+    monkeypatch.setattr("robot.base_robot.time.monotonic", lambda: now[0])
+    warnings = []
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    robot.configure_motor_telemetry(True)
+    robot.left_arm.last_tau_ff = None
+    robot.left_arm.tau_ff_valid = False
+
+    robot.sample_state()
+    robot.sample_state()
+
+    assert len(warnings) == 1
+    assert "MIT feed-forward command is not valid" in str(warnings[0])
+    assert warnings[0][-1] == "WARNING"
+
+    robot.left_arm.last_tau_ff = np.asarray([0.3, 0.4])
+    robot.left_arm.tau_ff_valid = True
+    assert robot.KEY_TAU_FF in robot.sample_state()
+    robot.left_arm.last_tau_ff = None
+    robot.left_arm.tau_ff_valid = False
+    robot.sample_state()
+
+    assert len(warnings) == 1
+    now[0] = 5.0
+    robot.sample_state()
+
+    assert len(warnings) == 2
+
+
+def test_motor_telemetry_alternating_failures_share_warning_limit(monkeypatch):
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    snapshot = robot.left_arm.snapshot
+    warnings = []
+    now = [0.0]
+    monkeypatch.setattr("robot.base_robot.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    for tick in range(500):
+        now[0] = tick / 100
+        robot.left_arm.tau_ff_valid = tick % 4 != 0
+        robot.left_arm.snapshot = None if tick % 4 == 2 else snapshot
+        state = robot.sample_state()
+        assert (robot.KEY_TAU_FF in state) == bool(tick % 2)
+    assert len(warnings) == 1
+    now[0] = 5.0
+    robot.left_arm.snapshot = None
+    assert robot.KEY_TAU_FF not in robot.sample_state()
+    assert len(warnings) == 2
+    assert "MIT feed-forward command is not valid" in str(warnings[0])
+    assert "motor state snapshot is unavailable" in str(warnings[1])
+
+
+@pytest.mark.parametrize("field", ["vel", "tau", "last_tau_ff"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        [complex(1, float("nan")), 2],
+        [True, False],
+        ["1", "2"],
+        np.array([1, 2], dtype=object),
+        [True, 2.5],
+        (2.5, np.bool_(False)),
+        np.ma.array([1.0, 2.0], mask=[False, True]),
+        [1.0, np.ma.masked],
+    ],
+)
+def test_motor_telemetry_rejects_nonreal_values_before_float_conversion(field, value):
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    target = robot.left_arm if field == "last_tau_ff" else robot.left_arm.snapshot
+    setattr(target, field, value)
+    assert robot.get_motor_telemetry() is None
+
+
+@pytest.mark.parametrize("field", ["vel", "tau", "last_tau_ff"])
+@pytest.mark.parametrize("shape", [(1, 2), (2, 1)])
+def test_motor_telemetry_rejects_matrix_even_when_element_count_matches(field, shape):
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
+    assert set(robot.RECORDING_ONLY_KEYS).issubset(robot.sample_state())
+    target = robot.left_arm if field == "last_tau_ff" else robot.left_arm.snapshot
+    setattr(target, field, np.asarray([0.1, 0.2]).reshape(shape))
+    assert {robot.KEY_JOINT_VELOCITY, robot.KEY_TORQUE, robot.KEY_TAU_FF}.isdisjoint(robot.sample_state())
+
+
+def test_recording_layout_drives_collector_motor_topics_and_metadata(tmp_path):
+    robot = _DualMotorRobot()
+    robot.configure_motor_telemetry(True)
+    state = robot.sample_state()
+    layout = robot.recording_layout()
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    collector.set_state_layout(layout)
+    assert "signal_layouts" not in collector.meta
+    collector.start()
+    collector.collect_state(state)
+
+    path = collector.finish()
+
+    assert path is not None
+    messages = list(read_ros2_messages(path))
+    assert {message.channel.topic for message in messages} == {
+        robot.KEY_QPOS,
+        robot.KEY_ACTION,
+        robot.KEY_JOINT_VELOCITY,
+        robot.KEY_TORQUE,
+        robot.KEY_TAU_FF,
+    }
+    metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert metadata["signal_layouts"] == layout["signal_layouts"]
+    assert all(
+        dimension["kind"] == signal_layout["space"]
+        for signal_layout in layout["signal_layouts"].values()
+        for dimension in signal_layout["dims"]
+    )
+    assert layout["signal_layouts"][robot.KEY_TORQUE]["dims"] == [
+        {"index": 0, "arm": "left", "kind": "joint_torque", "name": "j1"},
+        {"index": 1, "arm": "left", "kind": "joint_torque", "name": "j2"},
+        {"index": 2, "arm": "right", "kind": "joint_torque", "name": "j1"},
+        {"index": 3, "arm": "right", "kind": "joint_torque", "name": "j2"},
+    ]
+
+
+@pytest.mark.parametrize("motor_enabled", [False, True])
+def test_compatibility_capture_uses_real_observation_pair(tmp_path, monkeypatch, motor_enabled):
+    class CameraMotorRobot(_MotorRobot):
+        IMAGE_NAMES = ("head",)
+        IMAGES = {"head": (2, 2)}
+
+        def get_observation_images(self):
+            return [np.zeros((2, 2, 3), dtype=np.uint8)]
+
+    robot = CameraMotorRobot()
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"motor": {"enabled": motor_enabled}},
+    )
+    robot.sample_state()
+    monkeypatch.setattr(robot_module, "time", SimpleNamespace(time=lambda: 3.0))
+    env.capturing = True
+
+    env.step_observe()
+    env.capturing = False
+    env._finish_capture_if_needed()
+    env._recorder.finish()
+
+    messages = list(read_ros2_messages(next(tmp_path.glob("*.mcap"))))
+    expected_topics = {
+        robot.KEY_QPOS,
+        robot.KEY_ACTION,
+        f"{robot.CAMERA_PREFIX}head",
+        *(robot.RECORDING_ONLY_KEYS if motor_enabled else ()),
+    }
+    assert {message.channel.topic for message in messages} == expected_topics
+    assert len(messages) == len(expected_topics)
+    assert {message.sequence_count for message in messages} == {0}
+    assert {message.log_time_ns for message in messages} == {3_000_000_000}
+    assert env.observation["timestamp"] == 3.0
+    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(env.observation)
+    metadata = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert metadata["signal_layouts"] == robot.recording_layout().get("signal_layouts", {})
+
+
 def test_base_single_camera_read_requires_independent_subclass_implementation():
     robot = _CameraFallbackRobot({"init_joint": [0.0, 0.0]})
 
@@ -493,14 +857,16 @@ def test_build_observation_skips_images_without_motion_state(monkeypatch):
     assert not capture_called
 
 
-def test_single_thread_observation_includes_timestamp_key():
-    robot = _Robot({"init_joint": [0.0, 0.0]})
+def test_single_thread_observation_excludes_recording_only_signals():
+    robot = _MotorRobot()
+    robot.configure_motor_telemetry(True)
 
     observation = robot.get_observation()
 
     assert isinstance(observation[robot.KEY_TIMESTAMP], float)
     assert "timestamps_ns" not in observation
     assert "timestamp_metadata" not in observation
+    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(observation)
 
 
 def test_discover_observation_keys_include_pose_when_published():

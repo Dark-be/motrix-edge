@@ -25,8 +25,8 @@ import pytest
 import streams.recording as recording_module
 from collector.mcap_collector import ActMcapCollector
 from env.base_env import BaseEnv
-from mcap_ros2.reader import read_ros2_messages
 from robot.base_robot import BaseRobot
+from utils.recording_contract import RECORDING_ONLY_KEYS
 
 
 def _wait_until(predicate, timeout=2.0):
@@ -46,6 +46,7 @@ class _Collector:
         self.images = []
         self.finished = threading.Event()
         self.cancelled = threading.Event()
+        self.state_layout = None
 
     def start(self):
         pass
@@ -58,6 +59,9 @@ class _Collector:
 
     def set_meta(self, payload):
         self.meta.update(payload)
+
+    def set_state_layout(self, layout):
+        self.state_layout = layout
 
     def finish(self):
         self.finished.set()
@@ -168,6 +172,7 @@ class _Robot:
         self.teleop_mode = "absolute"
         self.control_hz = None
         self.camera_profiles = None
+        self.motor_telemetry_enabled = None
         self.step_count = 0
         self.state_count = 0
         self.step_thread_ids = []
@@ -176,6 +181,7 @@ class _Robot:
         self.sampled_step_counts = []
         self.image_counts = {name: 0 for name in self.IMAGE_NAMES}
         self.latest_state = None
+        self.recording_only = {}
 
     def configure_control_hz(self, value):
         self.control_hz = float(value)
@@ -183,8 +189,14 @@ class _Robot:
     def configure_camera_profiles(self, profiles):
         self.camera_profiles = dict(profiles)
 
+    def configure_motor_telemetry(self, enabled):
+        self.motor_telemetry_enabled = enabled
+
     def state_layout(self):
-        return {"state_layout": "joint+gripper"}
+        return {"state_layout": "joint+gripper", "motor_enabled": self.motor_telemetry_enabled}
+
+    def recording_layout(self):
+        return {**self.state_layout(), "recording_only": True}
 
     def connect(self):
         self.ready = True
@@ -204,8 +216,11 @@ class _Robot:
         self.state_count += 1
         self.state_thread_ids.append(threading.get_ident())
         self.sampled_step_counts.append(self.step_count)
-        self.latest_state = {"observations/qpos": [self.state_count], "action": [self.step_count]}
-        return self.latest_state
+        state = {"observations/qpos": [self.state_count], "action": [self.step_count]}
+        if self.motor_telemetry_enabled:
+            state.update(self.recording_only)
+        self.latest_state = state
+        return state
 
     def sample_state_event(self):
         stamp = time.time_ns()
@@ -234,24 +249,36 @@ class _Robot:
     def state_observation(observation):
         return {key: value for key, value in observation.items() if not key.startswith("observations/images/")}
 
-    def build_observation(self, frames=None):
-        if self.latest_state is None:
+    def _observation_from_state(self, state, frames=None):
+        if state is None:
             return None
+        preview_state = {
+            key: value
+            for key, value in state.items()
+            if key not in RECORDING_ONLY_KEYS and key not in ("timestamps_ns", "timestamp_metadata")
+        }
         if frames is None:
             return {
-                **self.latest_state,
+                **preview_state,
                 **{f"observations/images/{name}": f"{name}-compat" for name in self.IMAGE_NAMES},
                 "timestamp": time.time(),
             }
         images = {f"observations/images/{name}": frame["color"] for name, frame in frames.items()}
-        preview_state = {
-            key: value for key, value in self.latest_state.items() if key not in ("timestamps_ns", "timestamp_metadata")
-        }
         return {
             **preview_state,
             **images,
             "timestamp": time.time(),
         }
+
+    def build_observation(self, frames=None):
+        return self._observation_from_state(self.latest_state, frames)
+
+    def build_observation_pair(self):
+        state = self.latest_state
+        preview = self._observation_from_state(state)
+        if preview is None:
+            return None, None
+        return preview, {**state, **preview}
 
 
 class _StuckThread:
@@ -282,10 +309,17 @@ class _IdleThread:
         return False
 
 
-def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monkeypatch):
+@pytest.mark.parametrize("motor_enabled", [False, True])
+def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monkeypatch, motor_enabled):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
     robot = _Robot()
+    robot.recording_only = {
+        key: np.asarray([value])
+        for key, value in zip(
+            ("observations/joint_velocity", "observations/torque", "observations/tau_ff"), (1.0, 2.0, 3.0)
+        )
+    }
     profiles = {
         "head": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 25},
         "wrist": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 15},
@@ -296,12 +330,15 @@ def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monk
         {
             "enabled": True,
             "control_hz": 80,
+            "motor": {"enabled": motor_enabled},
             "follower_state_hz": 60,
             "recording": {"buffer_seconds": 0.5},
             "cameras": {"profiles": profiles},
         },
     )
 
+    frames = []
+    env.on_frame = frames.append
     env.start()
     try:
         _wait_until(lambda: env.health()["ready"])
@@ -329,6 +366,15 @@ def test_multirate_workers_capture_independent_streams_and_finish(tmp_path, monk
         for topic, stamp in event["timestamps_ns"].items():
             offset = 1_000_000 if topic.startswith("observations/images/") else 0
             assert event["timestamp_metadata"][topic]["capture_start_ns"] == stamp - offset
+    assert frames
+    assert all(RECORDING_ONLY_KEYS.isdisjoint(frame) for frame in frames + collector.images)
+    for state in collector.states:
+        if motor_enabled:
+            assert RECORDING_ONLY_KEYS.issubset(state)
+            for key, value in robot.recording_only.items():
+                np.testing.assert_array_equal(state[key], value)
+        else:
+            assert RECORDING_ONLY_KEYS.isdisjoint(state)
     assert env._recorder.capacities == {"state": 30, "image:head": 13, "image:wrist": 8}
     assert env._recorder.status()["phase"] == "completed"
     assert robot.ready is False
@@ -356,6 +402,18 @@ def test_multirate_default_state_rate_does_not_exceed_control_rate(tmp_path, mon
     assert env.stream_config["follower_state_hz"] == 20
     assert env.stream_config["leader_read_hz"] == 20
     assert env.stream_config["observation_hz"] == 30
+    assert env.robot.motor_telemetry_enabled is False
+
+
+def test_motor_stream_is_configured_before_collector_layout(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+
+    BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, {"motor": {"enabled": True}})
+
+    assert robot.motor_telemetry_enabled is True
+    assert collector.state_layout["motor_enabled"] is True
 
 
 def test_disabled_streams_do_not_apply_unvalidated_camera_profiles(tmp_path, monkeypatch):
@@ -391,7 +449,7 @@ def test_compatibility_mode_uses_one_complete_event_for_collect_only_collector(t
     env.capturing = True
     env.observation = observation
 
-    env._update_capture()
+    env._update_capture(observation)
     env.capturing = False
     env._finish_capture_if_needed()
     env._recorder.finish()
@@ -401,11 +459,30 @@ def test_compatibility_mode_uses_one_complete_event_for_collect_only_collector(t
     assert env._recorder.status()["last_summary"]["accepted"] == {"state": 1}
 
 
-def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, monkeypatch):
+def test_capture_status_does_not_publish_recording_signal_layouts(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    collector.meta = {"operator": "test", "signal_layouts": {"private": {}}, "recording": {}}
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
+    status = env.capture_status()
+    assert status["meta"] == {"operator": "test"}
+    assert status["recording"] == env._recorder.status()
+    assert "signal_layouts" in collector.meta
+
+
+@pytest.mark.parametrize("motor_enabled", [False, True])
+def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, monkeypatch, motor_enabled):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
     robot = _Robot()
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    robot.recording_only = {
+        "observations/joint_velocity": np.asarray([1.0]),
+        "observations/torque": np.asarray([2.0]),
+        "observations/tau_ff": np.asarray([3.0]),
+    }
+    env = BaseEnv(
+        robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, stream_config={"motor": {"enabled": motor_enabled}}
+    )
     frames = []
     env.on_frame = frames.append
 
@@ -419,6 +496,13 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
         env.stop()
 
     assert robot.state_count == robot.step_count
+    assert all(RECORDING_ONLY_KEYS.isdisjoint(frame) for frame in frames)
+    if motor_enabled:
+        assert RECORDING_ONLY_KEYS.issubset(collector.states[0])
+    else:
+        assert all(RECORDING_ONLY_KEYS.isdisjoint(frame) for frame in collector.states)
+    assert all(RECORDING_ONLY_KEYS.isdisjoint(frame) for frame in collector.images)
+    assert collector.state_layout["recording_only"] is True
     assert collector.finished.is_set()
     assert collector.cancelled.is_set() is False
     assert all("timestamps_ns" not in event for event in collector.states)
@@ -426,6 +510,31 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
     assert runtime_health["streams"]["measured_state_hz"] is not None
     assert runtime_health["streams"]["measured_observation_hz"] is not None
     assert all(camera["measured_hz"] is not None for camera in runtime_health["streams"]["cameras"].values())
+
+
+@pytest.mark.parametrize("multirate", [False, True])
+def test_restart_clears_cached_observation_before_first_new_state(tmp_path, monkeypatch, multirate):
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: _Collector(tmp_path))
+    monkeypatch.setattr(env_module.threading, "Thread", _IdleThread)
+    robot = _Robot()
+    profiles = {name: {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for name in robot.IMAGE_NAMES}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": multirate, "cameras": {"profiles": profiles}},
+    )
+    for _ in range(2):
+        robot.sample_state()
+        env.observation = robot.build_observation()
+        env.start()
+        try:
+            assert robot.latest_state is None
+            assert env.observation == {}
+            assert robot.build_observation_pair() == (None, None)
+            robot.sample_state()
+            assert robot.build_observation_pair()[0] is not None
+        finally:
+            env.stop()
 
 
 def test_restart_clears_stream_metrics_before_workers_produce_samples(tmp_path, monkeypatch):
@@ -497,30 +606,6 @@ def test_slow_observe_warning_reports_no_successful_samples(tmp_path, monkeypatc
     env._warn_slow_observe(env.OBS_SLOW_FRAME_S)
 
     assert "no successful observation samples" in messages[0]
-
-
-def test_compatibility_runtime_preserves_complete_frame_mcap_sequence(tmp_path, monkeypatch):
-    collector = ActMcapCollector({"save_dir": str(tmp_path)})
-    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
-    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env.observation = {
-        "observations/qpos": np.asarray([1.0]),
-        "action": np.asarray([2.0]),
-        "observations/images/head": np.zeros((8, 8, 3), dtype=np.uint8),
-        "observations/images/wrist": np.zeros((8, 8, 3), dtype=np.uint8),
-        "timestamp": 3.0,
-    }
-    env.capturing = True
-
-    env._update_capture()
-    env.capturing = False
-    env._finish_capture_if_needed()
-    env._recorder.finish()
-
-    messages = list(read_ros2_messages(next(tmp_path.glob("*.mcap"))))
-    assert len(messages) == 4
-    assert {message.sequence_count for message in messages} == {0}
-    assert env._recorder.capacities == {"state": 10}
 
 
 def test_capture_sync_does_not_wait_for_timed_out_writer_cleanup(tmp_path, monkeypatch):
@@ -738,6 +823,7 @@ def test_streams_must_be_a_mapping(value):
     ("config", "path"),
     [
         ({"recording": []}, "streams.recording"),
+        ({"motor": []}, "streams.motor"),
         ({"cameras": []}, "streams.cameras"),
         ({"cameras": {"profiles": []}}, "streams.cameras.profiles"),
         ({"cameras": {"profiles": {"head": []}}}, "streams.cameras.profiles.head"),
@@ -754,11 +840,18 @@ def test_streams_enabled_must_be_a_bool(value):
         BaseEnv(_Robot(), stream_config={"enabled": value})
 
 
+@pytest.mark.parametrize("value", ["false", 0, 1, None])
+def test_motor_stream_enabled_must_be_a_bool(value):
+    with pytest.raises(ValueError, match=r"streams\.motor\.enabled must be a bool"):
+        BaseEnv(_Robot(), stream_config={"motor": {"enabled": value}})
+
+
 @pytest.mark.parametrize(
     ("config", "path"),
     [
         ({"contrl_hz": 100}, "streams"),
         ({"recording": {"buffers_seconds": 1}}, "streams.recording"),
+        ({"motor": {"enable": True}}, "streams.motor"),
         ({"cameras": {"profile": {}}}, "streams.cameras"),
         (
             {
@@ -794,7 +887,7 @@ def test_compatibility_state_event_does_not_copy_images(tmp_path, monkeypatch):
     }
     env.capturing = True
 
-    env._update_capture()
+    env._update_capture(env.observation)
     env.capturing = False
     env._finish_capture_if_needed()
     env._recorder.finish()

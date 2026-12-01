@@ -22,8 +22,10 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
 约定：
 - **扁平动作**：公开兼容向量按臂交错为 ``[joint..., gripper]``；内部关节段和夹爪段分开保存。
   例：双臂内部为 ``JOINT = 12``、``GRIPPER = 2``，公开向量仍为 14 维。
-- **原始观测缓存**：``sample_state()`` / ``build_observation()``（单线程调试可用 ``get_observation()``）
-  产出 ``{observations/qpos, action, timestamp}``，支持位姿的机器人另含 ``observations/pose``；
+- **原始观测缓存**：``sample_state()`` 采样不含预览时间戳的运动状态；
+  ``build_observation()``（兼容录制使用 ``build_observation_pair()``）再组合图像；观测含
+  ``{observations/qpos, action, timestamp}``。支持位姿的机器人另含
+  ``observations/pose``；
   支持位姿动作的机器人还含 ``observations/pose_target``——
   ``observations/qpos``（**状态**）与 ``action``（**本拍实际执行指令**）**同维同布局**：都按**每臂「关节 + 夹爪」**
   交错展开；实测位姿另占公开键（每臂 6 维、不交错）。键名复用
@@ -32,8 +34,8 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **多频运行时**：控制线程按低频主臂目标逐拍 ``step()`` 限速推进，并在同一 worker 的状态拍
   调用 ``sample_state_event()``；逐相机 worker 读取 raw RGB 与源头时间，观测线程用
-  ``build_observation(frames)``
-  组合最新缓存。兼容模式仍由控制线程采样状态、观测线程现场取整帧。
+  ``build_observation(frames)`` 组合公开预览；录制由独立状态/相机事件生产。兼容模式仍由控制线程采样状态、
+  观测线程现场取整帧。
 - **名字**：展示名取配置 ``robot.name``，缺省回退类常量 ``NAME``（机型默认名）——同型号多机在
   配置里命名区分（如 ``dual_piper_pc16``）。
 - **硬件接线只在配置里**：控制器端口 / 相机设备来自 ``robot.ports`` / ``robot.cameras``（键清单
@@ -62,6 +64,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
+from utils import recording_contract
 from utils.data_handler import debug_print
 from utils.observation_time import (
     KEY_TIMESTAMP_METADATA,
@@ -162,6 +165,10 @@ class BaseRobot:
     KEY_POSE = "observations/pose"  # 实测末端位姿键（POSE > 0 时写入；每臂 xyz + rpy，**不交错**）
     KEY_POSE_TARGET = "observations/pose_target"  # 目标关节段的 FK（支持位姿动作时写入）
     KEY_ACTION = STATE_ACTION_TOPIC  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
+    KEY_JOINT_VELOCITY = recording_contract.KEY_JOINT_VELOCITY
+    KEY_TORQUE = recording_contract.KEY_TORQUE
+    KEY_TAU_FF = recording_contract.KEY_TAU_FF
+    RECORDING_ONLY_KEYS = recording_contract.RECORDING_ONLY_KEYS
     CAMERA_PREFIX = "observations/images/"  # 相机图像键前缀（<prefix><cam_name>）
     KEY_TIMESTAMP = "timestamp"  # 观测帧时刻（观测线程打帧时写入，非控制拍采样时刻）
 
@@ -222,6 +229,8 @@ class BaseRobot:
         # 逐臂记录最近一次夹爪目标是否越界：scoped 命令只能更新自己的作用域，不能清掉
         # 其他臂仍在持续的裁剪状态。
         self._gripper_target_clipped_arms: set[str] = set()
+        self.motor_telemetry_enabled = False
+        self._motor_telemetry_warning_at = float("-inf")
 
         # 帧计数（get_observation() 每帧自增；server 组装 standard_obs 时附带）
         self.seq = 0
@@ -541,7 +550,7 @@ class BaseRobot:
         return tuple(labels)
 
     def state_layout(self) -> dict:
-        """返回状态与动作公开交错向量的逐维含义。"""
+        """返回在线公开状态与动作交错向量的逐维含义。"""
         labels = self.state_value_labels()
         per_arm = self.state_value_dim_per_arm()
 
@@ -565,6 +574,112 @@ class BaseRobot:
             "state_dims": dimensions,
             "action_layout": public_layout,
             "action_dims": [entry.copy() for entry in dimensions],
+        }
+
+    def recording_layout(self) -> dict:
+        """返回录制元数据布局；仅录制信号不得泄漏到在线观测契约。"""
+        layout = dict(self.state_layout())
+        if self.motor_telemetry_enabled:
+            labels = self.state_value_labels()
+            per_arm = self.state_value_dim_per_arm()
+
+            def signal_dims(space: str) -> list[dict]:
+                return [
+                    {"index": arm_index * per_arm + offset, "arm": arm, "kind": space, "name": name}
+                    for arm_index, arm in enumerate(self.state_arms())
+                    for offset, name in enumerate(labels)
+                ]
+
+            layout["signal_layouts"] = {
+                self.KEY_JOINT_VELOCITY: {
+                    "space": "joint_velocity",
+                    "unit": "rad/s",
+                    "dims": signal_dims("joint_velocity"),
+                },
+                self.KEY_TORQUE: {
+                    "space": "joint_torque",
+                    "unit": "N·m",
+                    "dims": signal_dims("joint_torque"),
+                },
+                self.KEY_TAU_FF: {
+                    "space": "joint_torque_feedforward",
+                    "unit": "N·m",
+                    "dims": signal_dims("joint_torque_feedforward"),
+                },
+            }
+        return layout
+
+    def configure_motor_telemetry(self, enabled: bool) -> None:
+        """启动时配置仅录制的 Piper 电机遥测；不支持的机型保持关闭。"""
+        self._motor_telemetry_warning_at = float("-inf")
+        if not enabled:
+            self.motor_telemetry_enabled = False
+            return
+        supported = self.supports_motor_telemetry()
+        self.motor_telemetry_enabled = supported
+        if not supported:
+            debug_print(self.name, "motor telemetry requested but unsupported; keeping it disabled", "WARNING")
+
+    def _reject_motor_telemetry(self, reason: str) -> None:
+        """限流记录遥测不可用原因。"""
+        now = time.monotonic()
+        if now - self._motor_telemetry_warning_at >= 5.0:
+            debug_print(self.name, f"motor telemetry unavailable: {reason}", "WARNING")
+            self._motor_telemetry_warning_at = now
+
+    def supports_motor_telemetry(self) -> bool:
+        if not self.ARM_NAMES:
+            return False
+        try:
+            controllers = [self._controller_for_arm(arm) for arm in self.ARM_NAMES]
+        except (KeyError, RuntimeError, ValueError):
+            return False
+        return all(
+            callable(getattr(controller, "get_motor_telemetry_snapshot", None))
+            and hasattr(controller, "last_tau_ff")
+            and hasattr(controller, "tau_ff_valid")
+            for controller in controllers
+        )
+
+    def get_motor_telemetry(self) -> dict[str, np.ndarray] | None:
+        """同拍读取执行臂速度/实测力矩，并附最近一次成功提交且仍有效的 MIT 前馈。"""
+        if not self.motor_telemetry_enabled or not self.ARM_NAMES:
+            return None
+        velocities, torques, feedforwards = [], [], []
+        for arm in self.ARM_NAMES:
+            controller = self._controller_for_arm(arm)
+            if getattr(controller, "ctrl_mode", None) != "mit":
+                self._reject_motor_telemetry(f"{arm}: controller is not in MIT mode")
+                return None
+            tau_ff = getattr(controller, "last_tau_ff", None)
+            if not getattr(controller, "tau_ff_valid", False) or tau_ff is None:
+                self._reject_motor_telemetry(f"{arm}: MIT feed-forward command is not valid")
+                return None
+            snapshot = controller.get_motor_telemetry_snapshot()
+            if snapshot is None:
+                self._reject_motor_telemetry(f"{arm}: motor state snapshot is unavailable")
+                return None
+            try:
+                velocity, torque, feedforward = (
+                    np.asarray(recording_contract.recording_real_array(value), dtype=np.float64)
+                    for value in (snapshot.vel, snapshot.tau, tau_ff)
+                )
+            except (AttributeError, TypeError, ValueError):
+                self._reject_motor_telemetry(f"{arm}: motor telemetry payload is invalid")
+                return None
+            if any(values.shape != (self.JOINTS_PER_ARM,) for values in (velocity, torque, feedforward)):
+                self._reject_motor_telemetry(f"{arm}: motor telemetry dimensions are invalid")
+                return None
+            if not all(np.all(np.isfinite(values)) for values in (velocity, torque, feedforward)):
+                self._reject_motor_telemetry(f"{arm}: motor telemetry contains non-finite values")
+                return None
+            velocities.append(velocity)
+            torques.append(torque)
+            feedforwards.append(feedforward)
+        return {
+            self.KEY_JOINT_VELOCITY: np.concatenate(velocities),
+            self.KEY_TORQUE: np.concatenate(torques),
+            self.KEY_TAU_FF: np.concatenate(feedforwards),
         }
 
     @classmethod
@@ -1150,6 +1265,10 @@ class BaseRobot:
             }
         if pose is not None:
             state[self.KEY_POSE] = pose
+        if self.motor_telemetry_enabled:
+            telemetry = self.get_motor_telemetry()
+            if telemetry is not None:
+                state.update(telemetry)
         if self.pose_target_dim() > 0:
             # 初始帧尚无目标/实际指令时，目标位姿回退本拍已采样关节，禁止再次读取硬件。
             target_joints = joints if self.target_action is None and self.action is None else self._target_joints()
@@ -1226,43 +1345,49 @@ class BaseRobot:
             raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
         self.camera_profiles = values
 
-    def build_observation(
-        self,
-        frames: dict[str, dict] | None = None,
-    ) -> dict | None:
-        """组装完整观测 = 最新缓存机械臂状态 + 本拍相机帧（**观测线程调用**）。
+    def _assemble_observation(
+        self, frames: dict[str, dict] | None, *, include_recording: bool
+    ) -> tuple[dict | None, dict | None]:
+        """从同一状态快照组装预览；兼容录制才额外组装完整观测。
 
         首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
-        此时返回 None（本拍不出观测，由 env 观测线程跳过，下一拍重试）。正常采样更新期间
-        继续读取上一份完整快照；相机取帧完成后，在锁内选择当时最新的完整快照并打点。
+        此时返回 ``(None, None)``。公开观测剔除仅录制的电机遥测和逐流时间字段；
+        录制观测保留状态时间字段；逐相机源时间只在独立录制事件中传递。两者从同一份
+        状态快照组装并共用 ``KEY_TIMESTAMP``。
         """
         with self._motion_lock:
             if self.motion_state is None:
-                return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
+                return None, None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
         multirate = frames is not None
         if multirate:
-            # Per-stream timing belongs to recorder events. Preview consumers only need image
-            # payloads and the aggregate preview timestamp below.
             images = {f"{self.CAMERA_PREFIX}{name}": frame["color"] for name, frame in frames.items()}
         else:
             images = self.capture_images()
         with self._motion_lock:
             state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
             if state is None:
-                return None
+                return None, None
             # 先选定完整状态再打点：保证本帧所带状态已经在 timestamp 前发布，避免控制拍恰好
             # 在「打点 → 读快照」之间完成而产生反向时间关系。二者置于同一临界区，控制线程
             # 只能在本帧选定状态并打点之后再发布下一份快照。
             timestamp = time.time()
-            preview_state = {
-                key: value for key, value in state.items() if key not in (KEY_TIMESTAMPS_NS, KEY_TIMESTAMP_METADATA)
+            public_state = {
+                key: value
+                for key, value in state.items()
+                if key not in self.RECORDING_ONLY_KEYS and key not in (KEY_TIMESTAMPS_NS, KEY_TIMESTAMP_METADATA)
             }
-            observation = {
-                **preview_state,
-                **images,
-                self.KEY_TIMESTAMP: timestamp,
-            }
-            return observation
+            observation = {**public_state, **images, self.KEY_TIMESTAMP: timestamp}
+            recording = {**state, **images, self.KEY_TIMESTAMP: timestamp} if include_recording else None
+            return observation, recording
+
+    def build_observation_pair(self) -> tuple[dict | None, dict | None]:
+        """兼容录制模式的同拍公开观测与完整录制观测。"""
+        return self._assemble_observation(None, include_recording=True)
+
+    def build_observation(self, frames: dict[str, dict] | None = None) -> dict | None:
+        """返回不含仅录制信号的公开观测；多频模式不构造录制观测。"""
+        observation, _ = self._assemble_observation(frames, include_recording=False)
+        return observation
 
     def get_observation(self) -> dict:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。
@@ -1270,9 +1395,10 @@ class BaseRobot:
         ⚠️ 相机取帧会阻塞，故**勿在控制 worker 调用**。本方法只供单线程脚本 / 调试整体取一帧。
         """
         state = self.sample_state()
+        public_state = {key: value for key, value in state.items() if key not in self.RECORDING_ONLY_KEYS}
         images = self.capture_images()
         timestamp = time.time()  # 帧时刻（取帧完成后打点，与 build_observation 同口径）
-        return {**state, **images, self.KEY_TIMESTAMP: timestamp}
+        return {**public_state, **images, self.KEY_TIMESTAMP: timestamp}
 
     def get_observation_joint(self) -> np.ndarray:
         """当前帧**纯关节角**（扁平 ``JOINT`` 维，每臂 6）——**子类实现**。

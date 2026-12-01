@@ -126,21 +126,26 @@ env **不在控制流程内自行启动采集**，故 `capture start`
     再一次性替换引用，避免控制与观测的固定相位反复撞上更新空窗。`sample_state()` /
     `sample_state_event()` 都调用 `get_observation_joint()` 与 `get_observation_gripper()`，把两段按每臂
     「关节 + 夹爪」交错组装并附上同布局的实际执行 `action`。
-    `seq` 自增，成功结果**缓存**进 `motion_state`。本拍控制、取数或校验任一失败时清空共享缓存；观测
-    线程在取帧完成后才在锁内选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。机器人提供
-    位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与 qpos
+    `seq` 自增，成功结果**缓存**进 `motion_state`。本拍控制、公开状态取数或校验任一失败时清空共享缓存；观测
+    线程在取帧完成后才在锁内选择状态，届时缓存若仍处于失效状态便丢弃本拍观测。当前不检测无异常的控制停滞。
+    每次启动连接前清空 env 已组装的状态与预览缓存；
+    这不清空独立的 `robot.action` 控制缓存，也不覆盖 server 发布器自身保留的在线观测副本。
+    机器人提供位姿时（`get_observation_pose()` 非 None）同拍把 `observations/pose` 一并放进快照——位姿与 qpos
     **同拍**，下游不会读到错拍的组合。
 -   `frames_observation()`：把逐相机线程提供的 `{name: {color, timestamp...}}` 组装为
     `observations/images/<cam_name>`，同时把 `timestamps_ns` 与采样参考时间的索引从 sensor 流名
     `color` 转换为对应的契约话题名。
--   `build_observation(frames)`（观测线程）：把最新完整 `motion_state` 与相机缓存组成预览观测，
-    仅保留聚合预览帧 `timestamp`，不携带录制用的 `timestamps_ns` / `timestamp_metadata`；
-    `motion_state` 为空时返回 `None`，该拍不发布预览。
+-   `build_observation(frames)`（观测线程）：从最新完整 `motion_state` 与相机缓存组成公开预览，
+    剔除仅录制键及逐流时间字段。兼容模式使用
+    `build_observation_pair()` 同拍组装预览与完整录制观测。`motion_state` 为空时不发布预览；
+    多频状态生产者独立运行，不受预览拒帧影响。
 -   `get_observation()`（单线程脚本 / 调试）：`sample_state()` + `capture_images()` 现场取整帧
     （同样在取帧完成后打点 `timestamp`）。
 
 ⚠️ 相机取帧会阻塞，**控制 worker 不得调用取相机的方法**。多频模式由每路相机线程读硬件，
-观测线程只组合缓存；兼容模式才由观测线程调用 `build_observation()` 现场取整帧。
+观测线程只组合缓存。
+
+⚠️ 不能从预览组合节奏推导状态与相机的固定相位差。
 
 ## 观测（`observations/qpos` / `pose`）+ 实际执行向量 `action`
 
@@ -163,6 +168,21 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     冒充新观测（同原因只告警一条）；
 -   采集（`ActMcapCollector`）落 `observations/qpos`（**状态向量** = 每臂「值 + 夹爪」）+ `action`
     （**实际执行向量**，同维同布局）+ 相机 topic，**位姿不入 mcap**（数据集格式未定，暂不扩 schema）。
+
+## 电机遥测（仅录制）
+
+Piper 电机遥测通过
+`streams.motor.enabled` 显式启用；缺省关闭，Piper 示例配置显式开启。启用后，在控制 worker 的状态采样拍读取每个执行臂的关节速度、
+实测力矩和当前生效 MIT 前馈，分别写入 `observations/joint_velocity`、`observations/torque` 与
+`observations/tau_ff`。三路信号均按执行臂顺序拼接、不含夹爪。
+
+三路遥测作为一个整体采样：任一执行臂快照或有效 MIT 前馈不可用时，本拍三路均不写入；应用层不自行回填上一拍的遥测快照。录制端未校验反馈帧新鲜度；缓存若停更，仍可能把旧反馈记录为新状态。
+遥测不可用时首次告警；机器人聚合层与每个 Piper 控制器的快照读取日志分别限流，各出口的所有原因共用至少五秒间隔。短暂恢复不会重置限流，避免间歇故障拖慢控制线程。
+`tau_ff` 表示最近一次**完整成功下发**且仍有效的 MIT 命令实际提交值；部分下发失败、joint/旧位姿命令校验通过后尝试下发、切换主从角色或主臂运动模式、调用本控制器急停接口及断开连接时失效，直至下一次完整 MIT 下发成功。该标志不检测现场物理急停，也不是电机实际施加力矩的确认。
+
+JSON 元数据中的 `signal_layouts` 描述配置声明的信号单位、空间和逐维臂/关节映射，不代表 episode 实际包含这些 topic；整轮无有效遥测时仍保留声明，实际消息应读取 MCAP 判断。禁用时不为录制遥测额外读取电机快照（重力补偿仍可读取），
+也不创建相应 MCAP topic。电机遥测不改变 qpos/action 向量布局，不进入 HTTP health/discover/capture status、Edge 观测
+publisher、共享内存、策略输入或 `/observe` 在线状态响应。
 
 ## 位姿动作下发：不经 `move_p`
 
@@ -246,6 +266,9 @@ rx←j4 ry←j5 rz←j6`，平移 0.2 m/rad）从**同一拍 qpos** 派生——
     `log_time` 单调；需要时间序列的消费方必须按 `log_time` 排序。episode `duration` 按所有已写事件的
     最小/最大源头时间计算，因此不受 writer 排空顺序与积压影响；没有成功写入任何消息的空产物固定为
     `0.0`。兼容模式只使用聚合观测的帧级 `timestamp` 回退，不增加逐流时间字段。
+-   三路电机遥测可随 qpos/action 同组入队并共用状态话题时间；部分缺失或布局不符时，在写入任何
+    state topic 前拒绝该事件。结构校验或写入失败由 recorder 终止并取消整轮 episode；collector
+    的部分写入失败也会标记该轮不可提交。兼容模式仍每个完整预览帧录制一次，不保证状态去重。
 -   正常 `capture/end` 先封闭入队，由 writer 在后台排空所有已接收事件，最后写 footer 与同名 JSON；
     观测线程不等待收尾，预览继续发布。收尾期间的新 start 等 writer 完成后再开下一轮，capture-sync
     暂存为下一轮元信息。`capture/cancel` 封闭入队、丢弃尚未写出的传感器事件并删除本轮 MCAP/JSON。

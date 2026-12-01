@@ -87,10 +87,13 @@ scripts/             # Edge 本机脚本（start.sh 启动 / update.sh 安全更
 
 ## 快速开始
 
+Python 测试和检查无需 npm；格式化另需 Node.js、npm 及内部 `npm.mp` 源访问权限。
+
 ```bash
 uv sync           # 安装依赖（含 dev 依赖）
 uv run pytest     # 运行测试
 uv run ruff check .
+npm ci --include=dev # 安装锁定版本的格式化工具（含 devDependencies）
 npm run format    # ruff format + prettier
 ```
 

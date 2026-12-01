@@ -70,6 +70,7 @@ class UploadSession:
         "state_dims": ("list", "状态向量逐维含义"),
         "action_layout": ("str", "实际执行向量布局"),
         "action_dims": ("list", "实际执行向量逐维含义"),
+        "signal_layouts": ("dict", "仅录制信号逐维含义"),
         "control": ("dict", "逐执行臂控制配置"),
         "operator": ("str", "采集员"),
         "task_name": ("str", "任务名称"),

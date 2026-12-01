@@ -75,12 +75,16 @@ from utils.observation_time import (
     timestamp_metadata_for_topic,
     validate_image_timestamp_ns,
 )
+from utils.recording_contract import (
+    MOTOR_TELEMETRY_KEYS,
+    recording_real_array,
+)
 
 # standard_obs keys (see Robot.get_standard_obs())
 KEY_QPOS = STATE_QPOS_TOPIC  # 状态向量（每臂「值 + 夹爪」交错）
 KEY_ACTION = STATE_ACTION_TOPIC  # 同维同布局的实际执行向量
 CAMERA_PREFIX = "observations/images/"
-KEY_TIMESTAMP = "timestamp"  # obs 内观测拍时刻（秒，float；观测线程 build_observation() 打点）
+KEY_TIMESTAMP = "timestamp"  # obs 内观测拍时刻（秒，float；观测线程 build_observation_pair() 打点）
 
 # ROS2 官方消息定义（.msg 展开文本，register_msgdef 使用）
 MSG_FLOAT64_MULTI_ARRAY = """\
@@ -180,7 +184,7 @@ class ActMcapCollector:
         # 跨 episode 保留的字段（start() 时快照进新 episode）：
         self._identity: dict = {}  # 机器人身份（robot_name / robot_type），set_robot_meta() 设置
         self._pending: dict = {}  # 同步字段（operator / task_name / description ...），set_meta() 设置
-        self._state_layout: dict = {}  # 状态 / 实际执行向量的逐维含义，set_state_layout() 设置
+        self._state_layout: dict = {}  # 在线向量及仅录制信号的逐维含义，set_state_layout() 设置
         self._control_layout: dict = {}  # 各执行控制器的控制配置，set_control_layout() 设置
 
         # 当前 episode 的元信息基线（created_at + identity/pending 快照）
@@ -212,7 +216,7 @@ class ActMcapCollector:
         self._identity["robot_type"] = robot_type or ""
 
     def set_state_layout(self, layout: dict | None) -> None:
-        """设置状态 / 实际执行向量的逐维含义（机器人侧 ``state_layout()``，env 注入）。"""
+        """设置在线向量及仅录制信号的逐维含义（机器人侧 ``recording_layout()``，env 注入）。"""
         self._state_layout = dict(layout or {})
 
     def set_control_layout(self, layout: dict | None) -> None:
@@ -380,7 +384,7 @@ class ActMcapCollector:
             )
 
     def collect_state(self, standard_obs: dict):
-        """写入同拍 qpos 与实际执行 action；任一消息写失败会使本轮 episode 作废。"""
+        """写入同拍 qpos/action 与可选电机遥测；任一消息写失败会使本轮 episode 作废。"""
         self._ensure_writable()
         seq = self._message_seq
         self._collect_state(standard_obs, seq, self._state_timestamp(standard_obs, time.time_ns()))
@@ -388,7 +392,37 @@ class ActMcapCollector:
     def _collect_state(self, standard_obs: dict, sequence: int, timestamp_ns: int) -> None:
         qpos = np.asarray(standard_obs[KEY_QPOS], dtype=np.float64).tolist()
         action = np.asarray(standard_obs[KEY_ACTION], dtype=np.float64).tolist()
-        values = ((TOPIC_QPOS, qpos), (TOPIC_ACTION, action))
+        values = [(TOPIC_QPOS, qpos), (TOPIC_ACTION, action)]
+        telemetry_keys = {key for key in MOTOR_TELEMETRY_KEYS if key in standard_obs}
+        if telemetry_keys and len(telemetry_keys) != len(MOTOR_TELEMETRY_KEYS):
+            missing = [key for key in MOTOR_TELEMETRY_KEYS if key not in telemetry_keys]
+            raise ValueError(f"motor telemetry must provide all three signals; missing {', '.join(missing)}")
+        joint_count = None
+        for key in MOTOR_TELEMETRY_KEYS:
+            if key not in standard_obs:
+                continue
+            raw_signal = recording_real_array(standard_obs[key])
+            signal = np.asarray(raw_signal, dtype=np.float64)
+            signal_layout = self._state_layout.get("signal_layouts", {}).get(key, {})
+            dims = signal_layout.get("dims", [])
+            if not isinstance(dims, list) or any(
+                not isinstance(dim, dict) or type(dim.get("index")) is not int or dim["index"] != index
+                for index, dim in enumerate(dims)
+            ):
+                raise ValueError(f"{key} dims must be an ordered list of indexed dimension objects")
+            expected = len(dims)
+            if expected == 0:
+                raise ValueError(f"{key} requires a non-empty declared layout")
+            if joint_count is not None and expected != joint_count:
+                raise ValueError("motor telemetry layouts must declare the same joint count")
+            joint_count = expected
+            if signal.ndim != 1:
+                raise ValueError(f"{key} must be a one-dimensional vector")
+            if signal.shape != (expected,):
+                raise ValueError(f"{key} dim {signal.size} != declared {expected}")
+            if not np.all(np.isfinite(signal)):
+                raise ValueError(f"{key} contains non-finite values")
+            values.append((key, signal.tolist()))
         try:
             for topic, data in values:
                 self._writer.write_message(
@@ -462,7 +496,7 @@ class ActMcapCollector:
     def finish(self) -> Path | None:
         """结束当前 episode：写入 MCAP footer、写同名 JSON 元信息，返回 mcap 文件路径。
 
-        未 start 过返回 None；qpos/action 任一消息曾写失败时删除整轮产物并返回 None。
+        未 start 过返回 None；任一状态消息（含电机遥测）曾写失败时删除整轮产物并返回 None。
         JSON 元信息文件与 mcap 同名（``{uuid}.json``，把 ``.mcap`` 后缀替换为
         ``.json``），描述该 mcap（relative_path / robot_name / robot_type / operator /
         task_name / frames / size_bytes / duration / sha256 / created_at + 同步字段）。
@@ -620,6 +654,7 @@ class ActMcapCollector:
             "state_dims": self._state_layout.get("state_dims") or [],
             "action_layout": self._state_layout.get("action_layout"),
             "action_dims": self._state_layout.get("action_dims") or [],
+            "signal_layouts": self._state_layout.get("signal_layouts") or {},
             "control": self._control_layout.get("arms") or {},
             "operator": self._pending.get("operator"),
             "task_name": self._pending.get("task_name"),
