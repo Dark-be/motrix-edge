@@ -67,7 +67,8 @@ flowchart LR
 | 观测线程    | `OBS_HZ`                           | 预览 `observation`、episode 生命周期           | `capture_commands` | 组合缓存 → `on_frame`                                              |
 | writer 线程 | 尽快排空                           | collector、JPEG 编码、MCAP/JSON 文件           | 所有录制队列       | 公平轮询 → 编码/写入 → finish 或 cancel                            |
 
-`streams` 是每份机型配置的必填运行时契约；只接受 `enabled: true`。包内置的 dual Piper、
+`streams` 在包内机型配置中显式声明，只接受省略 `enabled` 或 `enabled: true`。调用方完全省略该段时，
+env 会按机器人声明生成 30 Hz 相机 profile，并进入同一运行时；不存在兼容回退。包内置的 dual Piper、
 dual Alicia + Piper、single Piper 和 test robot 都走同一条多流路径，不再根据开关回退到
 “观测线程取整帧 + `collector.collect()`”。无相机的自定义机型仍使用同一调度，但相机 profile 为空。
 recorder 后端必须提供独立的 `collect_state()` / `collect_images()`；观测线程不直接写传感器事件。

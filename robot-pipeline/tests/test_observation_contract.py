@@ -19,7 +19,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from env import base_env as env_module
 from env.base_env import BaseEnv
 from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot, CameraReadError
@@ -96,40 +95,6 @@ class _SingleArmRobot(BaseRobot):
         self.applied = action.copy()
 
 
-class _CompatibilityCameraRobot(_SingleArmRobot):
-    IMAGE_NAMES = ("head",)
-    IMAGES = {"head": (2, 2)}
-
-    def get_observation_images(self):
-        return [np.zeros((2, 2, 3), dtype=np.uint8)]
-
-
-class _FailingCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    fail_camera = True
-
-    def get_observation_images(self):
-        if self.fail_camera:
-            raise CameraReadError("head", OSError("disconnected"))
-        return super().get_observation_images()
-
-
-class _MissingCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    def get_observation_images(self):
-        return []
-
-
-class _PartialCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    IMAGE_NAMES = ("head", "wrist")
-    IMAGES = {"head": (2, 2), "wrist": (2, 2)}
-
-    def get_observation_images(self):
-        return [np.zeros((2, 2, 3), dtype=np.uint8)]
-
-
-class _NonDefaultCompatibilityEnv(BaseEnv):
-    HZ = 25.0
-
-
 class _ControllerBackedRobot(BaseRobot):
     JOINT = 2
     GRIPPER = 1
@@ -202,93 +167,7 @@ def test_multirate_state_event_includes_one_source_timestamp(monkeypatch):
     assert state["timestamps_ns"] == {robot.KEY_QPOS: 123, robot.KEY_ACTION: 123}
 
 
-def test_compatibility_observation_reports_per_camera_measured_frequency(monkeypatch, tmp_path):
-    robot = _CompatibilityCameraRobot()
-    robot.sample_state()
-    disabled_profile = {"width": 640, "height": 480, "stream_fps": 60, "read_hz": 60}
-    env = _NonDefaultCompatibilityEnv(
-        robot,
-        {"type": "act_mcap", "save_dir": str(tmp_path)},
-        {"enabled": False, "cameras": {"profiles": {"head": disabled_profile}}},
-    )
-    timestamps = iter([10.0, 10.04, 10.05, 10.05])
-    monkeypatch.setattr(env_module.time, "perf_counter", lambda: next(timestamps))
-
-    env.step_observe()
-    env.step_observe()
-    streams = env.health()["streams"]
-
-    assert streams["enabled"] is False
-    assert streams["state_hz"] == env.HZ
-    assert streams["leader_read_hz"] == env.HZ
-    head = streams["cameras"]["head"]
-    assert head["measured_hz"] == pytest.approx(25.0)
-    assert {**head, "measured_hz": 25.0} == {
-        "stream_hz": None,
-        "read_hz": env.OBS_HZ,
-        "measured_hz": 25.0,
-        "last_sample_age_s": 0.01,
-        "error": None,
-    }
-
-
-def test_compatibility_camera_error_is_reported_and_cleared_after_recovery(tmp_path):
-    robot = _FailingCompatibilityCameraRobot()
-    robot.sample_state()
-    robot.ready = True
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env.loop_alive = env.observe_alive = True
-
-    with pytest.raises(CameraReadError, match="camera head read failed"):
-        env.step_observe()
-
-    failed = env.health()
-    assert failed["ready"] is False
-    assert failed["last_error"] == "OSError: disconnected"
-    assert failed["streams"]["camera_errors"] == {"head": "OSError: disconnected"}
-    assert failed["streams"]["cameras"]["head"]["error"] == "OSError: disconnected"
-
-    robot.fail_camera = False
-    env.step_observe()
-
-    recovered = env.health()
-    assert recovered["ready"] is True
-    assert recovered["last_error"] is None
-    assert recovered["streams"]["camera_errors"] == {}
-    assert recovered["streams"]["cameras"]["head"]["error"] is None
-
-
-def test_compatibility_missing_camera_sample_is_reported(tmp_path):
-    robot = _MissingCompatibilityCameraRobot()
-    robot.sample_state()
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-
-    env.step_observe()
-
-    assert env.health()["streams"]["camera_errors"] == {"head": "camera sample missing from compatibility observation"}
-
-
-def test_compatibility_partial_observation_does_not_clear_existing_camera_errors(tmp_path):
-    robot = _PartialCompatibilityCameraRobot()
-    robot.sample_state()
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env._camera_errors = {"head": "OSError: disconnected", "wrist": "OSError: disconnected"}
-    env.observation = {"previous": "complete"}
-    published = []
-    env.on_frame = published.append
-
-    env.step_observe()
-
-    assert env.health()["streams"]["camera_errors"] == {
-        "head": "OSError: disconnected",
-        "wrist": "camera sample missing from compatibility observation",
-    }
-    assert env.observation == {"previous": "complete"}
-    assert published == []
-    assert env._camera_prev_t == {"head": 0.0, "wrist": 0.0}
-
-
-def test_test_robot_compatibility_read_preserves_failing_camera_name():
+def test_test_robot_bulk_read_preserves_failing_camera_name():
     class _FailingSensor:
         def get_information(self):
             raise OSError("camera offline")
@@ -429,7 +308,7 @@ def test_server_closes_publisher_when_env_stop_fails(monkeypatch):
     assert closed.is_set()
 
 
-def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatch):
+def test_build_observation_timestamps_after_state_snapshot(monkeypatch):
     robot = _Robot({"init_joint": [0.0, 0.0]})
     robot.sample_state()
     events = []
@@ -442,7 +321,6 @@ def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatc
             events.append("snapshot released")
 
     robot._motion_lock = TracedLock()
-    monkeypatch.setattr(robot, "capture_images", lambda: events.append("images") or {})
     monkeypatch.setattr("robot.base_robot.time.time", lambda: events.append("timestamp") or 123.0)
 
     observation = robot.build_observation()
@@ -451,7 +329,6 @@ def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatc
     assert events == [
         "state snapshot",
         "snapshot released",
-        "images",
         "state snapshot",
         "timestamp",
         "snapshot released",
@@ -695,7 +572,8 @@ def test_failed_control_step_invalidates_cached_state(tmp_path, monkeypatch):
     robot.sample_state()
     env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
 
-    def fail_step():
+    def fail_step(*, refresh_teleop=True):
+        del refresh_teleop
         raise RuntimeError("hardware write failed")
 
     monkeypatch.setattr(robot, "step", fail_step)
@@ -781,7 +659,7 @@ def test_observe_during_successful_control_update_uses_previous_complete_snapsho
     frames = []
     env.on_frame = frames.append
 
-    monkeypatch.setattr(robot, "step", env.step_observe)
+    monkeypatch.setattr(robot, "step", lambda *, refresh_teleop=True: env.step_observe())
     env.step_control()
 
     assert len(frames) == 1
@@ -1277,52 +1155,3 @@ def test_target_action_rejects_non_finite_values_without_poisoning_control_state
     np.testing.assert_array_equal(robot.target_action, expected)
     robot.step()
     assert np.all(np.isfinite(robot.applied))
-
-
-def test_build_observation_discards_snapshot_invalidated_while_capturing_images():
-    robot = _Robot({"init_joint": [0.0, 0.0]})
-    robot.sample_state()
-    capture_started = threading.Event()
-    release_capture = threading.Event()
-    result = []
-
-    def capture_images():
-        capture_started.set()
-        assert release_capture.wait(timeout=1)
-        return {}
-
-    robot.capture_images = capture_images
-    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
-    observe_thread.start()
-    assert capture_started.wait(timeout=1)
-    robot.get_observation_pose = lambda qpos=None: np.full(robot.POSE, np.nan)
-    with pytest.raises(RuntimeError, match="pose.*finite"):
-        robot.sample_state()
-    release_capture.set()
-    observe_thread.join(timeout=1)
-
-    assert result == [None]
-
-
-def test_build_observation_uses_successful_resample_while_capturing_images():
-    robot = _Robot({"init_joint": [0.0, 0.0]})
-    robot.sample_state()
-    capture_started = threading.Event()
-    release_capture = threading.Event()
-    result = []
-
-    def capture_images():
-        capture_started.set()
-        assert release_capture.wait(timeout=1)
-        return {}
-
-    robot.capture_images = capture_images
-    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
-    observe_thread.start()
-    assert capture_started.wait(timeout=1)
-    robot.get_observation_joint = lambda: np.array([3.0, 4.0])
-    robot.sample_state()
-    release_capture.set()
-    observe_thread.join(timeout=1)
-
-    assert result[0][robot.KEY_QPOS].tolist() == [3.0, 4.0, 0.5]

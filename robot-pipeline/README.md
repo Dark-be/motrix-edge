@@ -337,10 +337,10 @@ streams:
             cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
 ```
 
-`streams` 是运行时严格 schema：`enabled` 只能是 bool，段及其 `recording` / `cameras` / 逐相机 profile
+`streams` 是运行时严格 schema：`enabled` 省略时视为 `true`，显式值只接受 `true`；段及其 `recording` / `cameras` / 逐相机 profile
 拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
-不会静默回退兼容频率。
-未启用时不下发相机 profile，RealSense 保持兼容路径的 JPEG 输出。
+不会静默回退到另一套运行时。`BaseEnv` 调用方完全省略 `streams` 时，也会按机器人声明的相机尺寸生成
+30 Hz profile 并进入同一套多流调度；包内机型配置仍显式写全实际频率。
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为
     `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos`（**状态向量**
@@ -434,8 +434,8 @@ RealSense 深度可通过 `robot.depth.enabled: true` 加入在线观测，随�
 -   `dual_piper` / `dual_alicia_piper`：master 主手（alicia）+ slave 从手（piper），
     左 → 左、右 → 右。
 
-`POST /v1/teleop` `{"enabled": true}` 开启后，多频模式按 `leader_read_hz` 从主臂读取目标，兼容模式
-则每个控制拍读取；控制拍继续对最近目标限速跟随。限速优先使用与控制频率解耦的
+`POST /v1/teleop` `{"enabled": true}` 开启后，统一按 `leader_read_hz` 从主臂读取目标，控制拍继续对最近
+目标限速跟随。限速优先使用与控制频率解耦的
 `robot.max_joint_speed_rad_s`（所有内置机型统一为 π rad/s），旧 `robot.step_rad` 仅按历史 30 Hz
 换算为速度以兼容现场旧配置；两者都缺失时同样回退 π rad/s。遥操作默认关闭
 （adapter 通讯控制中暂时均为 false）。`mode` 选映射模式：

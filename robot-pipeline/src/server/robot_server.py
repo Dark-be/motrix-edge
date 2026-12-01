@@ -152,13 +152,11 @@ def _collector_note(collector_cfg: dict | None) -> str:
 
 def _runtime_note(stream_cfg) -> str:
     """启动清单的运行时行；复用 BaseEnv 归一化后的有效调度，避免与实际运行分叉。"""
-    config = BaseEnv.validate_stream_config(stream_cfg)
-    if not config.get("enabled", False):
-        return "compatibility"
+    config = BaseEnv.validate_stream_config(stream_cfg or {"enabled": True})
     profiles = config.get("cameras", {}).get("profiles", {})
     cameras = ", ".join(f"{name}={float(profile['read_hz']):g}Hz" for name, profile in profiles.items())
     return (
-        f"multirate | control={config['control_hz']:g}Hz | state={config['follower_state_hz']:g}Hz | "
+        f"multistream | control={config['control_hz']:g}Hz | state={config['follower_state_hz']:g}Hz | "
         f"leader={config['leader_read_hz']:g}Hz | cameras={cameras or 'none'}"
     )
 

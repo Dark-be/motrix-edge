@@ -25,7 +25,6 @@ import pytest
 import streams.recording as recording_module
 from collector.mcap_collector import ActMcapCollector
 from env.base_env import BaseEnv
-from mcap_ros2.reader import read_ros2_messages
 
 
 def _wait_until(predicate, timeout=2.0):
@@ -360,50 +359,23 @@ def test_multirate_default_state_rate_does_not_exceed_control_rate(tmp_path, mon
     assert env.stream_config["observation_hz"] == 30
 
 
-def test_disabled_streams_do_not_apply_unvalidated_camera_profiles(tmp_path, monkeypatch):
+def test_disabled_streams_are_rejected(tmp_path, monkeypatch):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
     robot = _Robot()
 
-    env = BaseEnv(
-        robot,
-        {"type": "act_mcap", "save_dir": str(tmp_path)},
-        {
-            "enabled": False,
-            "cameras": {"profiles": {"unexpected": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}}},
-        },
-    )
-
-    assert env.multirate is False
-    assert robot.camera_profiles is None
+    with pytest.raises(ValueError, match="streams.enabled must be true"):
+        BaseEnv(
+            robot,
+            {"type": "act_mcap", "save_dir": str(tmp_path)},
+            {
+                "enabled": False,
+                "cameras": {"profiles": {"unexpected": {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}}},
+            },
+        )
 
 
-def test_compatibility_mode_uses_one_complete_event_for_collect_only_collector(tmp_path, monkeypatch):
-    collector = _LegacyCollector(tmp_path)
-    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
-    robot = _Robot()
-    env = BaseEnv(robot, {"type": "legacy", "save_dir": str(tmp_path)})
-    observation = {
-        "observations/qpos": [1.0],
-        "action": [2.0],
-        "observations/images/head": "head",
-        "observations/images/wrist": "wrist",
-        "timestamp": 1.0,
-    }
-    env.capturing = True
-    env.observation = observation
-
-    env._update_capture()
-    env.capturing = False
-    env._finish_capture_if_needed()
-    env._recorder.finish()
-    env._reconcile_recorder_finalization()
-
-    assert collector.observations == [observation]
-    assert env._recorder.status()["last_summary"]["accepted"] == {"state": 1}
-
-
-def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, monkeypatch):
+def test_omitted_stream_config_uses_unified_runtime(tmp_path, monkeypatch):
     collector = _Collector(tmp_path)
     monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
     robot = _Robot()
@@ -423,8 +395,9 @@ def test_compatibility_runtime_samples_state_and_publishes_capture(tmp_path, mon
     assert robot.state_count == robot.step_count
     assert collector.finished.is_set()
     assert collector.cancelled.is_set() is False
-    assert all("timestamps_ns" not in event for event in collector.states)
-    assert all("timestamps_ns" not in event and "timestamp_metadata" not in event for event in collector.images)
+    assert all("timestamps_ns" in event for event in collector.states)
+    assert all("timestamps_ns" in event and "timestamp_metadata" in event for event in collector.images)
+    assert runtime_health["streams"]["enabled"] is True
     assert runtime_health["streams"]["measured_state_hz"] is not None
     assert runtime_health["streams"]["measured_observation_hz"] is not None
     assert all(camera["measured_hz"] is not None for camera in runtime_health["streams"]["cameras"].values())
@@ -499,30 +472,6 @@ def test_slow_observe_warning_reports_no_successful_samples(tmp_path, monkeypatc
     env._warn_slow_observe(env.OBS_SLOW_FRAME_S)
 
     assert "no successful observation samples" in messages[0]
-
-
-def test_compatibility_runtime_preserves_complete_frame_mcap_sequence(tmp_path, monkeypatch):
-    collector = ActMcapCollector({"save_dir": str(tmp_path)})
-    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
-    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env.observation = {
-        "observations/qpos": np.asarray([1.0]),
-        "action": np.asarray([2.0]),
-        "observations/images/head": np.zeros((8, 8, 3), dtype=np.uint8),
-        "observations/images/wrist": np.zeros((8, 8, 3), dtype=np.uint8),
-        "timestamp": 3.0,
-    }
-    env.capturing = True
-
-    env._update_capture()
-    env.capturing = False
-    env._finish_capture_if_needed()
-    env._recorder.finish()
-
-    messages = list(read_ros2_messages(next(tmp_path.glob("*.mcap"))))
-    assert len(messages) == 4
-    assert {message.sequence_count for message in messages} == {0}
-    assert env._recorder.capacities == {"state": 10}
 
 
 def test_capture_sync_does_not_wait_for_timed_out_writer_cleanup(tmp_path, monkeypatch):
@@ -781,29 +730,6 @@ def test_streams_reject_unknown_keys(config, path):
 def test_positive_stream_numbers_reject_booleans(value):
     with pytest.raises(ValueError, match=r"streams\.control_hz must be a positive number"):
         BaseEnv._positive_number(value, "control_hz")
-
-
-def test_compatibility_state_event_does_not_copy_images(tmp_path, monkeypatch):
-    collector = _Collector(tmp_path)
-    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
-    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env.observation = {
-        "observations/qpos": [1.0],
-        "action": [2.0],
-        "timestamp": 1.0,
-        "observations/images/head": np.zeros((4, 4, 3), dtype=np.uint8),
-        "observations/images/wrist": np.zeros((4, 4, 3), dtype=np.uint8),
-    }
-    env.capturing = True
-
-    env._update_capture()
-    env.capturing = False
-    env._finish_capture_if_needed()
-    env._recorder.finish()
-    env._reconcile_recorder_finalization()
-
-    assert collector.states == [{"observations/qpos": [1.0], "action": [2.0], "timestamp": 1.0}]
-    assert set(collector.images[0]) == set(env.observation)
 
 
 def test_camera_error_makes_health_unready_even_after_a_previous_frame(tmp_path, monkeypatch):

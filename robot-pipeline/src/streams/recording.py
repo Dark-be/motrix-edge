@@ -28,15 +28,14 @@ START_TIMEOUT_SECONDS = 5.0
 class MultiStreamRecorder:
     """Own one collector behind a writer thread and backend lock; admit sensor events independently.
 
-    Producers never call the collector and never wait for disk writes. Split recording opens one
-    bounded state queue and independently bounded image queues; atomic compatibility recording uses
-    one state queue carrying complete observations. Both reject new events when sealed, drain
+    Producers never call the collector and never wait for disk writes. Recording opens one bounded
+    state queue and independently bounded image queues. They reject new events when sealed, drain
     accepted events on normal finish, and discard them on cancel. Episode data stays on the writer;
     metadata and cleanup without a live writer use the same backend lock. The wrapped collector
     remains the schema/metadata single source.
     """
 
-    def __init__(self, collector, capacities: dict[str, int], *, split_events: bool | None = None):
+    def __init__(self, collector, capacities: dict[str, int]):
         values = {str(kind): capacity for kind, capacity in capacities.items()}
         if "state" not in values:
             raise ValueError("recording capacities must define a state queue")
@@ -51,18 +50,8 @@ class MultiStreamRecorder:
             callable(getattr(self.collector, "collect_state", None)),
             callable(getattr(self.collector, "collect_images", None)),
         )
-        if any(split_methods) and not all(split_methods):
+        if not all(split_methods):
             raise ValueError("collector must implement both collect_state() and collect_images()")
-        if split_events is not None and not isinstance(split_events, bool):
-            raise TypeError("split_events must be a bool or None")
-        self._split_collector = all(split_methods) if split_events is None else split_events
-        if self._split_collector and not all(split_methods):
-            raise ValueError("split recording requires collect_state() and collect_images()")
-        if not self._split_collector:
-            if not callable(getattr(self.collector, "collect", None)):
-                raise ValueError("atomic recording requires collect()")
-            if set(values) != {"state"}:
-                raise ValueError("collect()-only collectors require one state queue carrying complete observations")
         self._lock = threading.Lock()
         # The collector is not thread-safe. Episode writes stay on the writer thread; this lock
         # also serializes status reads and metadata updates made outside an active episode.
@@ -449,12 +438,8 @@ class MultiStreamRecorder:
                     break
                 try:
                     if kind == "state":
-                        if self._split_collector:
-                            with self._backend_lock:
-                                self.collector.collect_state(payload)
-                        else:
-                            with self._backend_lock:
-                                self.collector.collect(payload)
+                        with self._backend_lock:
+                            self.collector.collect_state(payload)
                     elif kind == "image" or kind.startswith("image:"):
                         with self._backend_lock:
                             self.collector.collect_images(payload)

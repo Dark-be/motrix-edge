@@ -32,8 +32,7 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **多频运行时**：控制线程按低频主臂目标逐拍 ``step()`` 限速推进，并在同一 worker 的状态拍
   调用 ``sample_state_event()``；逐相机 worker 读取 raw RGB 与源头时间，观测线程用
-  ``build_observation(frames)``
-  组合最新缓存。兼容模式仍由控制线程采样状态、观测线程现场取整帧。
+  ``build_observation(frames)`` 组合最新缓存。运行时没有观测线程现场整帧取相机的回退路径。
 - **名字**：展示名取配置 ``robot.name``，缺省回退类常量 ``NAME``（机型默认名）——同型号多机在
   配置里命名区分（如 ``dual_piper_pc16``）。
 - **硬件接线只在配置里**：控制器端口 / 相机设备来自 ``robot.ports`` / ``robot.cameras``（键清单
@@ -70,7 +69,7 @@ CommitGuard = Callable[[Callable[[], None]], None]
 
 
 class CameraReadError(RuntimeError):
-    """A compatibility-mode camera read failed, preserving the source camera name."""
+    """A camera read failed, preserving the source camera name."""
 
     def __init__(self, camera_name: str, cause: Exception):
         self.camera_name = camera_name
@@ -1098,13 +1097,13 @@ class BaseRobot:
     def _sample_motion_state(self, sample_timestamp_ns: int | None = None) -> dict:
         """采样机械臂侧状态并缓存：状态、实际执行向量及可选实测 / 目标位姿。
 
-        由 env 状态采样路径调用（兼容与多频模式都在控制 worker）；seq 自增，供 server 上报。
+        由 env 状态采样路径在控制 worker 调用；seq 自增，供 server 上报。
         〚observations/qpos〛= **状态向量**（每臂「值 + 夹爪」交错：关节角 + 夹爪，与动作空间无关——
         数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
         执行时回退状态）；实测位姿由**同一拍关节角**正解，支持位姿动作时另发布目标关节段的
         正解（``observations/pose`` / ``observations/pose_target``；``POSE = 0`` 的机器人不提供）；
-        多流 ``sample_state_event()`` 在读取反馈前记录 ``timestamps_ns``；兼容模式的
-        ``sample_state()`` 不扩展逐流时间字段，帧级 ``KEY_TIMESTAMP`` 仍由观测线程打点。
+        ``sample_state_event()`` 在读取反馈前记录 ``timestamps_ns``；单线程调试用的
+        ``sample_state()`` 不扩展逐流时间字段。
         """
         joints = self.get_observation_joint()  # 纯关节反馈；qpos 只在契约边界拼装
         gripper = self.get_observation_gripper()  # 夹爪（每臂 1，分段排布）
@@ -1179,9 +1178,9 @@ class BaseRobot:
         return list(self.depth_cameras)
 
     def capture_images(self) -> dict:
-        """读取各相机帧并组装为契约键（``observations/images/<cam_name>``）——观测线程调用。
+        """批量读取各相机并组装为契约键，供单线程调试使用。
 
-        这是兼容模式的批量图像接口；多频 worker 使用逐相机 ``get_observation_frame()``。
+        运行时逐相机 worker 使用 ``get_observation_frame()``，不会调用本接口。
         """
         return {
             f"{self.CAMERA_PREFIX}{name}": image for name, image in zip(self.IMAGE_NAMES, self.get_observation_images())
@@ -1260,16 +1259,13 @@ class BaseRobot:
         with self._motion_lock:
             if self.motion_state is None:
                 return None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
-        multirate = frames is not None
-        if multirate:
-            # Per-stream timing belongs to recorder events. Preview consumers only need image
-            # payloads and the aggregate preview timestamp below.
-            images = self.images_observation(
-                {name: frame["color"] for name, frame in frames.items()},
-                {name: frame.get("depth") for name, frame in frames.items()},
-            )
-        else:
-            images = self.capture_frames() if self.depth_cameras else self.capture_images()
+        frames = frames or {}
+        # Per-stream timing belongs to recorder events. Preview consumers only need image
+        # payloads and the aggregate preview timestamp below.
+        images = self.images_observation(
+            {name: frame["color"] for name, frame in frames.items()},
+            {name: frame.get("depth") for name, frame in frames.items()},
+        )
         with self._motion_lock:
             state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
             if state is None:
@@ -1278,9 +1274,7 @@ class BaseRobot:
             # 在「打点 → 读快照」之间完成而产生反向时间关系。二者置于同一临界区，控制线程
             # 只能在本帧选定状态并打点之后再发布下一份快照。
             timestamp = time.time()
-            preview_state = (
-                {key: value for key, value in state.items() if key != KEY_TIMESTAMPS_NS} if multirate else state
-            )
+            preview_state = {key: value for key, value in state.items() if key != KEY_TIMESTAMPS_NS}
             observation = {
                 **preview_state,
                 **images,

@@ -47,7 +47,7 @@ def test_depth_is_disabled_by_default():
     robot = _robot()
     robot.sample_state()
 
-    observation = robot.build_observation()
+    observation = robot.build_observation({"head": robot.get_observation_frames()[0]})
 
     assert robot.depth_camera_names() == []
     assert observation is not None
@@ -58,7 +58,7 @@ def test_enabled_depth_is_online_observation_only():
     robot = _robot({"enabled": True})
     robot.sample_state()
 
-    observation = robot.build_observation()
+    observation = robot.build_observation({"head": robot.get_observation_frames()[0]})
 
     assert robot.depth_camera_names() == ["head"]
     assert observation is not None

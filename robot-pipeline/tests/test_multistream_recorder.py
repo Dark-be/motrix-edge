@@ -631,27 +631,9 @@ def test_qpos_and_action_are_admitted_as_one_state_event(tmp_path):
     assert summary["accepted"] == {"state": 1}
 
 
-def test_legacy_collector_receives_one_complete_observation_per_frame(tmp_path):
-    collector = LegacyCollector(tmp_path)
-    recorder = MultiStreamRecorder(collector, capacities={"state": 2})
-    observation = {
-        "observations/qpos": [1.0],
-        "action": [2.0],
-        "observations/images/head": "frame",
-    }
-
-    recorder.start()
-    assert recorder.publish_state(observation)
-    recorder.finish()
-
-    collect_calls = [call for call in collector.calls if isinstance(call, tuple) and call[0] == "collect"]
-    assert collect_calls == [("collect", observation)]
-
-
-@pytest.mark.parametrize("capacities", [{"state": 2, "image": 2}, {"state": 2, "image:head": 2}])
-def test_legacy_collector_rejects_non_atomic_queue_topologies(tmp_path, capacities):
-    with pytest.raises(ValueError, match="one state queue"):
-        MultiStreamRecorder(LegacyCollector(tmp_path), capacities=capacities)
+def test_recorder_rejects_legacy_collect_only_backend(tmp_path):
+    with pytest.raises(ValueError, match="both collect_state.*collect_images"):
+        MultiStreamRecorder(LegacyCollector(tmp_path), capacities={"state": 2})
 
 
 @pytest.mark.parametrize("kind", ["meta", "image:", "images", "other"])
@@ -682,18 +664,6 @@ def test_publish_rejects_unconfigured_image_stream(tmp_path):
         recorder.publish_image({"camera": "wrist"}, name="wrist")
 
     recorder.cancel()
-
-
-def test_legacy_state_only_collector_keeps_collect_fallback(tmp_path):
-    collector = LegacyCollector(tmp_path)
-    recorder = MultiStreamRecorder(collector, capacities={"state": 2})
-    observation = {"observations/qpos": [1.0], "action": [2.0]}
-
-    recorder.start()
-    assert recorder.publish_state(observation)
-    recorder.finish()
-
-    assert ("collect", observation) in collector.calls
 
 
 def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
