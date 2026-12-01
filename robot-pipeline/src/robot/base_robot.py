@@ -62,7 +62,7 @@ from typing import Callable
 import numpy as np
 from utils.data_handler import debug_print
 
-from robot.kinematics import wrap_angles
+from robot.kinematics import tcp, wrap_angles
 
 CommitGuard = Callable[[Callable[[], None]], None]
 
@@ -200,6 +200,12 @@ class BaseRobot:
         self.action: np.ndarray | None = None
         self.target_action: np.ndarray | None = None
         self._validate_state_layout()
+        # 位姿读写原点：Piper 机型配置为工具末端时，读写统一在 TCP 系；无位姿机型仅保留配置供后续能力启用。
+        tcp_section = self.robot_config.get(tcp.SECTION)
+        self.tcp_offsets = tcp.resolve_tcp(tcp_section, self.ARM_NAMES)
+        self.pose_frame = tcp.FRAME_TCP if self.tcp_offsets else tcp.FRAME_FLANGE
+        if bool((tcp_section or {}).get("enabled", False)) and self.POSE <= 0:
+            debug_print(self.name, "robot.tcp 已开启但当前机型不提供位姿，配置暂不参与动作换算", "WARNING")
         self._migrate_legacy_init_qpos()
         # 复位目标：关节段（init_joint，必填）+ 夹爪段（init_gripper，缺省全 1 = 张开）
         self.init_joint = self._init_vector("init_joint", self.JOINT, required=True)
@@ -226,6 +232,39 @@ class BaseRobot:
         # 机械臂侧状态缓存（状态采样路径原子替换；观测线程在锁内选取）
         self.motion_state: dict | None = None
         self._motion_lock = threading.Lock()
+
+    # ---- 末端 TCP 帧换算（位姿读 / 写各自的唯一进出口）----
+    def tcp_offset_of(self, arm: str) -> np.ndarray | None:
+        """返回该臂法兰系 TCP 偏移；未启用时返回 ``None``。"""
+        return self.tcp_offsets.get(str(arm))
+
+    def pose_to_tcp(self, pose: np.ndarray) -> np.ndarray:
+        """法兰系扁平位姿转为当前位姿系；TCP 未启用时保持数值不变。"""
+        offsets = [self.tcp_offset_of(arm) for arm in self.ARM_NAMES]
+        return tcp.to_tcp(pose, offsets, per_arm=self.POSE_DIM_PER_ARM)
+
+    def tcp_to_flange(self, pose: np.ndarray) -> np.ndarray:
+        """当前位姿系扁平位姿还原到法兰系，供 FK/IK 边界使用。"""
+        offsets = [self.tcp_offset_of(arm) for arm in self.ARM_NAMES]
+        return tcp.from_tcp(pose, offsets, per_arm=self.POSE_DIM_PER_ARM)
+
+    def tcp_status(self) -> dict:
+        """返回可上报的 TCP 位姿系与逐臂偏移。"""
+        return {
+            "pose_frame": self.pose_frame,
+            "tcp_offset": None
+            if not self.tcp_offsets
+            else {arm: [float(value) for value in offset] for arm, offset in self.tcp_offsets.items()},
+        }
+
+    def set_tcp(self, enabled: bool, offset=None) -> None:
+        """运行期切换位姿原点；先完整校验，再原子替换运行状态。"""
+        section = dict(self.robot_config.get(tcp.SECTION) or {})
+        if offset is not None:
+            section["offset"] = list(offset)
+        section["enabled"] = bool(enabled)
+        offsets = tcp.resolve_tcp(section, self.ARM_NAMES)
+        self.tcp_offsets, self.pose_frame = offsets, (tcp.FRAME_TCP if offsets else tcp.FRAME_FLANGE)
 
     def _validate_state_layout(self) -> None:
         """在启动期校验状态/动作布局常量，避免 discover 成功后才暴露不一致。"""

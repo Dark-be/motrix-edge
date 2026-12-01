@@ -408,6 +408,10 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 [layout + arms](../wiki/design/robot_pipeline_action_layouts.md)，运动学模型、求解器和坐标系见
 [位姿动作](../wiki/design/robot_pipeline_cartesian.md)。
 
+三个 Piper 随包配置默认把位姿原点设为法兰 `+z` 方向 13 cm 的工具尖端；读写换算同源，FK/IK
+内部仍使用法兰。更换末端后必须实测修改 `robot.tcp.offset`，详见
+[末端 TCP 位姿](../wiki/design/robot_pipeline_tcp.md)。
+
 ## 遥操作
 
 -   `single_piper`：Leader 主臂（读取）+ Follower 从臂（执行），同构映射；

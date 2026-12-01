@@ -102,7 +102,7 @@ class TestRobot(BaseRobot):
         if values.shape != (self.JOINT,) or not np.all(np.isfinite(values)):
             return np.full(self.POSE, np.nan)
         arms = values.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
-        return np.concatenate([TestArmController.joint_to_pose(arm) for arm in arms])
+        return self.pose_to_tcp(np.concatenate([TestArmController.joint_to_pose(arm) for arm in arms]))
 
     def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
         """**目标位姿** = ``FK(关节段目标)``（与 ``get_observation_pose()`` 同一套虚拟正解）。"""
@@ -148,6 +148,7 @@ class TestRobot(BaseRobot):
 
     def _solve_pose(self, pose: np.ndarray, seed: np.ndarray, *, scope: list[str] | None = None) -> np.ndarray:
         """绝对目标位姿（每臂 ``xyz + rpy``）→ 关节段目标（逐臂虚拟逆解，起点 ``seed``）。"""
+        pose = self.tcp_to_flange(pose)
         start_joints = np.asarray(seed, dtype=np.float64).reshape(-1)
         home = np.asarray(self.init_joint, dtype=np.float64).reshape(-1)
         solved = start_joints.copy()

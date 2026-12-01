@@ -203,7 +203,7 @@ class DualAliciaPiperRobot(BaseRobot):
             return np.full(self.POSE, np.nan)
         self._pose_read_error = None
         arms = joints.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
-        return np.concatenate([PiperController.joint_to_pose(arm) for arm in arms])
+        return self.pose_to_tcp(np.concatenate([PiperController.joint_to_pose(arm) for arm in arms]))
 
     def _get_teleop_gripper(self) -> np.ndarray | None:
         """读取左右 master 主手夹爪；任一读数缺失时返回 None。"""

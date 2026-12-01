@@ -22,6 +22,7 @@
 设计与约定见 ``wiki/design/robot_pipeline_cartesian.md``。
 """
 
+from . import tcp
 from .ik import IK_CONFIG_KEYS, IkResult, normalize_ik_config, normalize_ik_seeds, solve_ik
 from .piper import (
     JOINT_LIMIT_MARGIN,
@@ -30,9 +31,12 @@ from .piper import (
     PIPER_SDK_LIMITS,
     PiperKinematics,
 )
+from .tcp import FRAME_FLANGE, FRAME_TCP, from_tcp, from_tcp_block, resolve_tcp, to_tcp, to_tcp_block
 from .transforms import pose6_to_pose7, pose7_to_pose6, quat_xyzw_to_rpy, rpy_to_quat_xyzw, validate_pose7, wrap_angles
 
 __all__ = [
+    "FRAME_FLANGE",
+    "FRAME_TCP",
     "JOINT_LIMIT_MARGIN",
     "IK_CONFIG_KEYS",
     "PIPER_JOINT_LIMITS",
@@ -40,13 +44,19 @@ __all__ = [
     "PIPER_SDK_LIMITS",
     "IkResult",
     "PiperKinematics",
+    "from_tcp",
+    "from_tcp_block",
     "normalize_ik_config",
     "normalize_ik_seeds",
+    "resolve_tcp",
     "pose6_to_pose7",
     "pose7_to_pose6",
     "quat_xyzw_to_rpy",
     "rpy_to_quat_xyzw",
     "solve_ik",
+    "tcp",
+    "to_tcp",
+    "to_tcp_block",
     "validate_pose7",
     "wrap_angles",
 ]

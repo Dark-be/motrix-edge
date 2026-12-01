@@ -70,3 +70,11 @@ def test_all_packaged_robot_profiles_use_pi_joint_speed(monkeypatch, tmp_path):
 
     for name in ("dual_alicia_piper.yml", "dual_piper.yml", "single_piper.yml", "test_robot.yml"):
         assert load_config(name)["robot"]["max_joint_speed_rad_s"] == math.pi
+
+
+def test_all_packaged_piper_profiles_use_13cm_tcp(monkeypatch, tmp_path):
+    """三个 Piper 机型首次引入 TCP 时即统一使用用户确认的 13cm 工具长度。"""
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
+
+    for name in ("dual_alicia_piper.yml", "dual_piper.yml", "single_piper.yml"):
+        assert load_config(name)["robot"]["tcp"] == {"enabled": True, "offset": [0, 0, 0.13], "arms": {}}

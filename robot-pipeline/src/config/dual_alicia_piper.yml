@@ -17,6 +17,10 @@ robot:
     profile: default # 自定义档案及按臂选择方式见 README 的 robot.mit 配置说明
   init_joint: [0, 0.1, 0, 0, 0, 0, 0, 0.1, 0, 0, 0, 0] # 初始关节角（rad，每臂 6）：joint 空间
   init_gripper: [1, 1] # 初始夹爪开合（每臂 1，1 = 张开）：gripper 空间
+  tcp:
+    enabled: true # 位姿观测以工具尖端为原点
+    offset: [0, 0, 0.13] # TCP 在法兰系 +z 方向 13 cm；更换末端后必须实测重验
+    arms: {}
   # 硬件接线（**值必填**：缺失 / 空串 → 启动即报错；代码不内置现场值，也不放占位值）
   ports: # 控制器端口（键 = 代码里的角色名）
     left_master: "" # 左主手（Alicia 示教臂）串口设备节点：**现场填写**（留空 → 启动报错）

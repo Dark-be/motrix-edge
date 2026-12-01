@@ -154,10 +154,10 @@ class DualPiperRobot(BaseRobot):
         if values.shape != (self.JOINT,) or not np.all(np.isfinite(values)):
             return np.full(self.POSE, np.nan)
         arms = values.reshape(len(self.ARM_NAMES), self.JOINTS_PER_ARM)
-        return np.concatenate([PiperController.joint_to_pose(arm) for arm in arms])
+        return self.pose_to_tcp(np.concatenate([PiperController.joint_to_pose(arm) for arm in arms]))
 
     def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
-        """**目标位姿** = ``FK(关节段目标)``（每臂 ``xyz + rpy``，法兰系，米 / 弧度）。
+        """**目标位姿** = ``FK(关节段目标)``（每臂 ``xyz + rpy``，当前位姿系，米 / 弧度）。
 
         与 ``get_observation_pose()`` 同一套静态正解；调用方可传入本条命令已经取得的关节目标
         快照，未传时才读取 ``_target_joints()``。因此与 ``observations/pose`` 同系可比。
@@ -218,6 +218,7 @@ class DualPiperRobot(BaseRobot):
 
         逆解在**控制线程**里、每条命令只做一次（不进 30Hz 控制拍）；失败只影响该条命令。
         """
+        pose = self.tcp_to_flange(pose)
         start_joints = np.asarray(seed, dtype=np.float64).reshape(-1)
         home = np.asarray(self.init_joint, dtype=np.float64).reshape(-1)
         solved = start_joints.copy()
