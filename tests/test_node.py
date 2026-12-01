@@ -502,7 +502,15 @@ class _FakeExecAdapter:
         self.execute_layouts.append(layout)
         self.execute_arms.append(arms)
 
-    def set_teleop(self, enabled: bool, mode: str | None = None):
+    def set_teleop(
+        self,
+        enabled: bool,
+        mode: str | None = None,
+        *,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ):
+        del follow_space, follow_axes
         if self.teleop_error is not None:
             raise self.teleop_error
         self.teleop_calls.append((bool(enabled), mode))
@@ -816,7 +824,13 @@ def test_robot_teleop_disable_omits_ignored_mode_from_reply():
 
     assert adapter.teleop_calls == [(False, "delta")]
     assert replies[0].status == "ok"
-    assert replies[0].data == {"node_state": NodeState.READY, "teleop": False, "mode": None}
+    assert replies[0].data == {
+        "node_state": NodeState.READY,
+        "teleop": False,
+        "mode": None,
+        "follow_space": None,
+        "follow_axes": None,
+    }
 
 
 def test_robot_teleop_drops_expired_submit_before_sdk_side_effect():

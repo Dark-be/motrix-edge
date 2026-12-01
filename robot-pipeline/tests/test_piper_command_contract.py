@@ -219,6 +219,80 @@ def _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, *, warns):
     assert warning_count == int(warns)
 
 
+def test_pose_teleop_absolute_locks_unselected_axes(piper_modules, monkeypatch):
+    _, robot_module = piper_modules
+    robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    master_joint = np.arange(robot.JOINT, dtype=np.float64)
+    slave_joint = np.arange(robot.JOINT, dtype=np.float64) + 20.0
+    master_pose = np.array([1, 2, 3, 0.1, 0.2, 0.3, 4, 5, 6, 0.4, 0.5, 0.6], dtype=np.float64)
+    slave_pose = np.array([10, 11, 12, 1.1, 1.2, 1.3, 13, 14, 15, 1.4, 1.5, 1.6], dtype=np.float64)
+    monkeypatch.setattr(
+        robot, "_pose_of_joints", lambda q: master_pose if np.array_equal(q, master_joint) else slave_pose
+    )
+    seen = {}
+    assert robot.enable_teleop("absolute", "pose", ["x", "yaw"])
+    robot._capture_teleop_anchor(
+        robot.interleave_state(master_joint, np.array([0.25, 0.75])),
+        robot.interleave_state(slave_joint, np.array([0.5, 0.5])),
+    )
+
+    def solve(pose, kind, **kwargs):
+        del kind, kwargs
+        seen["pose"] = np.asarray(pose).copy()
+        return slave_joint
+
+    monkeypatch.setattr(robot, "_prepare_target", solve)
+    robot._pose_teleop_target(master_joint)
+    expected = slave_pose.copy()
+    expected[[0, 6]] = master_pose[[0, 6]]
+    expected[[5, 11]] = master_pose[[5, 11]]
+    np.testing.assert_allclose(seen["pose"], expected)
+
+
+def test_pose_teleop_delta_uses_pose_anchor_and_wraps_rotation(piper_modules, monkeypatch):
+    _, robot_module = piper_modules
+    robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
+    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    master_ref_joint = np.zeros(robot.JOINT)
+    master_now_joint = np.ones(robot.JOINT)
+    slave_joint = np.full(robot.JOINT, 2.0)
+    master_ref_pose = np.zeros(robot.POSE)
+    master_now_pose = np.zeros(robot.POSE)
+    master_now_pose[[0, 6]] = [0.2, -0.1]
+    master_now_pose[[5, 11]] = [np.pi + 0.2, -np.pi - 0.3]
+    slave_pose = np.full(robot.POSE, 0.5)
+
+    def fk(q):
+        if np.array_equal(q, master_ref_joint):
+            return master_ref_pose
+        if np.array_equal(q, master_now_joint):
+            return master_now_pose
+        return slave_pose
+
+    monkeypatch.setattr(robot, "_pose_of_joints", fk)
+    seen = {}
+
+    def solve(pose, kind, **kwargs):
+        del kind, kwargs
+        seen["pose"] = np.asarray(pose).copy()
+        return slave_joint
+
+    monkeypatch.setattr(robot, "_prepare_target", solve)
+    assert robot.enable_teleop("delta", "pose", ["x", "yaw"])
+    robot._capture_teleop_anchor(
+        robot.interleave_state(master_ref_joint, np.array([0.25, 0.75])),
+        robot.interleave_state(slave_joint, np.array([0.5, 0.5])),
+    )
+    robot._pose_teleop_target(master_now_joint)
+
+    expected = slave_pose.copy()
+    expected[[0, 6]] += [0.2, -0.1]
+    expected[[5, 11]] += [-np.pi + 0.2, np.pi - 0.3]
+    expected[[5, 11]] = (expected[[5, 11]] + np.pi) % (2 * np.pi) - np.pi
+    np.testing.assert_allclose(seen["pose"], expected)
+
+
 @pytest.mark.parametrize(
     ("joint", "torque_ff", "message"),
     [

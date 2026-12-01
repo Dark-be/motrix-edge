@@ -18,16 +18,7 @@ export interface PolicyConfigItem {
     /** 展示名（表单标签） */
     label: string;
     /** 控件 / 校验类型；map 与 rtc 类型由 YAML 配置层使用。 */
-    type:
-        | "text"
-        | "int"
-        | "float"
-        | "bool"
-        | "string_list"
-        | "string_map"
-        | "float_map"
-        | "float_vector_map"
-        | "rtc";
+    type: "text" | "int" | "float" | "bool" | "string_list" | "string_map" | "float_map" | "float_vector_map" | "rtc";
     /** 是否必填（缺失时 `missing` 会列出该项；推理 / 录制按钮据此门控） */
     required?: boolean;
     /** 会话内改动是否**立即生效**：true = 策略每次请求现读；false = 会话级 / 握手级（退出重进才生效） */
@@ -173,6 +164,8 @@ export interface BoundAdapter {
     teleop_follow_space?: "joint" | "pose" | string | null;
     /** pose teleop 当前/缺省跟随轴；未列轴即锁定 */
     teleop_follow_axes?: string[] | null;
+    /** 当前 Adapter 真实贯通的动作空间；用于隐藏不支持的 Pose 示教。 */
+    action_spaces?: string[];
 }
 
 export interface AdapterDetails {

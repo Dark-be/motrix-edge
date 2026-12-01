@@ -35,6 +35,7 @@ from motrix_edge.command import (
     ok_result,
     parse_bool,
     parse_execute_params,
+    parse_teleop_follow,
     parse_teleop_mode,
 )
 from motrix_edge.errors import ErrorCode
@@ -219,7 +220,10 @@ class BaseSession:
         try:
             enabled = parse_bool(cmd.params.get("enabled"))
             mode = parse_teleop_mode(cmd.params.get("mode"))
-            self.adapter.set_teleop(enabled, mode)
+            follow_space, follow_axes = parse_teleop_follow(
+                cmd.params.get("follow_space"), cmd.params.get("follow_axes")
+            )
+            self.adapter.set_teleop(enabled, mode, follow_space=follow_space, follow_axes=follow_axes)
         except ValueError as exc:
             self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
             return
@@ -230,7 +234,16 @@ class BaseSession:
                 CommandResult(status="error", error=f"teleop command failed: {exc}", code=ErrorCode.UPSTREAM_ERROR),
             )
             return
-        self._reply(cmd, ok_result(state=state, teleop=enabled, mode=mode if enabled else None))
+        self._reply(
+            cmd,
+            ok_result(
+                state=state,
+                teleop=enabled,
+                mode=mode if enabled else None,
+                follow_space=follow_space if enabled else None,
+                follow_axes=follow_axes if enabled else None,
+            ),
+        )
 
     def _reset_robot(self, cmd, state: str = "ready") -> None:
         """robot reset：截止时间已过则丢弃，否则复位并回执。"""

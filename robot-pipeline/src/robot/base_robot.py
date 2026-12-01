@@ -179,6 +179,10 @@ class BaseRobot:
     TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target（示教采集）
     TELEOP_MODE_DELTA = "delta"  # 锚点增量：target = slave_ref + (master_now − master_ref)（人工接管）
     TELEOP_MODES = (TELEOP_MODE_ABSOLUTE, TELEOP_MODE_DELTA)
+    TELEOP_FOLLOW_JOINT = "joint"
+    TELEOP_FOLLOW_POSE = "pose"
+    TELEOP_FOLLOW_SPACES = (TELEOP_FOLLOW_JOINT, TELEOP_FOLLOW_POSE)
+    TELEOP_POSE_AXES = ("x", "y", "z", "roll", "pitch", "yaw")
 
     def __init__(self, robot_config: dict | None = None):
         self.robot_config = dict(robot_config or {})
@@ -234,8 +238,12 @@ class BaseRobot:
         # 遥操作：开关 + 映射模式 + 增量锚点（锚点在接管后首拍采样，见 _capture_teleop_anchor）
         self.teleop_enabled = False
         self.teleop_mode = self.TELEOP_MODE_ABSOLUTE
+        self.teleop_follow_space = self.TELEOP_FOLLOW_JOINT
+        self.teleop_follow_axes: tuple[str, ...] = ()
         self.teleop_master_ref: np.ndarray | None = None  # 主臂锚点读数（delta 模式）
         self.teleop_slave_ref: np.ndarray | None = None  # 从臂锚点位姿（delta 模式，接管瞬间）
+        self.teleop_master_pose_ref: np.ndarray | None = None
+        self.teleop_slave_pose_ref: np.ndarray | None = None
         self._teleop_target_error: str | None = None  # 非法主手读数原因（同原因只告警一次）
         # 逐臂记录最近一次夹爪目标是否越界：scoped 命令只能更新自己的作用域，不能清掉
         # 其他臂仍在持续的裁剪状态。
@@ -867,7 +875,30 @@ class BaseRobot:
         debug_print(self.name, "Safe stop executed.", "WARNING")
 
     # ---- 遥操作（模式 / 锚点；adapter 通讯控制中暂时均为 False）-------------------------
-    def enable_teleop(self, mode: str = TELEOP_MODE_ABSOLUTE) -> bool:
+    def resolve_teleop_follow(self, follow_space=None, follow_axes=None) -> tuple[str, tuple[str, ...]]:
+        """校验遥操作跟随空间和 Pose 轴白名单，不改变运行状态。"""
+        space = self.TELEOP_FOLLOW_JOINT if follow_space is None else str(follow_space).strip().lower()
+        if space not in self.TELEOP_FOLLOW_SPACES:
+            raise ValueError(f"{self.name}: unknown teleop follow_space {follow_space!r}")
+        if space == self.TELEOP_FOLLOW_JOINT:
+            if follow_axes is not None:
+                raise ValueError(f"{self.name}: follow_axes is only valid for pose teleop")
+            return space, ()
+        if self.ACTION_SPACE_POSE not in self.ACTION_SPACES or self.POSE <= 0:
+            raise ValueError(f"{self.name}: pose teleop is not supported")
+        axes = (
+            self.TELEOP_POSE_AXES if follow_axes is None else tuple(str(axis).strip().lower() for axis in follow_axes)
+        )
+        if not axes or len(set(axes)) != len(axes) or any(axis not in self.TELEOP_POSE_AXES for axis in axes):
+            raise ValueError(f"{self.name}: follow_axes must be a nonempty unique subset of {self.TELEOP_POSE_AXES}")
+        return space, tuple(axes)
+
+    def enable_teleop(
+        self,
+        mode: str = TELEOP_MODE_ABSOLUTE,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ) -> bool:
         """启用遥操作（``mode`` 决定主臂读数 → 从臂 target 的映射）。
 
         - ``absolute``（缺省）：主臂**绝对**位姿直连从臂 target——主从同构、位姿已对齐的示教采集。
@@ -882,10 +913,13 @@ class BaseRobot:
         if mode not in self.TELEOP_MODES:
             debug_print(self.name, f"Unknown teleop mode {mode!r} (expect {self.TELEOP_MODES})", "ERROR")
             return False
+        space, axes = self.resolve_teleop_follow(follow_space, follow_axes)
         self.teleop_mode = mode
+        self.teleop_follow_space = space
+        self.teleop_follow_axes = axes
         self._clear_teleop_anchor()
         self.teleop_enabled = True
-        debug_print(self.name, f"Teleop enabled (mode={mode})", "INFO")
+        debug_print(self.name, f"Teleop enabled (mode={mode}, follow_space={space}, axes={list(axes)})", "INFO")
         return True
 
     def disable_teleop(self):
@@ -921,15 +955,54 @@ class BaseRobot:
         # 两端读数由调用方先备齐，再一起提交；不能留下只有一侧的半锚点。
         master_ref = np.asarray(master_now, dtype=np.float64).copy()
         slave_ref = np.asarray(slave_now, dtype=np.float64).copy()
+        master_pose = slave_pose = None
+        if self.teleop_follow_space == self.TELEOP_FOLLOW_POSE:
+            master_joint, _ = self.split_state(master_ref)
+            slave_joint, _ = self.split_state(slave_ref)
+            master_pose = np.asarray(self._pose_of_joints(master_joint), dtype=np.float64).reshape(-1)
+            slave_pose = np.asarray(self._pose_of_joints(slave_joint), dtype=np.float64).reshape(-1)
+            if master_pose.shape != (self.POSE,) or slave_pose.shape != (self.POSE,):
+                raise CartesianActionError(f"{self.name}: pose teleop anchor has invalid dimension")
+            if not np.all(np.isfinite(master_pose)) or not np.all(np.isfinite(slave_pose)):
+                raise CartesianActionError(f"{self.name}: pose teleop anchor contains non-finite values")
         self.teleop_master_ref = master_ref
         self.teleop_slave_ref = slave_ref
+        self.teleop_master_pose_ref = None if master_pose is None else master_pose.copy()
+        self.teleop_slave_pose_ref = None if slave_pose is None else slave_pose.copy()
         debug_print(self.name, "Teleop anchor captured (delta mode).", "INFO")
 
     def _clear_teleop_anchor(self):
         """清空增量锚点（开启 / 关闭遥操作时调用；锚点在接管期间固定不变）。"""
         self.teleop_master_ref = None
         self.teleop_slave_ref = None
+        self.teleop_master_pose_ref = None
+        self.teleop_slave_pose_ref = None
         self._teleop_target_error = None
+
+    def _pose_teleop_target(self, master_joint: np.ndarray) -> np.ndarray:
+        """按 absolute/delta 与轴白名单生成从臂关节目标；位姿在各臂自身 base 中表达。"""
+        if self.teleop_master_pose_ref is None or self.teleop_slave_pose_ref is None or self.teleop_slave_ref is None:
+            raise CartesianActionError(f"{self.name}: pose teleop anchor is unavailable")
+        master_pose = np.asarray(self._pose_of_joints(master_joint), dtype=np.float64).reshape(-1)
+        if master_pose.shape != (self.POSE,) or not np.all(np.isfinite(master_pose)):
+            raise CartesianActionError(f"{self.name}: master pose is invalid")
+        target_pose = self.teleop_slave_pose_ref.copy()
+        followed = set(self.teleop_follow_axes)
+        for start in range(0, self.POSE, self.POSE_DIM_PER_ARM):
+            for offset, axis in enumerate(self.TELEOP_POSE_AXES):
+                if axis not in followed:
+                    continue
+                index = start + offset
+                if self.teleop_mode == self.TELEOP_MODE_DELTA:
+                    delta = master_pose[index] - self.teleop_master_pose_ref[index]
+                    if offset >= 3:
+                        delta = float(wrap_angles(np.asarray([delta]))[0])
+                    target_pose[index] = self.teleop_slave_pose_ref[index] + delta
+                else:
+                    target_pose[index] = master_pose[index]
+            target_pose[start + 3 : start + 6] = wrap_angles(target_pose[start + 3 : start + 6])
+        seed, _ = self.split_state(self.teleop_slave_ref)
+        return self._prepare_target(target_pose, self.ACTION_SPACE_POSE, seed=seed)
 
     def _refresh_teleop_target(self, control_state: np.ndarray):
         """本拍遥操作 target 刷新（``step()`` 在遥操作开启时调用；主臂读不到 → 保持原 target）。
@@ -953,12 +1026,25 @@ class BaseRobot:
                 )
             master_now = self.interleave_state(master_joint, master_gripper)
             self._teleop_target_error = None
+            needs_anchor = (
+                self.teleop_mode == self.TELEOP_MODE_DELTA or self.teleop_follow_space == self.TELEOP_FOLLOW_POSE
+            )
+            if needs_anchor and self.teleop_master_ref is None:
+                slave_now = self.interleave_state(control_state[: self.JOINT], control_state[self.JOINT :])
+                self._capture_teleop_anchor(master_now, slave_now)
+            if self.teleop_follow_space == self.TELEOP_FOLLOW_POSE:
+                target_joint = self._pose_teleop_target(master_joint)
+                if self.teleop_mode == self.TELEOP_MODE_DELTA:
+                    _, master_gripper_ref = self.split_state(self.teleop_master_ref)
+                    _, slave_gripper_ref = self.split_state(self.teleop_slave_ref)
+                    target_gripper = slave_gripper_ref + (master_gripper - master_gripper_ref)
+                else:
+                    target_gripper = master_gripper
+                self._set_interleaved_target(self.interleave_state(target_joint, target_gripper))
+                return
             if self.teleop_mode != self.TELEOP_MODE_DELTA:
                 self._set_interleaved_target(master_now)
                 return
-            if self.teleop_master_ref is None:
-                slave_now = self.interleave_state(control_state[: self.JOINT], control_state[self.JOINT :])
-                self._capture_teleop_anchor(master_now, slave_now)
             self.set_target_action_delta(master_now - self.teleop_master_ref)
         except (TypeError, ValueError, OverflowError) as exc:
             reason = str(exc) or exc.__class__.__name__

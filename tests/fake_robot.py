@@ -185,7 +185,15 @@ class FakeRobotAdapter(RobotAdapter):
                 self._pose = target.copy()
                 self._pose_target = target
 
-    def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
+    def set_teleop(
+        self,
+        enabled: bool,
+        mode: str | None = None,
+        *,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ) -> None:
+        del follow_space, follow_axes
         self.teleop_calls.append((bool(enabled), mode))
 
     def start_capture(self) -> None:

@@ -60,6 +60,7 @@ from motrix_edge.command import (
     parse_bool,
     parse_meta,
     parse_rollout_mode,
+    parse_teleop_follow,
     parse_teleop_mode,
     policy_config_status,
     set_policy_config,
@@ -150,14 +151,22 @@ def test_health_returns_identity_and_version():
     assert [item["key"] for item in by_type["openpi"]["config_items"]] == [
         "host",
         "port",
+        "output_layout",
+        "output_arms",
+        "infer_freq",
         "warmup_required",
+        "rtc",
         "prompt",
         "image_size",
     ]
     assert [item["key"] for item in by_type["lerobot-act"]["config_items"]] == [
         "host",
         "port",
+        "output_layout",
+        "output_arms",
+        "infer_freq",
         "warmup_required",
+        "rtc",
         "pretrained_name_or_path",
         "device",
         "actions_per_chunk",
@@ -1149,6 +1158,15 @@ def test_optional_mode_parsers_do_not_treat_non_string_falsy_values_as_missing(r
         parse_rollout_mode(raw)
 
 
+def test_parse_pose_teleop_follow_contract():
+    assert parse_teleop_follow("pose", ["x", "yaw"]) == ("pose", ["x", "yaw"])
+    assert parse_teleop_follow("joint", None) == ("joint", None)
+    with pytest.raises(ValueError, match="only valid"):
+        parse_teleop_follow("joint", ["x"])
+    with pytest.raises(ValueError, match="nonempty unique subset"):
+        parse_teleop_follow("pose", [])
+
+
 def test_commands_capture_episode_start_end_cancel_return_receipts():
     """capture episode lifecycle capabilities return authoritative receipts.
 
@@ -1829,11 +1847,19 @@ def test_infers_status_exposes_policy_config():
     assert [item["key"] for item in cfg["items"]] == [
         "host",
         "port",
+        "output_layout",
+        "output_arms",
+        "infer_freq",
         "warmup_required",
+        "rtc",
         "prompt",
         "image_size",
     ]  # 端点公共项在前
     assert [item["runtime"] for item in cfg["items"]] == [
+        False,
+        False,
+        False,
+        False,
         False,
         False,
         False,

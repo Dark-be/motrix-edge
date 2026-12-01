@@ -20,6 +20,7 @@ export function SessionHooks() {
     const teleop = adapter?.teleop ?? false;
     const mode = adapter?.teleop_mode ?? null;
     const reportedSpace: FollowSpace = adapter?.teleop_follow_space === "pose" ? "pose" : "joint";
+    const supportsPoseTeleop = adapter?.action_spaces?.includes("pose") ?? false;
     const [followSpace, setFollowSpace] = useState<FollowSpace>(reportedSpace);
     useEffect(() => setFollowSpace(reportedSpace), [reportedSpace]);
     const poseTeleop = followSpace === "pose";
@@ -60,7 +61,9 @@ export function SessionHooks() {
                         value={followSpace}
                         options={[
                             { value: "joint", label: "Joint", title: "直接映射关节角" },
-                            { value: "pose", label: "Pose", title: "FK → 位姿约束 → IK，可锁定轴" },
+                            ...(supportsPoseTeleop
+                                ? [{ value: "pose" as const, label: "Pose", title: "FK → 位姿约束 → IK，可锁定轴" }]
+                                : []),
                         ]}
                         onChange={setFollowSpace}
                         disabled={busy || teleop}

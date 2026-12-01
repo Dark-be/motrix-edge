@@ -63,6 +63,8 @@ from motrix_edge.adapter.http_contract import (
     FIELD_RUNNING,
     FIELD_STREAMS,
     FIELD_TELEOP_ENABLED,
+    FIELD_TELEOP_FOLLOW_AXES,
+    FIELD_TELEOP_FOLLOW_SPACE,
     FIELD_TELEOP_MODE,
     PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
@@ -461,11 +463,11 @@ def test_single_piper_adapter_matches_robot_contract():
     assert adapter.ARM_NAMES == ("right",)
     assert adapter.enabled_arms == ["right"]
     assert adapter.action_dim == 7
-    assert adapter.capabilities.action_spaces == ["joint", "gripper"]
-    assert adapter.capabilities.pose_dim == 0
-    assert adapter.capabilities.pose_frame == "unknown"
+    assert adapter.capabilities.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert adapter.capabilities.pose_dim == 6
+    assert adapter.capabilities.pose_frame == "flange"
     assert adapter.images == ["cam_head", "cam_right_wrist"]
-    assert set(adapter.action_layouts()) == {"joint", "gripper", "joint+gripper", "gripper+joint"}
+    assert {"joint+gripper", "pose+gripper", "pose_delta+gripper"} <= set(adapter.action_layouts())
 
 
 def test_get_single_piper_adapter_from_entry_point():
@@ -572,9 +574,24 @@ def test_set_teleop_forwards_to_sdk():
     assert adapter.teleop_mode == "delta"
     assert adapter._http.posts[-1] == (PATH_TELEOP, {FIELD_TELEOP_ENABLED: True, FIELD_TELEOP_MODE: "delta"})
 
+    adapter.set_teleop(True, "absolute", follow_space="pose", follow_axes=["x", "yaw"])
+    assert adapter.teleop_follow_space == "pose"
+    assert adapter.teleop_follow_axes == ["x", "yaw"]
+    assert adapter._http.posts[-1] == (
+        PATH_TELEOP,
+        {
+            FIELD_TELEOP_ENABLED: True,
+            FIELD_TELEOP_MODE: "absolute",
+            FIELD_TELEOP_FOLLOW_SPACE: "pose",
+            FIELD_TELEOP_FOLLOW_AXES: ["x", "yaw"],
+        },
+    )
+
     adapter.set_teleop(False)
     assert adapter.teleop_enabled is False
     assert adapter.teleop_mode is None  # 关闭后不留模式
+    assert adapter.teleop_follow_space is None
+    assert adapter.teleop_follow_axes is None
     assert adapter._http.posts[-1] == (PATH_TELEOP, {FIELD_TELEOP_ENABLED: False})
 
 

@@ -201,8 +201,9 @@ def test_single_piper_hardware_boundary_rejects_non_finite_gripper(single_piper)
     assert follower.gripper == 1.0
 
 
-def test_single_piper_does_not_inherit_pose_regions(single_piper):
-    assert single_piper.SinglePiperRobot.POSE == 0
+def test_single_piper_declares_single_arm_pose_regions(single_piper):
+    assert single_piper.SinglePiperRobot.POSE == 6
+    assert single_piper.SinglePiperRobot.POSE_DIM_PER_ARM == 6
 
 
 def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_piper):

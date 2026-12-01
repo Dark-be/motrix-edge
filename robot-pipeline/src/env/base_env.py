@@ -456,14 +456,22 @@ class BaseEnv:
         debug_print(self.robot.name, "HTTP 收到命令: safe_stop（急停）", "INFO")
         self.commands.put(("safe_stop", None))
 
-    def robot_set_teleop(self, enabled: bool, mode: str | None = None):
+    def robot_set_teleop(
+        self,
+        enabled: bool,
+        mode: str | None = None,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ):
         """设置遥操作（``enabled``：True=遥操作 / False=程控；``mode``：映射模式）：入队，控制线程执行。
 
         ``mode`` 为 ``absolute``（缺省，主臂绝对位姿直连）或 ``delta``（**人工接管**：以接管
         瞬间的主 / 从位姿为锚点，只叠加主臂增量）——具体语义与锚点采样见 ``BaseRobot``。
         """
         debug_print(self.robot.name, f"HTTP 收到命令: teleop enabled={bool(enabled)} mode={mode}", "INFO")
-        self.commands.put(("teleop", (bool(enabled), mode)))
+        if enabled:
+            self.robot.resolve_teleop_follow(follow_space, follow_axes)
+        self.commands.put(("teleop", (bool(enabled), mode, follow_space, follow_axes)))
 
     def robot_capture_start(self):
         """开始一轮采集（episode 开始）：入队，由观测线程置 capturing=True。
@@ -548,6 +556,8 @@ class BaseEnv:
             "measured_hz": self.measured_hz,
             "teleop_enabled": bool(self.robot.teleop_enabled),
             "teleop_mode": self.robot.teleop_mode if self.robot.teleop_enabled else None,
+            "teleop_follow_space": self.robot.teleop_follow_space if self.robot.teleop_enabled else None,
+            "teleop_follow_axes": list(self.robot.teleop_follow_axes) if self.robot.teleop_enabled else None,
             "streams": {
                 "enabled": True,
                 "state_hz": self.STATE_HZ,
@@ -1060,13 +1070,11 @@ class BaseEnv:
                 elif cmd == "safe_stop":
                     self.robot.safe_stop()
                 elif cmd == "teleop":
-                    enabled, mode = payload
+                    enabled, mode, follow_space, follow_axes = payload
                     if not enabled:
                         self.robot.disable_teleop()
-                    elif mode:
-                        self.robot.enable_teleop(mode)
                     else:
-                        self.robot.enable_teleop()
+                        self.robot.enable_teleop(mode or self.robot.TELEOP_MODE_ABSOLUTE, follow_space, follow_axes)
                 else:
                     debug_print(self.robot.name, f"unknown command '{cmd}' ignored", "WARNING")
             except CommandDeadlineExceeded as exc:

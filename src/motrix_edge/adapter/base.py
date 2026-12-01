@@ -641,7 +641,14 @@ class RobotAdapter(ABC):
         raise NotImplementedError
 
     # ---- teleop（遥操作 / 人工接管）-------------------------------------------
-    def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
+    def set_teleop(
+        self,
+        enabled: bool,
+        mode: str | None = None,
+        *,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ) -> None:
         """设置遥操作（``True``=遥操作 / ``False``=程控 / 推理控制）。
 
         ``mode`` 为遥操作映射模式（``absolute`` 缺省 / ``delta`` = **人工接管**：以接管瞬间

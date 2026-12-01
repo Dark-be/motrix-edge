@@ -29,14 +29,14 @@ class SinglePiperAdapter(DualPiperAdapter):
 
     ARM_NAMES = ("right",)
     DEFAULT_ENABLED_ARMS = ARM_NAMES
-    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.GRIPPER)
+    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
     HOME = {
         ActionSpace.JOINT.value: [0.0] * 6,
         ActionSpace.GRIPPER.value: [1.0],
     }
-    POSE_DIM_PER_ARM = 0
-    HAS_POSE_TARGET = False
-    POSE_FRAME = "unknown"
+    POSE_DIM_PER_ARM = 6
+    HAS_POSE_TARGET = True
+    POSE_FRAME = "flange"
 
     IMAGES = {name: DualPiperAdapter.IMAGES[name] for name in ("cam_head", "cam_right_wrist")}
     DEPTH_CAMERAS = tuple(IMAGES)

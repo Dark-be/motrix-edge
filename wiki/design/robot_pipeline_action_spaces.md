@@ -51,8 +51,8 @@
 
 -   **缺省 `joint+gripper`**：不带 `layout`（HTTP 字段 / CLI 参数）时保持既有公开交错动作向量；
     纯关节动作须显式传 `layout="joint"`。
--   **声明式支持**：机器人用类常量 `ACTION_SPACES` 声明（`single_piper` 未接入位姿时为
-    `("joint", "gripper")`，`dual_piper` 为 `("joint", "pose", "pose_delta", "gripper")`）；
+-   **声明式支持**：机器人用类常量 `ACTION_SPACES` 声明；`single_piper` 与 `dual_piper` 均为
+    `("joint", "pose", "pose_delta", "gripper")`，未接入位姿的机型只声明关节与夹爪；
     robot server 据此校验 `layout`。Edge adapter 的能力广播、下发与兼容入口见
     [Motrix Edge Adapter](./motrix_edge_adapter.md#robotadapter-契约)。
 -   **`pose` / `pose_delta` 的解算仍归机器人**：收到位姿（增量）目标时调控制器的**静态**转换
@@ -170,7 +170,7 @@ Edge adapter 的能力广播、作用域裁剪、兼容入口与预览字段由
 ## 部署边界
 
 公开 `observations/qpos` / `action` 仍是每臂 7 维的交错向量。所有机器人进程统一发布 v6；
-`dual_piper` 同时发布实测与目标位姿，`test_robot` / `dual_alicia_piper` 只发布实测 FK，
-`single_piper` 不占位姿区域。该布局不兼容旧 v2/v3，因此升级时应先停 Edge reader，按
+`dual_piper` 与 `single_piper` 同时发布实测与目标位姿，`test_robot` / `dual_alicia_piper` 只发布实测 FK。
+该布局不兼容旧 v2/v3，因此升级时应先停 Edge reader，按
 **机器人进程 → Edge** 的顺序重启；若上次进程异常退出，再按[运行时](./robot_pipeline_runtime.md)
 清理陈旧共享内存。

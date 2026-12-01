@@ -104,6 +104,7 @@ from .params import (
     parse_layout,
     parse_meta,
     parse_rollout_mode,
+    parse_teleop_follow,
     parse_teleop_mode,
     reject_legacy_action_space,
     reject_legacy_qpos,

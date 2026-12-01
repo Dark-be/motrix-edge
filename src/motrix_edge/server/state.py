@@ -65,6 +65,9 @@ def adapter_state(node) -> dict:
         "measured_hz": getattr(health, "measured_hz", None) if health is not None else None,
         "teleop": teleop,
         "teleop_mode": getattr(adapter, "teleop_mode", None) if teleop else None,
+        "teleop_follow_space": getattr(adapter, "teleop_follow_space", None) if teleop else None,
+        "teleop_follow_axes": getattr(adapter, "teleop_follow_axes", None) if teleop else None,
+        "action_spaces": [space.value for space in getattr(adapter, "ACTION_SPACES", ())] if adapter else [],
     }
     streams = getattr(health, "streams", None) if health is not None else None
     if streams:

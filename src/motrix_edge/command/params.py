@@ -192,6 +192,25 @@ def parse_teleop_mode(raw) -> str | None:
     return text
 
 
+def parse_teleop_follow(raw_space, raw_axes) -> tuple[str | None, list[str] | None]:
+    """解析可选 Pose 遥操作空间与轴白名单。"""
+    from motrix_edge.adapter.http_contract import TELEOP_FOLLOW_SPACES, TELEOP_POSE_AXES
+
+    space = None if raw_space is None or not str(raw_space).strip() else str(raw_space).strip().lower()
+    if space is not None and space not in TELEOP_FOLLOW_SPACES:
+        raise ValueError(f"invalid teleop follow_space: {raw_space!r} (expect {'|'.join(TELEOP_FOLLOW_SPACES)})")
+    if raw_axes is None:
+        return space, None
+    if space != "pose":
+        raise ValueError("follow_axes is only valid when follow_space='pose'")
+    if not isinstance(raw_axes, list):
+        raise ValueError("follow_axes must be a nonempty list")
+    axes = [str(axis).strip().lower() for axis in raw_axes]
+    if not axes or any(axis not in TELEOP_POSE_AXES for axis in axes) or len(set(axes)) != len(axes):
+        raise ValueError(f"follow_axes must be a nonempty unique subset of {list(TELEOP_POSE_AXES)}")
+    return space, axes
+
+
 ROLLOUT_MODE_SINGLE = "single"  # 单步推理（infer rollout）
 ROLLOUT_MODE_CONTINUOUS = "continuous"  # 持续推理（直到 infer rollout stop / session quit / estop）
 

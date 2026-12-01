@@ -30,10 +30,11 @@ import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
-from robot.base_robot import BaseRobot
+from robot.base_robot import BaseRobot, CartesianActionError
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.dynamics.gravity import validate_gravity_config
+from robot.kinematics import IK_CONFIG_KEYS
 from robot.sensor.realsense_sensor import RealsenseSensor
 
 
@@ -53,6 +54,14 @@ class SinglePiperRobot(BaseRobot):
     ARM_NAMES = ("right",)
     ARM_CONTROLLERS = {"right": "right_arm"}
     JOINTS_PER_ARM = 6
+    POSE_DIM_PER_ARM = 6
+    POSE = 6
+    ACTION_SPACES = (
+        BaseRobot.ACTION_SPACE_JOINT,
+        BaseRobot.ACTION_SPACE_POSE,
+        BaseRobot.ACTION_SPACE_POSE_DELTA,
+        BaseRobot.ACTION_SPACE_GRIPPER,
+    )
     IMAGE_NAMES = ["cam_head", "cam_right_wrist"]
     INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
@@ -73,6 +82,13 @@ class SinglePiperRobot(BaseRobot):
             robot_config.setdefault("init_joint", self.DEFAULT_INIT_JOINT)
             robot_config.setdefault("init_gripper", self.DEFAULT_INIT_GRIPPER)
         super().__init__(robot_config)
+        self.ik_config = dict((self.robot_config.get("cartesian") or {}).get("ik") or {})
+        unknown_ik_keys = sorted(set(self.ik_config) - IK_CONFIG_KEYS)
+        if unknown_ik_keys:
+            raise ValueError(
+                f"{self.name}: robot.cartesian.ik has unknown keys {unknown_ik_keys}"
+                f" (available: {sorted(IK_CONFIG_KEYS)})"
+            )
         # 控制器：Leader 主臂（只读取，遥操作输入）+ Follower 从臂（执行）
         # 端口在 robot.ports 里**必填**；固件版本可经 robot_config 配置（*_firmware，缺省 v188）
         self.ports = self._required_devices("ports", self.PORT_ROLES)
@@ -87,6 +103,7 @@ class SinglePiperRobot(BaseRobot):
             "right_arm": PiperController("right"),
         }
         self.sensors: dict = {name: RealsenseSensor(name) for name in self.IMAGE_NAMES}
+        self._pose_read_error: str | None = None
 
     def connect(self):
         """连接：Leader 主臂（role=leader）+ Follower 从臂（role=follower，执行）。
@@ -137,6 +154,58 @@ class SinglePiperRobot(BaseRobot):
     def get_observation_joint(self) -> np.ndarray:
         """从 Follower 读取精确 6 维关节反馈。"""
         return self._read_joints()
+
+    def _pose_of_joints(self, joints: np.ndarray) -> np.ndarray:
+        values = np.asarray(joints, dtype=np.float64).reshape(-1)
+        if values.shape != (self.JOINT,) or not np.all(np.isfinite(values)):
+            return np.full(self.POSE, np.nan)
+        return self.pose_to_tcp(PiperController.joint_to_pose(values))
+
+    def get_observation_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        try:
+            values = self._read_joints() if joints is None else np.asarray(joints, dtype=np.float64).reshape(-1)
+            pose = self._pose_of_joints(values)
+            if not np.all(np.isfinite(pose)):
+                raise ValueError("joint reading invalid")
+        except Exception as exc:  # noqa: BLE001
+            reason = str(exc) or exc.__class__.__name__
+            if reason != self._pose_read_error:
+                self._pose_read_error = reason
+                debug_print(self.name, f"pose unavailable ({reason}); rejecting observation frame", "WARNING")
+            return np.full(self.POSE, np.nan)
+        self._pose_read_error = None
+        return pose
+
+    def get_target_pose(self, joints: np.ndarray | None = None) -> np.ndarray | None:
+        target = self._target_joints() if joints is None else np.asarray(joints, dtype=np.float64)
+        return self._pose_of_joints(target)
+
+    def _prepare_target(
+        self,
+        values: np.ndarray,
+        kind: str | None,
+        *,
+        scope: list[str] | None = None,
+        seed: np.ndarray | None = None,
+    ) -> np.ndarray:
+        space = self.normalize_action_space(kind)
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        if space == self.ACTION_SPACE_JOINT:
+            if values.shape != (self.JOINT,):
+                raise ValueError(f"{self.name}: joint action dim {values.shape[0]} != JOINT {self.JOINT}")
+            return values
+        start = self._target_joints() if seed is None else np.asarray(seed, dtype=np.float64).reshape(-1)
+        target = self._absolute_pose_target(space, values, seed=start)
+        flange = self.tcp_to_flange(target)
+        result = PiperController.pose_to_joint(
+            flange,
+            start,
+            fallback_seeds=(np.asarray(self.init_joint, dtype=np.float64),),
+            **self.ik_config,
+        )
+        if not result.ok:
+            raise CartesianActionError(f"{self.name}: right arm pose target rejected ({result.describe()})")
+        return np.asarray(result.q, dtype=np.float64)
 
     def get_observation_images(self) -> list:
         """按头部、右腕顺序读取当前彩色帧。"""

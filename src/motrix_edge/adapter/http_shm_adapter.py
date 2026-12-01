@@ -69,6 +69,8 @@ from motrix_edge.adapter.http_contract import (
     FIELD_RUNNING,
     FIELD_STREAMS,
     FIELD_TELEOP_ENABLED,
+    FIELD_TELEOP_FOLLOW_AXES,
+    FIELD_TELEOP_FOLLOW_SPACE,
     FIELD_TELEOP_MODE,
     PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
@@ -157,6 +159,8 @@ class HttpShmAdapter(RobotAdapter):
         self.reset_calls = 0
         self.teleop_enabled = False
         self.teleop_mode: str | None = None  # 最近一次 set_teleop 的模式（None = 未指定，进程侧缺省）
+        self.teleop_follow_space: str | None = None
+        self.teleop_follow_axes: list[str] | None = None
         self.rollout_refused_calls = 0  # 遥操作（人工接管）中 rollout 被 SDK 拒绝（409）次数
         self._rollout_refused_logged = False  # 拒绝日志限流位（仅状态变化时各记一条）
 
@@ -231,6 +235,9 @@ class HttpShmAdapter(RobotAdapter):
             if resp.status_code == 200 and FIELD_TELEOP_ENABLED in data:
                 self.teleop_enabled = bool(data[FIELD_TELEOP_ENABLED])
                 self.teleop_mode = data.get(FIELD_TELEOP_MODE) if self.teleop_enabled else None
+                self.teleop_follow_space = data.get(FIELD_TELEOP_FOLLOW_SPACE) if self.teleop_enabled else None
+                axes = data.get(FIELD_TELEOP_FOLLOW_AXES) if self.teleop_enabled else None
+                self.teleop_follow_axes = list(axes) if isinstance(axes, list) else None
         except Exception as exc:  # noqa: BLE001 进程失联
             debug_print(self.name, f"health check failed: {exc}", "WARNING")
             ok = False
@@ -271,7 +278,14 @@ class HttpShmAdapter(RobotAdapter):
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
         debug_print(self.name, f"execute sent: {target.tolist()} layout={name}", "INFO")
 
-    def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
+    def set_teleop(
+        self,
+        enabled: bool,
+        mode: str | None = None,
+        *,
+        follow_space: str | None = None,
+        follow_axes: list[str] | None = None,
+    ) -> None:
         """设置遥操作（true=遥操作 / false=程控）：本地记录 + HTTP 转发 SDK 进程。
 
         ``mode``（``absolute`` / ``delta``）: 仅开启时有意义，缺省不发送该字段（进程侧回退
@@ -282,10 +296,16 @@ class HttpShmAdapter(RobotAdapter):
         body: dict = {FIELD_TELEOP_ENABLED: next_enabled}
         if next_mode:
             body[FIELD_TELEOP_MODE] = next_mode
+        if next_enabled and follow_space:
+            body[FIELD_TELEOP_FOLLOW_SPACE] = follow_space
+        if next_enabled and follow_axes is not None:
+            body[FIELD_TELEOP_FOLLOW_AXES] = list(follow_axes)
         resp = self._client().post(PATH_TELEOP, json=body)
         resp.raise_for_status()
         self.teleop_enabled = next_enabled
         self.teleop_mode = next_mode
+        self.teleop_follow_space = follow_space if next_enabled else None
+        self.teleop_follow_axes = list(follow_axes) if next_enabled and follow_axes is not None else None
         debug_print(self.name, f"teleop set to {self.teleop_enabled} (mode={self.teleop_mode})", "INFO")
 
     def rollout(

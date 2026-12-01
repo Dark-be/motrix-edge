@@ -97,6 +97,8 @@ FIELD_ACTION_LAYOUTS = "action_layouts"  # robot：本机器人支持的 layout�
 FIELD_STATE_ARMS = "state_arms"  # robot：物理臂序（arms 缺省时的块序）
 FIELD_TELEOP_ENABLED = "enabled"  # teleop：是否启用遥操作（bool）
 FIELD_TELEOP_MODE = "mode"  # teleop：遥操作映射模式（absolute | delta；缺省 absolute）
+FIELD_TELEOP_FOLLOW_SPACE = "follow_space"  # teleop：joint | pose（缺省 joint）
+FIELD_TELEOP_FOLLOW_AXES = "follow_axes"  # teleop pose：跟随轴子集（未列轴锁定）
 FIELD_DATA_DIR = "data_dir"  # capture status：数据目录（SDK 进程自维护；edge 只收集 / 上传）
 FIELD_META = "meta"  # capture sync：采集元信息（dict，保存数据时附加）
 FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列、丢帧与错误诊断
@@ -135,6 +137,11 @@ VALUE_TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target
 VALUE_TELEOP_MODE_DELTA = "delta"  # 人工接管：锚点增量（target = slave_ref + 主臂增量）
 TELEOP_MODES = (VALUE_TELEOP_MODE_ABSOLUTE, VALUE_TELEOP_MODE_DELTA)
 DEFAULT_TELEOP_MODE = VALUE_TELEOP_MODE_ABSOLUTE  # 不传 mode 时保持旧行为
+VALUE_TELEOP_FOLLOW_JOINT = "joint"
+VALUE_TELEOP_FOLLOW_POSE = "pose"
+TELEOP_FOLLOW_SPACES = (VALUE_TELEOP_FOLLOW_JOINT, VALUE_TELEOP_FOLLOW_POSE)
+TELEOP_POSE_AXES = ("x", "y", "z", "roll", "pitch", "yaw")
+DEFAULT_TELEOP_FOLLOW_SPACE = VALUE_TELEOP_FOLLOW_JOINT
 
 # ---- 公共布局 wire 词表（Edge adapter 与外部 SDK 共用）-----------------------
 VALUE_LAYOUT_SEPARATOR = "+"

@@ -68,6 +68,7 @@ from motrix_edge.command import (
     parse_bool,
     parse_execute_params,
     parse_meta,
+    parse_teleop_follow,
     parse_teleop_mode,
     policy_config_status,
     set_policy_config,
@@ -595,7 +596,10 @@ class EdgeNode:
             try:
                 enabled = parse_bool(cmd.params.get("enabled"))
                 mode = parse_teleop_mode(cmd.params.get("mode"))
-                self.adapter.set_teleop(enabled, mode)
+                follow_space, follow_axes = parse_teleop_follow(
+                    cmd.params.get("follow_space"), cmd.params.get("follow_axes")
+                )
+                self.adapter.set_teleop(enabled, mode, follow_space=follow_space, follow_axes=follow_axes)
             except ValueError as exc:
                 self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
                 return True
@@ -606,7 +610,16 @@ class EdgeNode:
                     CommandResult(status="error", error=f"teleop command failed: {exc}", code=ErrorCode.UPSTREAM_ERROR),
                 )
                 return True
-            self._reply(cmd, ok_result(node_state=self.state, teleop=enabled, mode=mode if enabled else None))
+            self._reply(
+                cmd,
+                ok_result(
+                    node_state=self.state,
+                    teleop=enabled,
+                    mode=mode if enabled else None,
+                    follow_space=follow_space if enabled else None,
+                    follow_axes=follow_axes if enabled else None,
+                ),
+            )
             return True
         return False
 

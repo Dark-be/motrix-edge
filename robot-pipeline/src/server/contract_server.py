@@ -85,6 +85,8 @@ from motrix_edge.adapter.http_contract import (
     FIELD_STREAMS,
     FIELD_SUPPORTED_ADAPTERS,
     FIELD_TELEOP_ENABLED,
+    FIELD_TELEOP_FOLLOW_AXES,
+    FIELD_TELEOP_FOLLOW_SPACE,
     FIELD_TELEOP_MODE,
     FIELD_TYPE,
     PATH_CAPTURE_CANCEL,
@@ -257,6 +259,8 @@ class TeleopRequest(BaseModel):
         default=DEFAULT_TELEOP_MODE,
         description="遥操作映射模式：absolute=主臂绝对位姿直连 / delta=人工接管（锚点增量）",
     )
+    follow_space: str = Field(default="joint", description="跟随空间：joint 或 pose")
+    follow_axes: list[str] | None = Field(default=None, description="Pose 跟随轴；未列轴锁定于从臂启用锚点")
 
 
 class CaptureSyncRequest(BaseModel):
@@ -457,6 +461,8 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             FIELD_MEASURED_HZ: h.get("measured_hz"),
             FIELD_TELEOP_ENABLED: bool(h.get("teleop_enabled", False)),
             FIELD_TELEOP_MODE: h.get("teleop_mode"),
+            FIELD_TELEOP_FOLLOW_SPACE: h.get("teleop_follow_space"),
+            FIELD_TELEOP_FOLLOW_AXES: h.get("teleop_follow_axes"),
             FIELD_STREAMS: h.get("streams") or {},
         }
 
@@ -524,7 +530,10 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         _require_ready()
         if req.mode not in TELEOP_MODES:
             raise HTTPException(status_code=422, detail=f"unknown teleop mode {req.mode!r} (expect {TELEOP_MODES})")
-        env.robot_set_teleop(req.enabled, req.mode)
+        try:
+            env.robot_set_teleop(req.enabled, req.mode, req.follow_space, req.follow_axes)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     @app.post(PATH_SAFE_STOP)

@@ -162,7 +162,8 @@ class _FakeAdapter:
         self.executed.append(action)
         self.execute_scopes.append((layout, arms))
 
-    def set_teleop(self, enabled, mode=None):
+    def set_teleop(self, enabled, mode=None, *, follow_space=None, follow_axes=None):
+        del follow_space, follow_axes
         self.teleop_values.append(bool(enabled))
         self.teleop_calls.append((bool(enabled), mode))
         self.teleop_refused = bool(enabled)
