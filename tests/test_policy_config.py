@@ -52,6 +52,7 @@ def test_items_are_endpoint_first_then_common_then_policy(schema_policy):
     assert keys == [
         "host",
         "port",
+        "output_offsets",
         "output_layout",
         "output_arms",
         "infer_freq",

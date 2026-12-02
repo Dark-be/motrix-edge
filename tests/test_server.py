@@ -151,6 +151,7 @@ def test_health_returns_identity_and_version():
     assert [item["key"] for item in by_type["openpi"]["config_items"]] == [
         "host",
         "port",
+        "output_offsets",
         "output_layout",
         "output_arms",
         "infer_freq",
@@ -162,6 +163,7 @@ def test_health_returns_identity_and_version():
     assert [item["key"] for item in by_type["lerobot-act"]["config_items"]] == [
         "host",
         "port",
+        "output_offsets",
         "output_layout",
         "output_arms",
         "infer_freq",
@@ -1853,6 +1855,7 @@ def test_infers_status_exposes_policy_config():
     assert [item["key"] for item in cfg["items"]] == [
         "host",
         "port",
+        "output_offsets",
         "output_layout",
         "output_arms",
         "infer_freq",
@@ -1862,6 +1865,7 @@ def test_infers_status_exposes_policy_config():
         "image_size",
     ]  # 端点公共项在前
     assert [item["runtime"] for item in cfg["items"]] == [
+        False,
         False,
         False,
         False,

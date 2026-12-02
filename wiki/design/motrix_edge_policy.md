@@ -143,9 +143,33 @@ server → client: {"actions": [horizon, dim], ...}      # 附带 state / policy
 缺省为当前启用的全部臂。
 
 LeRobot Remote 的 `arm_map` 仅选择输入状态及其服务端特征名；输出仍须显式使用 `output_arms`，
-不会根据输入映射暗中改变动作作用域。策略层不提供关节/夹爪 offset 或另一套动作重排。相机训练名使用各策略的相机
-rename 配置；机械零位和执行偏置属于机器人标定，模型输出变换属于模型服务，避免 Edge 在下发前形成
-第二套不可自描述的运动学语义。
+不会根据输入映射暗中改变动作作用域。模型专属补偿由统一输出层处理，协议客户端不处理偏置。
+硬件零位与 TCP 标定仍属于机器人配置，不能与策略输出补偿重复应用。
+
+### 统一输出偏置
+
+`policy.output_offsets` 是会话级配置，按 `output_arms` 的臂名绑定，在 RTC 消费动作后、
+adapter 下发前应用一次。预热、观测和 RTC 缓存保持原始模型值；手动执行及遥操作不受影响。
+未配置时保持原行为，不原地修改模型动作或缓存。
+
+每臂支持 `joint`、`gripper` 数值向量（逐维相加，单位与输出段一致），以及互斥的
+`pose_parent` / `pose_local` 六维 `[x,y,z,roll,pitch,yaw]`（米、弧度）。
+位姿使用刚体变换：parent 为 `T_offset @ T_target`，local 为 `T_target @ T_offset`。
+parent 指输出目标的父坐标系，不自动等于世界系；parent 旋转会同时旋转目标位置。
+仅允许绝对 `pose` 的六维段，禁止对 `pose_delta` 应用位姿偏置。
+配置臂必须属于输出作用域，段必须属于输出布局，维度必须符合 adapter 声明；
+未知键、非有限数字、布尔值或维度不符直接拒绝。不会静默裁剪补偿后的值，
+硬件安全限制仍由 adapter / 机器人执行；补偿不会修改观测反馈。
+
+```yaml
+policy:
+    output_layout: joint+gripper
+    output_arms: [right]
+    output_offsets:
+        right:
+            joint: [0, 0, 0, 0, 0, 0]
+            gripper: [0.5] # 示例值，不是硬件标定；部署前核对模型值域及执行限制
+```
 
 -   **每帧自包含**（服务端**无会话状态**）：`websocket_policy_server` 连接后先发一次 metadata，
     之后循环「收一帧 obs → `policy.infer(obs)` → 回 `actions` + `server_timing`」。所以
@@ -335,11 +359,12 @@ connect()  →  Ready(Empty)                     # 服务端据此重置会话�
 历史模型的观测在每个 RTC 控制 tick 采样，按服务端帧数和 stride 形成不可变请求快照；
 支持 padding 的服务端可立即推理，否则等待完整窗口。重置清空历史并推进远端 generation。
 历史图像使用 JPEG。预热只完成准入，不向机器人下发动作；断开必须能取消在飞请求。
-动作块仍交给当前 RTC 管理，最终通过 `output_layout` / `output_arms` 下发，不恢复旧 offset。
+动作块仍交给当前 RTC 管理，最终通过统一输出偏置层及 `output_layout` / `output_arms` 下发。
 服务端采样周期与 Edge 消费频率独立配置，操作者需核对训练和执行节奏。
 
 旧配置迁移时将 `action_layout` 改为 `output_layout`，显式声明 `output_arms`；
-存在 `joint_offsets` / `gripper_offsets` 的旧配置不能直接运行，须先将补偿移入标定或模型服务。
+存在 `joint_offsets` / `gripper_offsets` 的旧配置不能直接运行；模型专属偏置须显式改写为
+`output_offsets`，硬件标定则移至机器人配置。
 不随默认预设绑定历史真机地址、模型制品或补偿参数。
 
 安装使用 `uv sync --extra lerobot`。连接与发现超时、实例固定、Zenoh 配置文件可在 YAML

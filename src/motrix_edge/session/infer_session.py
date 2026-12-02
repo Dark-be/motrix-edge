@@ -59,6 +59,7 @@ from motrix_edge.policy import (
     policy_config_runtime_keys,
     validate_policy_type,
 )
+from motrix_edge.policy.output import PolicyOutputOffsets
 from motrix_edge.rtc import build_rtc
 from motrix_edge.utils.data_handler import debug_print, round_floats
 
@@ -96,6 +97,12 @@ class InferSession(BaseSession):
             raise ValueError("injected adapter does not support EXECUTE capability")
         self.policy_config = self.base_cfg.get("policy", {})
         self.output_layout, self.output_arms = self._resolve_policy_output()
+        offsets = self.policy_config.get("output_offsets")
+        self.output_offsets = PolicyOutputOffsets(
+            offsets,
+            arms=self.output_arms,
+            segments=self.adapter.parse_layout(self.output_layout) if offsets else (),
+        )
         # 推理步进频率（Hz）：会话 观测→推理→下发动作 的节奏。``policy.infer_freq`` 可调
         # （默认 10Hz ≈ 0.1s/步；测试传 1000 让主循环几乎不 sleep）。间隔 = 1 / infer_freq。
         infer_freq = float(self.policy_config.get("infer_freq", 10.0))
@@ -190,7 +197,7 @@ class InferSession(BaseSession):
 
     def _rollout_policy_action(self, action) -> bool:
         """按会话固化的策略输出契约下发一拍动作。"""
-        return self.adapter.rollout(action, layout=self.output_layout, arms=self.output_arms)
+        return self.adapter.rollout(self.output_offsets.apply(action), layout=self.output_layout, arms=self.output_arms)
 
     @property
     def recording(self) -> bool:

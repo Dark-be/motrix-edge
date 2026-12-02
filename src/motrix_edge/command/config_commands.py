@@ -140,6 +140,15 @@ def _coerce_policy_config_value(key: str, item: dict, raw):
         return value
     if kind == "bool":
         return parse_bool(raw)
+    if kind == "output_offsets":
+        from motrix_edge.policy.output import validate_output_offsets
+
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError("output_offsets must be a JSON object") from exc
+        return validate_output_offsets(raw)
     if kind == "string_map":
         if isinstance(raw, str):
             try:

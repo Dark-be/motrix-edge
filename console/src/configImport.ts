@@ -41,6 +41,26 @@ const normalizeValue = (item: PolicyConfigItem, value: unknown): string => {
         if (item.max !== undefined && value > item.max) throw new Error(`${item.key} 不能大于 ${item.max}`);
         return String(value);
     }
+    if (item.type === "output_offsets") {
+        if (!isMap(value)) throw new Error("output_offsets 必须是按臂映射");
+        for (const [arm, segments] of Object.entries(value)) {
+            if (!arm || arm !== arm.trim() || !isMap(segments) || Object.keys(segments).length === 0)
+                throw new Error("output_offsets 必须使用非空臂名和动作段映射");
+            if ("pose_parent" in segments && "pose_local" in segments)
+                throw new Error("pose_parent 与 pose_local 不能同时配置");
+            for (const [kind, vector] of Object.entries(segments)) {
+                if (
+                    !["joint", "gripper", "pose_parent", "pose_local"].includes(kind) ||
+                    !Array.isArray(vector) ||
+                    vector.length === 0 ||
+                    vector.some((v) => typeof v !== "number" || !Number.isFinite(v)) ||
+                    (kind.startsWith("pose_") && vector.length !== 6)
+                )
+                    throw new Error(`output_offsets.${arm}.${kind} 需要有效偏置向量（位姿为 6 维）`);
+            }
+        }
+        return JSON.stringify(value);
+    }
     if (item.type === "string_map") {
         if (!isMap(value) || Object.keys(value).length === 0) throw new Error(`${item.key} 必须是非空映射`);
         const mapping = Object.fromEntries(

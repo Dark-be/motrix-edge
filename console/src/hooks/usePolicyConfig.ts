@@ -118,7 +118,10 @@ export function usePolicyConfig({
                     ? Number(raw)
                     : item.type === "bool"
                     ? raw === "true"
-                    : item.type === "string_list" || item.type === "string_map" || item.type === "rtc"
+                    : item.type === "string_list" ||
+                      item.type === "string_map" ||
+                      item.type === "rtc" ||
+                      item.type === "output_offsets"
                     ? JSON.parse(raw)
                     : raw;
         }

@@ -312,6 +312,40 @@ def test_infer_loop_runs_observation_to_action(monkeypatch):
     assert adapter.safe_stop_calls == 0
 
 
+@pytest.mark.parametrize("mode", ["single", "continuous", "chunk"])
+def test_output_offsets_apply_in_every_rollout_mode(monkeypatch, mode):
+    adapter = _FakeAdapter(ready=True)
+    adapter.ARM_NAMES = ("left", "right")
+    adapter.enabled_arms = ["left", "right"]
+    adapter.parse_layout = lambda layout: (("joint", 6), ("gripper", 1))
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    commands = ["infer rollout" if mode == "single" else f"infer rollout {mode}"]
+    if mode != "single":
+        commands.append(None)  # one control tick before the next command
+    if mode == "continuous":
+        commands.append("infer rollout stop")
+    commands.append("session quit")
+    cfg = {
+        "policy": {
+            "warmup_required": False,
+            "infer_freq": 1000,
+            "output_arms": ["right", "left"],
+            "output_offsets": {"right": {"gripper": [0.5]}, "left": {"joint": [1] * 6}},
+            "rtc": {"action_horizon": 1, "prefix_len": 0, "suffix_len": 0},
+        }
+    }
+    session = infer_session.InferSession(cfg, adapter=adapter, command_source=make_signals(*commands))
+    assert session.run() == RunResult.FINISHED
+    assert len(adapter.executed) == 1
+    expected = np.arange(14, dtype=float)
+    expected[6] += 0.5
+    expected[7:13] += 1
+    np.testing.assert_allclose(adapter.executed[0], expected)
+    np.testing.assert_array_equal(policy.action, np.arange(14))
+    assert adapter.rollout_scopes == [("joint+gripper", ["right", "left"])]
+
+
 def test_infer_rollout_single_step_replies_action(monkeypatch):
     """infer rollout（单步）：一次 观测 → 推理 → 动作下发，回执 count=1/action/actions。"""
     adapter = _FakeAdapter(ready=True)
@@ -710,6 +744,7 @@ def test_infer_config_command_queries_policy_items(monkeypatch):
     assert [item["key"] for item in snapshot["items"]] == [
         "host",
         "port",
+        "output_offsets",
         "output_layout",
         "output_arms",
         "infer_freq",
@@ -718,8 +753,8 @@ def test_infer_config_command_queries_policy_items(monkeypatch):
         "prompt",
         "image_size",
     ]
-    assert [item.get("group") for item in snapshot["items"]] == ["endpoint", "endpoint"] + [None] * 7
-    assert [item["runtime"] for item in snapshot["items"]] == [False] * 7 + [True, True]
+    assert [item.get("group") for item in snapshot["items"]] == ["endpoint", "endpoint"] + [None] * 8
+    assert [item["runtime"] for item in snapshot["items"]] == [False] * 8 + [True, True]
     assert snapshot["values"]["warmup_required"] is True  # 缺省要求先预热
     # 会话内即时生效的键 = runtime=True（端点 / 预热门是会话级配置：进入会话时固化）
     assert snapshot["runtime_keys"] == ["image_size", "prompt"]
@@ -1577,7 +1612,7 @@ def test_infer_connect_success_replies_metadata(monkeypatch):
     replies = []
     connect = _REGISTRY.parse_argv(["infer", "connect"])
     connect.reply_to = replies.append
-    session = _build_session(adapter, policy, (connect, "session quit"))
+    session = _build_gated_session(adapter, policy, connect, "session quit")
 
     assert session.run() == RunResult.FINISHED
     assert session.connected is True

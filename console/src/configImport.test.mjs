@@ -13,12 +13,24 @@ const policies = [
         config_items: [
             { key: "host", label: "Host", type: "text", required: true },
             { key: "output_arms", label: "Arms", type: "string_list" },
+            { key: "output_offsets", label: "Offsets", type: "output_offsets" },
             { key: "jpeg_quality", label: "JPEG", type: "int", min: 1, max: 100 },
             { key: "encoding", label: "Encoding", type: "text", options: ["raw", "jpeg"] },
             { key: "rtc", label: "RTC", type: "rtc", required: true },
         ],
     },
 ];
+
+test("output offsets import preserves arm and segment structure", () => {
+    const result = parsePolicyImport(
+        "policy:\n  type: lerobot-act\n  output_offsets:\n    right:\n      gripper: [0.5]\n",
+        policies
+    );
+    assert.deepEqual(JSON.parse(result.draft.output_offsets), { right: { gripper: [0.5] } });
+    for (const value of ["{right: {gripper: [true]}}", "{right: {pose_local: [1]}}", "{right: {pose_delta: [1]}}"]) {
+        assert.throws(() => parsePolicyImport(`type: lerobot-act\noutput_offsets: ${value}`, policies), /偏置向量/);
+    }
+});
 
 test("policy import includes RTC in the same policy draft", () => {
     assert.deepEqual(

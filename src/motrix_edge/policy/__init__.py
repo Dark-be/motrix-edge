@@ -88,6 +88,16 @@ POLICY_ENDPOINT_CONFIG_ITEMS: list[dict] = [
 # 也是**会话级**配置（runtime=False：进入会话时读取，会话内改需退出重进）。
 POLICY_COMMON_CONFIG_ITEMS: list[dict] = [
     {
+        "key": "output_offsets",
+        "label": "按臂输出偏置 output_offsets",
+        "type": "output_offsets",
+        "runtime": False,
+        "default": None,
+        "multiline": True,
+        "help": 'RTC 后统一应用；如 {"right":{"gripper":[0.5]}}。'
+        "支持 joint/gripper、pose_parent/pose_local；非硬件标定。",
+    },
+    {
         "key": "output_layout",
         "label": "输出布局 output_layout",
         "type": "text",
