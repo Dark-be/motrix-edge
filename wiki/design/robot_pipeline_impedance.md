@@ -48,6 +48,13 @@ tau_g(q) = Y(q) * pi
 
 ## 配置
 
+双 Piper 与 Alicia 双 Piper 使用 `robot.arm_control_mode: mit | joint` 选择执行臂通路，
+缺省为 `mit`；非法值在构造阶段拒绝，不接触硬件。两臂统一选择，主手连接方式不变。
+`joint` 调用 SDK `move_j`，不加载重力前馈参数、不使用 MIT 增益或下发前馈力矩；
+已有 MIT/profile 与 gravity 配置仍做结构校验，保留配置便于切回 MIT。
+上层关节限速与 FK/IK 保持不变，但不保证两种 SDK 通路的动态响应等价。
+修改现场 YAML 后须停止任务并重启机器人进程；不提供运动中热切换，须低速真机验收。
+
 ```yaml
 robot:
     gravity:

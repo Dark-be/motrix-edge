@@ -11,6 +11,7 @@ server:
 robot:
   name: dual_piper_001
   type: dual_piper_robot # ROBOT_REGISTRY 键（get_robot 按此自动匹配）
+  arm_control_mode: mit # mit | joint（SDK move_j，不加载重力前馈）；修改后重启
   max_joint_speed_rad_s: 3.141592653589793 # 统一关节限速（π rad/s），按实际控制频率换算每拍增量
   mit:
     profile: default # 自定义档案及按臂选择方式见 README 的 robot.mit 配置说明

@@ -238,6 +238,52 @@ def test_dual_alicia_all_cameras_use_realsense(dual_alicia_piper, monkeypatch, m
         )
 
 
+@pytest.mark.parametrize(
+    "fixture_name, class_name", [("dual_piper", "DualPiperRobot"), ("dual_alicia_piper", "DualAliciaPiperRobot")]
+)
+@pytest.mark.parametrize("mode", ["default", "mit", "joint"])
+def test_dual_piper_arm_control_mode(request, monkeypatch, fixture_name, class_name, mode):
+    from unittest.mock import Mock
+
+    robot_class = getattr(request.getfixturevalue(fixture_name), class_name)
+    gravity = {"enabled": True, "params": "missing-gravity-file.json"}
+    config = {**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER, "gravity": gravity}
+    if mode != "default":
+        config["arm_control_mode"] = mode
+    robot = robot_class(robot_config=config)
+    for device in (*robot.controllers.values(), *robot.sensors.values()):
+        monkeypatch.setattr(device, "connect", Mock())
+    robot.connect()
+    expected_mode = "mit" if mode == "default" else mode
+    for arm in robot.ARM_NAMES:
+        robot.controllers[f"{arm}_arm"].connect.assert_called_once_with(
+            port=_DEVICES["ports"][arm],
+            ctrl_mode=expected_mode,
+            gravity=gravity if expected_mode == "mit" else None,
+            mit_profile=robot.mit_profiles_by_arm[arm],
+        )
+    for master in ("left_master", "right_master"):
+        kwargs = {"port": _DEVICES["ports"][master]}
+        if fixture_name == "dual_piper":
+            kwargs["role"] = "leader"
+        robot.controllers[master].connect.assert_called_once_with(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "fixture_name, class_name", [("dual_piper", "DualPiperRobot"), ("dual_alicia_piper", "DualAliciaPiperRobot")]
+)
+@pytest.mark.parametrize("mode", [None, "movej", "", True, [], {}, 1])
+def test_dual_piper_rejects_invalid_arm_control_mode(request, monkeypatch, fixture_name, class_name, mode):
+    from unittest.mock import Mock
+
+    robot_class = getattr(request.getfixturevalue(fixture_name), class_name)
+    create_masters = Mock()
+    monkeypatch.setattr(robot_class, "_create_masters", create_masters)
+    with pytest.raises(ValueError, match="robot.arm_control_mode must be mit or joint"):
+        robot_class(robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER, "arm_control_mode": mode})
+    create_masters.assert_not_called()
+
+
 def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_piper):
     robot = dual_alicia_piper.DualAliciaPiperRobot(
         robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}

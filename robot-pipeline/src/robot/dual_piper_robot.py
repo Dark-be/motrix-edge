@@ -90,6 +90,9 @@ class DualPiperRobot(BaseRobot):
 
     def __init__(self, robot_config: dict | None = None):
         super().__init__(robot_config)
+        self.arm_control_mode = self.robot_config.get("arm_control_mode", "mit")
+        if not isinstance(self.arm_control_mode, str) or self.arm_control_mode not in ("mit", "joint"):
+            raise ValueError("robot.arm_control_mode must be mit or joint")
         # 位姿动作的求解参数（``robot.cartesian.ik``，可选）：解算在本层做，参数就放在本层
         self.ik_config = dict((self.robot_config.get("cartesian") or {}).get("ik") or {})
         unknown_ik_keys = sorted(set(self.ik_config) - IK_CONFIG_KEYS)
@@ -257,10 +260,11 @@ class DualPiperRobot(BaseRobot):
         try:
             self._connect_masters()
             # 重力前馈只装在**执行**臂（左/右）：主手只读，不会被 set_joint 下发
-            gravity = self.robot_config.get("gravity")
+            gravity = self.robot_config.get("gravity") if self.arm_control_mode == "mit" else None
             for arm in self.ARM_NAMES:
                 self._controller_for_arm(arm).connect(
                     port=self.ports[arm],
+                    ctrl_mode=self.arm_control_mode,
                     gravity=gravity,
                     mit_profile=self.mit_profiles_by_arm[arm],
                 )
