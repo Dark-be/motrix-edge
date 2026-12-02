@@ -26,7 +26,7 @@ export function TelemetryViewport({
     footer?: string;
     manual?: boolean;
 }) {
-    const { arms, preview, trajectory, threeEnabled, setThreeEnabled } = useEdge();
+    const { arms, preview, trajectory, threeEnabled, setThreeEnabled, health } = useEdge();
     const { theme } = useTheme();
     const obs = preview?.observation;
     const chunk = manual
@@ -60,6 +60,7 @@ export function TelemetryViewport({
         >
             <Viewport3D
                 arms={arms}
+                robotType={health?.robot?.type ?? null}
                 qpos={obs?.qpos ?? null}
                 gripper={obs?.gripper ?? null}
                 action={obs?.action ?? null}
