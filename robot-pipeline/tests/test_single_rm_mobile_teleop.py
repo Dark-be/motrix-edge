@@ -4,6 +4,8 @@
 # This software contains code, techniques and know-how which is confidential and proprietary to
 # Motphys.
 #
+# Product and Trade Secret source code contains trade secrets of Motphys.
+#
 # Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
 #
 # This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
@@ -128,7 +130,7 @@ def test_absolute_default_rejected_and_config_gate():
 
 def test_pose_follow_refused_even_with_master():
     robot, _, _ = _make_robot()
-    # 本机型无 FK/IK：TELEOP_FOLLOW_SPACES 圈定 joint，resolve_teleop_follow 抛 ValueError
+    # RM FK/IK 不能用于 Alicia 主手：TELEOP_FOLLOW_SPACES 仍圈定 joint。
     with pytest.raises(ValueError, match="follow_space"):
         robot.enable_teleop("delta", follow_space="pose")
     assert robot.teleop_enabled is False

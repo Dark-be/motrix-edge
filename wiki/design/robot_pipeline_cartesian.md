@@ -24,6 +24,9 @@ Piper FK 位姿，离线 `test_robot` 发布虚拟模型位姿；两种双 Piper
 
 ## 模型与限位
 
+RM65 使用相同的 MotrixSim 后端及逆解契约；标准模型、位姿坐标和控制边界见
+[Single RM Mobile](./single_rm_mobile.md#标准-rm65-位姿)。
+
 `robot/kinematics/piper.py` 在启动时加载 `robot-pipeline/assets/robots/piper/mjcf/arm/piper.xml`，
 通过 MotrixSim `IkChain` 输出基座到法兰的 Pose7、几何雅可比和 DLS 逆解。每个调用线程持有独立
 `SceneData`，模型和链定义只读共享。软限位由 Piper SDK preset 内缩 `JOINT_LIMIT_MARGIN` 得到；

@@ -162,10 +162,16 @@ export function PolicyConfigForm({
                     />
                 </label>
                 <div className="flex items-center gap-2">
-                    <Button size="xs" disabled={disabled || yamlText.trim() === ""} onClick={() => importYaml(yamlText)}>
+                    <Button
+                        size="xs"
+                        disabled={disabled || yamlText.trim() === ""}
+                        onClick={() => importYaml(yamlText)}
+                    >
                         解析并应用
                     </Button>
-                    <span className="text-[10px] text-slate-500">未知策略或字段会保留在 YAML 中，但当前契约会拒绝应用。</span>
+                    <span className="text-[10px] text-slate-500">
+                        未知策略或字段会保留在 YAML 中，但当前契约会拒绝应用。
+                    </span>
                 </div>
                 {presetError && <p className="text-[11px] text-amber-300">{presetError}</p>}
                 {importError && <p className="text-[11px] text-rose-300">{importError}</p>}

@@ -63,6 +63,12 @@ exclude = ["tests*", "third_party*", "docs*", "assets*", "packages*", "build*"]
 
 # MJCF 位于源码树的 assets 下；构建 wheel 时复制到标准 share 目录，运行时同时支持源码与安装布局。
 [tool.setuptools.data-files]
+"share/robot-pipeline/assets/robots/rm65" = [
+  "assets/robots/rm65/README.md",
+  "assets/robots/rm65/LICENSE",
+  "assets/robots/rm65/rm_65.urdf",
+  "assets/robots/rm65/rm65.xml",
+]
 "share/robot-pipeline/assets/robots/piper" = ["assets/robots/piper/README.md"]
 "share/robot-pipeline/assets/robots/piper/mjcf/arm" = [
   "assets/robots/piper/mjcf/arm/LICENSE",

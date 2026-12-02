@@ -17,6 +17,11 @@ robot:
   max_joint_speed_rad_s: 1.5
   init_joint: [0, -1.5708, 0, 0, 0, 0] # 初始关节角（rad）：竖直朝上（RM 常规 home）
   init_gripper: [1] # 初始夹爪开合（1 = 张开）
+  # 标准 RM65 模型，pose / pose_delta 经 MotrixSim IK 转为关节连续控制。
+  # 位姿相对于机械臂基座，默认法兰终点；实装工具长度须现场标定。
+  tcp:
+    enabled: false
+    offset: [0, 0, 0]
   # 标准装配固定包含 Alicia 主手，连接成功不代表自动开启跟随。
   teleop:
     allow_absolute: false # 默认 delta；完成方向与零位标定前禁止打开 absolute

@@ -30,7 +30,7 @@ from numbers import Real
 
 import numpy as np
 
-from .piper import PiperKinematics
+from .motrix import MotrixKinematics
 from .transforms import validate_pose7
 
 _MAX_DAMPING = float(np.sqrt(np.finfo(np.float64).max))
@@ -58,7 +58,7 @@ class IkResult:
         )
 
 
-def _pose_errors(kinematics: PiperKinematics, q: np.ndarray, target: np.ndarray) -> tuple[float, float]:
+def _pose_errors(kinematics: MotrixKinematics, q: np.ndarray, target: np.ndarray) -> tuple[float, float]:
     """使用 MotrixSim Pose7 计算位置误差（米）和最短四元数角距离（弧度）。"""
     current = kinematics.pose(q)
     pos_err = float(np.linalg.norm(target[:3] - current[:3]))
@@ -116,7 +116,7 @@ def normalize_ik_seeds(seed: object, fallback_seeds: object, dof: int) -> tuple[
 
 
 def solve_ik(
-    kinematics: PiperKinematics,
+    kinematics: MotrixKinematics,
     target_pose: np.ndarray,
     seed: np.ndarray,
     *,

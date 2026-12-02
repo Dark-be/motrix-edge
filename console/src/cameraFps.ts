@@ -43,15 +43,17 @@ export function cameraFpsSummary(streams: CameraStreams | null | undefined): Cam
         rounded.length === 0
             ? "—"
             : new Set(rounded).size === 1
-              ? `${rounded[0]}Hz`
-              : `${Math.min(...measured).toFixed(1)}–${Math.max(...measured).toFixed(1)}Hz`;
+            ? `${rounded[0]}Hz`
+            : `${Math.min(...measured).toFixed(1)}–${Math.max(...measured).toFixed(1)}Hz`;
     const title =
         entries.length === 0
             ? "相机实测读取频率尚不可用"
             : entries
                   .map(
                       ([name, camera]) =>
-                          `${name}: stream ${formatRate(camera.stream_hz)} / read ${formatRate(camera.read_hz)} / measured ${formatRate(camera.measured_hz)}`
+                          `${name}: stream ${formatRate(camera.stream_hz)} / read ${formatRate(
+                              camera.read_hz
+                          )} / measured ${formatRate(camera.measured_hz)}`
                   )
                   .join("\n");
     return { value, title };

@@ -107,8 +107,8 @@ export function TopBar() {
                         !connected
                             ? "未连接"
                             : !hasLease
-                              ? "须先持有租约（robot/estop）"
-                              : "全局急停 robot/estop（快捷键 Esc）"
+                            ? "须先持有租约（robot/estop）"
+                            : "全局急停 robot/estop（快捷键 Esc）"
                     }
                     onClick={estop}
                 >

@@ -44,6 +44,93 @@ Q = [0.1, -0.2, 0.3, 0.4, -0.5, 0.6]
 DEG = 180.0 / np.pi
 
 
+def test_udp_restart_receives_new_samples():
+    import json
+    import socket
+    import time
+
+    monitor = RmUdpMonitor(port=0)
+    try:
+        for value in (1000, 2000):
+            monitor.start()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.sendto(json.dumps({"joint": [value] * 6}).encode(), monitor._sock.getsockname())
+            deadline = time.monotonic() + 2
+            while monitor.snapshot()["joint_rad"] is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            np.testing.assert_allclose(monitor.snapshot()["joint_rad"], np.full(6, value * np.pi / 180000))
+            monitor.stop()
+            assert not monitor.bound
+    finally:
+        monitor.stop()
+
+
+@pytest.mark.parametrize("failure", ["peer_close", "heartbeat_timeout"])
+def test_tcp_recovers_without_replaying_commands(failure):
+    import json
+    import socket
+    import threading
+    import time
+
+    from robot.controller.rm_controller import RmArmChannel
+
+    received = []
+    finished = threading.Event()
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(5)
+
+        def serve():
+            try:
+                for attempt in range(2):
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.settimeout(3)
+                        received.append(json.loads(conn.recv(4096)))
+                        if attempt:
+                            conn.sendall(b'{"state":"arm_state"}\n')
+                            finished.wait(2)
+                        elif failure == "heartbeat_timeout":
+                            # Stay connected but silent until the heartbeat drops this socket.
+                            assert conn.recv(4096) == b""
+            finally:
+                finished.set()
+
+        worker = threading.Thread(target=serve)
+        worker.start()
+        channel = RmArmChannel(*server.getsockname(), heartbeat_s=0.02)
+        try:
+            channel.connect()
+            deadline = time.monotonic() + 4
+            while channel._total == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert channel._total > 0
+            assert all(frame["command"] == "get_current_arm_state" for frame in received)
+        finally:
+            finished.set()
+            channel.close()
+            worker.join(6)
+
+
+def test_tcp_send_failure_invalidates_socket_without_replay():
+    from unittest.mock import Mock
+
+    from robot.controller.rm_controller import RmArmChannel
+
+    channel = RmArmChannel("127.0.0.1", 1)
+    sock = Mock()
+    sock.sendall.side_effect = OSError("lost")
+    channel.sock = sock
+    channel.healthy = True
+    with pytest.raises(RuntimeError, match="send failed"):
+        channel.send_json(build_movej_canfd(Q))
+    assert channel.sock is None
+    assert not channel.healthy
+    sock.sendall.assert_called_once()
+    sock.close.assert_called_once()
+
+
 def _millideg(rad):
     return int(round(rad * DEG * 1000))
 

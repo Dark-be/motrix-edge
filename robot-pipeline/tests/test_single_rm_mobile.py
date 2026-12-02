@@ -267,7 +267,7 @@ def test_stop_failure_is_reported_and_targets_cleared(robot):
     assert robot._base._target == (0, 0)
 
 
-def test_reset_stops_base_before_arm_planning(robot, monkeypatch):
+def test_reset_stops_base_before_setting_arm_target(robot, monkeypatch):
     robot.execute_actions([arm(), base()], commit_guard=apply)
     calls = []
 
@@ -276,7 +276,9 @@ def test_reset_stops_base_before_arm_planning(robot, monkeypatch):
         assert self._base._target == (0, 0)
         calls.append("reset")
 
-    monkeypatch.setattr(SingleRmMobileRobot, "_reset_arm", reset)
+    from robot.base_robot import BaseRobot
+
+    monkeypatch.setattr(BaseRobot, "reset", reset)
     robot.reset()
     assert calls == ["reset"]
 

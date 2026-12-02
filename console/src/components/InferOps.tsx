@@ -73,11 +73,7 @@ export function InferOps({
             endpoint: "POST /v1/infers/rollout",
             variant: "default",
             enabled: connected && hasLease && inInfer && warmupReady && !continuous && !chunking,
-            whyDisabled: !inInfer
-                ? "需先进入推理会话"
-                : !warmupReady
-                  ? "需先「连接并预热」"
-                  : "已有推理正在执行",
+            whyDisabled: !inInfer ? "需先进入推理会话" : !warmupReady ? "需先「连接并预热」" : "已有推理正在执行",
             run: () => api!.inferRollout("chunk"),
         },
         {

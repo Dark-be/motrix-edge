@@ -24,7 +24,7 @@ export function SessionHooks() {
     const [followSpace, setFollowSpace] = useState<FollowSpace>(reportedSpace);
     useEffect(() => setFollowSpace(reportedSpace), [reportedSpace]);
     const poseTeleop = followSpace === "pose";
-    const reportedAxes = reportedSpace === "pose" ? (adapter?.teleop_follow_axes ?? [...POSE_AXES]) : [...POSE_AXES];
+    const reportedAxes = reportedSpace === "pose" ? adapter?.teleop_follow_axes ?? [...POSE_AXES] : [...POSE_AXES];
     const reportedKey = reportedAxes.join(",");
     const [lockedAxes, setLockedAxes] = useState<string[]>([]);
     useEffect(() => {
@@ -109,8 +109,8 @@ export function SessionHooks() {
                             {teleop
                                 ? "锁轴已生效；先关闭遥操作才能修改并重采锚点"
                                 : allLocked
-                                  ? "至少保留一个跟随轴"
-                                  : "勾选轴将在下次开启时锁定于从臂当前位姿"}
+                                ? "至少保留一个跟随轴"
+                                : "勾选轴将在下次开启时锁定于从臂当前位姿"}
                         </div>
                     </fieldset>
                 )}

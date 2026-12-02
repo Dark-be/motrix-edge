@@ -161,10 +161,10 @@ export function MetaCard() {
                             !canSync
                                 ? "机器人须处于 READY 或采集会话中"
                                 : !hasLease
-                                  ? "同步需要活跃租约"
-                                  : missingSelection.length > 0
-                                    ? `请先选择${missingSelection.join("、")}`
-                                    : "同步选中的元信息到机器人进程（可在进入会话前完成）"
+                                ? "同步需要活跃租约"
+                                : missingSelection.length > 0
+                                ? `请先选择${missingSelection.join("、")}`
+                                : "同步选中的元信息到机器人进程（可在进入会话前完成）"
                         }
                         onClick={() => void syncMeta()}
                     >

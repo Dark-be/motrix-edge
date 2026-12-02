@@ -14,7 +14,6 @@
 
 """Single RM mobile: direct RM arm, camera, and independently expiring base commands."""
 
-import time
 from dataclasses import dataclass
 
 import cv2
@@ -22,10 +21,13 @@ import numpy as np
 from utils.data_handler import debug_print
 
 from motrix_edge.adapter.base_twist import normalize_base_twist
-from robot.base_robot import BaseRobot, CameraReadError
+from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
 from robot.controller.alicia_input import AliciaJointInput
 from robot.controller.base_velocity import BaseVelocity
 from robot.controller.rm_controller import RmController
+from robot.kinematics.ik import IK_CONFIG_KEYS, solve_ik
+from robot.kinematics.rm65 import RM65_JOINT_LIMITS, Rm65Kinematics
+from robot.kinematics.transforms import pose6_to_pose7, pose7_to_pose6
 from robot.sensor.realsense_sensor import RealsenseSensor
 from robot.sensor.v4l2_sensor import V4l2Sensor
 
@@ -71,40 +73,23 @@ class SingleRmMobileRobot(BaseRobot):
     JOINTS_PER_ARM = 6
     JOINT = 6
     GRIPPER = 1
-    POSE = 0  # 一期不提供末端位姿观测（位姿动作空间随之不可用）
-    # 遥操作只支持关节跟随（本机型无 FK/IK 解算器，pose 跟随在 resolve 即拒）
+    POSE = 6
+    # Alicia 与 RM 是异构主从臂；不借用 RM 模型求主手位姿。
     TELEOP_FOLLOW_SPACES = (BaseRobot.TELEOP_FOLLOW_JOINT,)
 
     ACTION_SPACES = (
         BaseRobot.ACTION_SPACE_JOINT,
+        BaseRobot.ACTION_SPACE_POSE,
+        BaseRobot.ACTION_SPACE_POSE_DELTA,
         BaseRobot.ACTION_SPACE_GRIPPER,
     )
 
     # 标准装配固定包含 Alicia 主手；是否跟随由遥操作开关决定。
     HAS_TELEOP_MASTER = True
 
-    # 关节软限位（弧度，逐关节 [min, max]）——RM65-BI 官方 URDF
-    # （rm_Lifting_robot_65B_jaw_description/urdf/rm65.urdf.xacro）。execute 目标与每拍透传值
-    # 都钳制在此范围内（透传无规划，控制器侧不拦越界）；adapter 侧镜像同值供 Console 渲染
-    # 滑块量程。配置键 ``robot.joint_limits_rad`` 可按现场收窄（每行 [min, max]）。
-    JOINT_LIMITS_RAD = (
-        (-3.11, 3.11),
-        (-2.27, 2.27),
-        (-2.36, 2.36),
-        (-3.11, 3.11),
-        (-2.23, 2.23),
-        (-6.28, 6.28),
-    )
-
-    # reset 的规划速度（movej 的 v 百分比 0~1）与收敛判定
-    RESET_MOVEJ_SPEED = 0.2
-    RESET_TIMEOUT_S = 15.0
-    RESET_TOL_RAD = 0.03
-    RESET_SETTLE_S = 0.15  # 停流后等在途最后一帧落地（30Hz 周期 ≈33ms，取若干拍余量）
-    # 收敛→恢复透传之间的强制间隔：上报位置到位 ≠ 控制器 movej 已收尾（current_trajectory_state
-    # 广播晚 ~0.5s），期间叠加透传帧 = 混用 → 运动状态被打断（抽动/冻结/set_gripper 被拒）。
-    # 官方纪律"透传期间勿混其他运动接口"。
-    RESET_RESUME_SETTLE_S = 2.0
+    # 标准 RM65 URDF 与既有硬件软限位的交集；IK 和每拍下发共用生效范围。
+    # ``robot.joint_limits_rad`` 仅允许收窄（每行 [min, max]，弧度）。
+    JOINT_LIMITS_RAD = tuple(map(tuple, RM65_JOINT_LIMITS))
 
     def __init__(self, robot_config: dict | None = None):
         config = dict(robot_config or {})
@@ -140,6 +125,10 @@ class SingleRmMobileRobot(BaseRobot):
                 f"(expect [min, max] × {self.JOINT}, min < max)"
             )
         self._joint_limits = limits
+        self._kinematics = Rm65Kinematics(limits)
+        self.ik_config = dict((config.get("cartesian") or {}).get("ik") or {})
+        if set(self.ik_config) - IK_CONFIG_KEYS:
+            raise ValueError("unknown robot.cartesian.ik keys")
         # 生效限位打印到启动日志：限位收紧/覆盖是否真正生效一眼可查
         debug_print(
             self.name,
@@ -201,6 +190,31 @@ class SingleRmMobileRobot(BaseRobot):
     def get_observation_gripper(self) -> np.ndarray:
         """夹爪观测 = **最近下发值**（0~1）。EG2 状态回读恒 0（固件损坏），不做回读。"""
         return np.asarray([self._controller.get_gripper()], dtype=np.float64)
+
+    def _pose_of_joints(self, joints):
+        return self.pose_to_tcp(pose7_to_pose6(self._kinematics.pose(joints)))
+
+    def get_observation_pose(self, joints=None):
+        return self._pose_of_joints(self.get_observation_joint() if joints is None else joints)
+
+    def get_target_pose(self, joints=None):
+        return self._pose_of_joints(self._target_joints() if joints is None else joints)
+
+    def _prepare_target(self, values, kind, *, scope=None, seed=None):
+        space = self.normalize_action_space(kind)
+        if space == self.ACTION_SPACE_JOINT:
+            return super()._prepare_target(values, kind, scope=scope, seed=seed)
+        start = self._target_joints() if seed is None else np.asarray(seed, dtype=np.float64)
+        target = self._absolute_pose_target(space, values, seed=start)
+        result = solve_ik(
+            self._kinematics,
+            pose6_to_pose7(self.tcp_to_flange(target)),
+            start,
+            **self.ik_config,
+        )
+        if not result.ok:
+            raise CartesianActionError(f"{self.name}: arm pose target rejected ({result.describe()})")
+        return np.asarray(result.q, dtype=np.float64)
 
     # ---- 每拍下发（基类限速后的候选值；真实下发值原地写回）------------------------
     def _apply_action(self, action: np.ndarray):
@@ -312,37 +326,6 @@ class SingleRmMobileRobot(BaseRobot):
             KEY_TIMESTAMP_METADATA: info.get(KEY_TIMESTAMP_METADATA, {}),
         }
 
-    # ---- reset（特殊化：停流 → movej → 收敛 → 恢复流）--------------------------
-    def _reset_arm(self):
-        """复位到 ``init_joint``：停流 → ``movej`` 规划 → 轮询 UDP 收敛 → 恢复常规透传流。
-
-        与基类的「非阻塞目标复位」不同：透传纪律要求先规划到位再开流（角度差过大臂不动），
-        因此本实现**阻塞**（movej 旅行 + 收敛判定，超时 ``RESET_TIMEOUT_S`` 抛错）。
-        """
-        self.disable_teleop()
-        self.target_action = None  # 停流：step() 不再下发（与 safe_stop 同一机制）
-        time.sleep(self.RESET_SETTLE_S)  # 等在途最后一帧落地；不新增运动指令
-        controller = self._controller
-        result = controller.movej(np.asarray(self.init_joint, dtype=np.float64), speed=self.RESET_MOVEJ_SPEED)
-        if result is None:
-            raise RuntimeError(f"{self.name}: reset movej no reply (channel down?)")
-        init = np.asarray(self.init_joint, dtype=np.float64).reshape(-1)
-        deadline = time.time() + self.RESET_TIMEOUT_S
-        while True:
-            joints = controller.get_joint()  # UDP 缺流抛错
-            if float(np.max(np.abs(joints - init))) <= self.RESET_TOL_RAD:
-                break
-            if time.time() >= deadline:
-                raise RuntimeError(
-                    f"{self.name}: reset not converged in {self.RESET_TIMEOUT_S:.0f}s "
-                    f"(max err {float(np.max(np.abs(joints - init))):.4f} rad)"
-                )
-            time.sleep(0.1)
-        time.sleep(self.RESET_RESUME_SETTLE_S)  # 等控制器 movej 真正收尾
-        super().reset()  # 目标 = init（夹爪也复位）
-        self.action = None  # 强制下一拍从硬件反馈重读实测（movej 旅行后缓存已过期）
-        debug_print(self.name, "reset converged to init_joint", "INFO")
-
     def executor_layouts(self):
         layouts = {name: sum(dim for _, dim in segments) for name, segments in self.action_layouts().items()}
         return {"arm/arm": layouts, "base": {"twist": 3}}
@@ -419,5 +402,7 @@ class SingleRmMobileRobot(BaseRobot):
         self._base.stop()
 
     def reset(self):
+        """停止底盘，设置 home 目标；后续控制拍从实测位置限速透传。"""
         self.safe_stop()
-        self._reset_arm()
+        self.action = None
+        super().reset()

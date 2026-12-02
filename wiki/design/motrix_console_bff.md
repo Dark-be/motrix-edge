@@ -9,21 +9,21 @@ OAuth 回调；Console 使用每台 Edge 独立的共享密钥签署登录主体
 
 ## 目标与边界
 
-- 飞书只登记一个稳定回调地址，属于固定 Console 域名。
-- 浏览器只持有 Console 的 HttpOnly Cookie，不把飞书 token 或代理签名密钥暴露给 JavaScript。
-- Edge 地址只能来自服务端静态注册表；浏览器不能提交任意代理目标，避免 SSRF。固定可信局域网可
-  为单台设备显式启用 `trustedNetwork`，不配置 HMAC，但必须用网络 ACL 限制 Edge 入口。
-- Console 不取代 Edge 租约和状态机；受控请求仍携带原 `X-Lease-Id`，Edge 作最终校验。
-- Console 只在已登录后代理 Edge API；代理时附加签名身份。`operator` 是数据署名而非鉴权主体，
-  可由浏览器提交多名采集人；服务端只在其缺失或空白时用登录人的展示名补默认值。
-- Console 不按浏览器或采集笔记本的来源 IP 设置白名单；设备更换网络地址不影响登录。飞书 Session、
-  可选租户限制、租约和服务端静态 Edge 目标注册仍分别约束用户身份、控制权与代理目的地。
-- `http://localhost:8000` 是浏览器所在机器的内建直连目标，不经过 BFF、无需出现在静态注册表；请求不携带
-  Console Cookie。若浏览器与 Console 部署机不是同一台机器，部署机上的 Edge 必须用部署机可达地址登记到
-  `edges`，不能用 `localhost`。
-- 首版代理普通 HTTP API 与 WebRTC offer 信令；WebRTC 媒体仍由浏览器和 Edge 直接协商。
-- Harness Provider 同样只来自 `harnessProviders` 静态注册表，并限制为任务目录、session、事件、
-  primitive 和媒体读取路由；Provider 不能借代理访问任意路径。
+-   飞书只登记一个稳定回调地址，属于固定 Console 域名。
+-   浏览器只持有 Console 的 HttpOnly Cookie，不把飞书 token 或代理签名密钥暴露给 JavaScript。
+-   Edge 地址只能来自服务端静态注册表；浏览器不能提交任意代理目标，避免 SSRF。固定可信局域网可
+    为单台设备显式启用 `trustedNetwork`，不配置 HMAC，但必须用网络 ACL 限制 Edge 入口。
+-   Console 不取代 Edge 租约和状态机；受控请求仍携带原 `X-Lease-Id`，Edge 作最终校验。
+-   Console 只在已登录后代理 Edge API；代理时附加签名身份。`operator` 是数据署名而非鉴权主体，
+    可由浏览器提交多名采集人；服务端只在其缺失或空白时用登录人的展示名补默认值。
+-   Console 不按浏览器或采集笔记本的来源 IP 设置白名单；设备更换网络地址不影响登录。飞书 Session、
+    可选租户限制、租约和服务端静态 Edge 目标注册仍分别约束用户身份、控制权与代理目的地。
+-   `http://localhost:8000` 是浏览器所在机器的内建直连目标，不经过 BFF、无需出现在静态注册表；请求不携带
+    Console Cookie。若浏览器与 Console 部署机不是同一台机器，部署机上的 Edge 必须用部署机可达地址登记到
+    `edges`，不能用 `localhost`。
+-   首版代理普通 HTTP API 与 WebRTC offer 信令；WebRTC 媒体仍由浏览器和 Edge 直接协商。
+-   Harness Provider 同样只来自 `harnessProviders` 静态注册表，并限制为任务目录、session、事件、
+    primitive 和媒体读取路由；Provider 不能借代理访问任意路径。
 
 ## 拓扑
 
@@ -103,12 +103,12 @@ HMAC 模式。这里的“可信网络”描述 Console → Edge 链路，不是
 
 Console 为每个代理请求生成：
 
-- `X-Motrix-Subject`：规范飞书主体；
-- `X-Motrix-Name`：展示名；
-- `X-Motrix-Timestamp`：Unix 秒；
-- `X-Motrix-Nonce`：一次性随机值；
-- `X-Motrix-Signature`：HMAC-SHA256。
-- `X-Motrix-Identity`：Base64URL 编码的完整飞书身份 claims。
+-   `X-Motrix-Subject`：规范飞书主体；
+-   `X-Motrix-Name`：展示名；
+-   `X-Motrix-Timestamp`：Unix 秒；
+-   `X-Motrix-Nonce`：一次性随机值；
+-   `X-Motrix-Signature`：HMAC-SHA256。
+-   `X-Motrix-Identity`：Base64URL 编码的完整飞书身份 claims。
 
 签名输入依次包含版本、时间、nonce、HTTP 方法、原始路径、body SHA-256、subject、display name、
 完整身份 claims。
