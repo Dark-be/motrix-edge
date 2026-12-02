@@ -343,6 +343,9 @@ class DualPiperRobot(BaseRobot):
             KEY_TIMESTAMP_METADATA: info.get(KEY_TIMESTAMP_METADATA, {}),
         }
 
+    # Piper 主手装配补偿；其他主手装配必须显式声明自身映射。
+    MASTER_JOINT_OFFSET = (0.0, 0.1, 0.0, 0.0, 0.0, 0.0)
+
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作**关节段**接入位：master 主手 → slave 从手（左→左、右→右）。
 
@@ -353,8 +356,8 @@ class DualPiperRobot(BaseRobot):
         if segments is None:
             return None
         left_joint, right_joint = segments
-        left_joint[1] += 0.1
-        right_joint[1] += 0.1
+        left_joint += self.MASTER_JOINT_OFFSET
+        right_joint += self.MASTER_JOINT_OFFSET
         return np.concatenate([left_joint, right_joint]).astype(np.float32)
 
     def _get_teleop_gripper(self) -> np.ndarray | None:

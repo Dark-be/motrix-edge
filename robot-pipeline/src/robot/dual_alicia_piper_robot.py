@@ -24,6 +24,7 @@ class DualAliciaPiperRobot(DualPiperRobot):
     PORT_KINDS = {"left_master": "serial", "right_master": "serial", "left": "can", "right": "can"}
     # 从臂笛卡尔指令与主手跟随是不同能力；不能把 Alicia 关节送进 Piper FK。
     TELEOP_FOLLOW_SPACES = (DualPiperRobot.TELEOP_FOLLOW_JOINT,)
+    MASTER_JOINT_OFFSET = (0.0,) * 6  # SDK 已标定，不能叠加 Piper 主手装配补偿
 
     def _create_masters(self):
         return {name: AliciaTeachController(name) for name in ("left_master", "right_master")}

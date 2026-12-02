@@ -284,6 +284,39 @@ def test_dual_piper_rejects_invalid_arm_control_mode(request, monkeypatch, fixtu
     create_masters.assert_not_called()
 
 
+@pytest.mark.parametrize("raw", [[0.0] * 6, [0.1, 0.2, -0.3, 0.4, -0.5, 0.6]])
+def test_alicia_sdk_calibrated_joint_mapping(dual_alicia_piper, monkeypatch, raw):
+    from unittest.mock import Mock
+
+    controller_class = _load("robot.controller.alicia_controller").AliciaController
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER}
+    )
+    raw_angles = np.array(raw)
+    for name in ("left_master", "right_master"):
+        controller = controller_class(name)
+        controller.robot = Mock()
+        controller.robot.get_robot_state.return_value = types.SimpleNamespace(angles=raw_angles, gripper=500)
+        state = controller._get_state()
+        controller.robot.get_robot_state.assert_called_once_with("joint_gripper")
+        assert state["gripper"] == 0.5
+        monkeypatch.setattr(robot.controllers[name], "get_joint", lambda state=state: state["joint"])
+    expected = raw_angles * [1, -1.6, -1, -1, -1, -1]
+    for _ in range(2):
+        np.testing.assert_allclose(robot._get_teleop_target(), np.tile(expected, 2), atol=1e-7)
+    np.testing.assert_array_equal(raw_angles, raw)
+
+
+def test_piper_master_retains_j2_offset(dual_piper, monkeypatch):
+    robot = dual_piper.DualPiperRobot(robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER})
+    raw = np.zeros(6)
+    for name in ("left_master", "right_master"):
+        monkeypatch.setattr(robot.controllers[name], "get_joint", lambda: raw)
+    for _ in range(2):
+        np.testing.assert_allclose(robot._get_teleop_target(), np.tile([0, 0.1, 0, 0, 0, 0], 2))
+    np.testing.assert_array_equal(raw, np.zeros(6))
+
+
 def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_piper):
     robot = dual_alicia_piper.DualAliciaPiperRobot(
         robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
