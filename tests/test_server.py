@@ -1816,6 +1816,7 @@ def test_infers_status_reports_capture_status_meta():
         running=True,
         meta={"operator": "policy", "task_name": "把零件放好"},
         data_dir="/data/captures",
+        head_skip={"skipped": 4},
         recording={"phase": "recording", "dropped": {}},
     )
     client = make_infers_client(node)
@@ -1825,6 +1826,7 @@ def test_infers_status_reports_capture_status_meta():
     assert snap["capture_status"] == {
         "running": True,
         "meta": {"operator": "policy", "task_name": "把零件放好"},
+        "head_skip": {"skipped": 4},
         "recording": {"phase": "recording", "dropped": {}},
     }
     # 未绑定 adapter / 未缓存 → None（不臆造空 meta）

@@ -57,3 +57,8 @@ collector:
   save_dir: ./data/single_piper # 采集数据保存目录
   image_format: jpeg # 输入侧兼容字段；MCAP 落盘恒为 jpeg
   jpeg_quality: 90
+  # 遥操作录制先等待主手相对采集起点发生有效移动，再打开 episode；只裁首段，之后不再过滤。
+  skip_until_motion:
+    enabled: true
+    joint_eps: 0.05 # max|Δq|，rad
+    gripper_eps: 0.05 # max|Δg|，归一化开合量

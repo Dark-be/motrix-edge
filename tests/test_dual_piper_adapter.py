@@ -205,6 +205,7 @@ def test_health_and_capture_status():
                 "running": True,
                 "meta": {"operator": "Yu", "task_name": "put bowls", "description": "demo"},
                 "data_dir": "/data/task",
+                "head_skip": {"skipped": 2},
                 "recording": {"phase": "recording", "dropped": {}},
             },
         }
@@ -221,6 +222,7 @@ def test_health_and_capture_status():
     assert capture.running is True
     assert capture.meta == {"operator": "Yu", "task_name": "put bowls", "description": "demo"}
     assert capture.data_dir == "/data/task"
+    assert capture.head_skip == {"skipped": 2}
     assert capture.recording == {"phase": "recording", "dropped": {}}
 
 

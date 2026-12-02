@@ -61,6 +61,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_CONTROL_HZ,
     FIELD_DATA_DIR,
     FIELD_DETAIL,
+    FIELD_HEAD_SKIP,
     FIELD_LAYOUT,
     FIELD_MEASURED_HZ,
     FIELD_META,
@@ -382,6 +383,7 @@ class HttpShmAdapter(RobotAdapter):
             running=bool(body.get(FIELD_RUNNING, False)),
             meta=dict(body.get(FIELD_META, {}) or {}),
             data_dir=body.get(FIELD_DATA_DIR),
+            head_skip=dict(body[FIELD_HEAD_SKIP]) if isinstance(body.get(FIELD_HEAD_SKIP), dict) else None,
             recording=dict(recording) if isinstance(recording, dict) else {},
         )
 

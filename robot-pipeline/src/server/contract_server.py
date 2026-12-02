@@ -69,6 +69,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_DATA_DIR,
     FIELD_DETAIL,
     FIELD_ENDPOINT,
+    FIELD_HEAD_SKIP,
     FIELD_MEASURED_HZ,
     FIELD_META,
     FIELD_NAME,
@@ -576,12 +577,13 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 采集状态
     @app.get(PATH_CAPTURE_STATUS)
     def capture_status():
-        """按 HTTP 契约返回运行位、元信息、数据目录与 recorder 诊断。"""
+        """按 HTTP 契约返回运行位、元信息、数据目录、首段跳过进度与 recorder 诊断。"""
         cs = env.capture_status()
         return {
             FIELD_RUNNING: bool(cs.get("running")),
             FIELD_META: cs.get("meta") or {},
             FIELD_DATA_DIR: cs.get("data_dir"),
+            FIELD_HEAD_SKIP: cs.get(FIELD_HEAD_SKIP),
             FIELD_RECORDING: cs.get(FIELD_RECORDING) or {},
         }
 

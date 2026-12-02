@@ -56,6 +56,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_ARMS,
     FIELD_DATA_DIR,
     FIELD_DETAIL,
+    FIELD_HEAD_SKIP,
     FIELD_LAYOUT,
     FIELD_META,
     FIELD_OK,
@@ -1067,6 +1068,7 @@ def test_http_capture_status_normalizes_missing_or_invalid_recording(recording):
                 FIELD_RUNNING: True,
                 FIELD_META: {"operator": "tester"},
                 FIELD_DATA_DIR: "/data/captures",
+                FIELD_HEAD_SKIP: {"skipped": 3},
             }
             if recording is not None:
                 body[FIELD_RECORDING] = recording
@@ -1081,6 +1083,7 @@ def test_http_capture_status_normalizes_missing_or_invalid_recording(recording):
     assert status.running is True
     assert status.meta == {"operator": "tester"}
     assert status.data_dir == "/data/captures"
+    assert status.head_skip == {"skipped": 3}
     assert status.recording == {}
 
 

@@ -322,6 +322,10 @@ collector:
     save_dir: ./data/dual_piper # dual_piper 三路多频采集数据保存目录
     image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
     jpeg_quality: 90 # JPEG 编码质量（1..100）；由 recorder writer 真正传入编码器
+    skip_until_motion: # 仅遥操作录制：主手有效移动前不打开 episode
+        enabled: true
+        joint_eps: 0.05 # max|Δq|，rad
+        gripper_eps: 0.05 # max|Δg|，归一化开合量
 
 streams:
     enabled: true
@@ -353,6 +357,9 @@ streams:
 
 -   队列拓扑、容量计算、满队列与停机语义以
     [运行时设计](../wiki/design/robot_pipeline_runtime.md)「录制队列与落盘边界」为单一事实来源。
+-   遥操作录制默认跳过开头主手尚未移动的静止段；运动闸门位于 recorder admission 之前，state 与
+    所有相机流一起开始。阈值、空轮次与状态语义见
+    [运行时设计](../wiki/design/robot_pipeline_runtime.md)「遥操作录制的首段静止帧跳过」。
 -   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
     线程重复编码。
 -   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。

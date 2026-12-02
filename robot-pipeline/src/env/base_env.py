@@ -58,6 +58,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import ceil, isfinite
 
+import numpy as np
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
 from streams import MultiStreamRecorder
@@ -116,6 +117,8 @@ class BaseEnv:
     # 持续失败（硬件 / 控制器已读不出来）必须降级，否则 Edge 看到 ok 会继续下发指令。
     STEP_ERROR_LIMIT = 10
     RECORDER_STOP_TIMEOUT_S = 6.0
+    HEAD_SKIP_DEFAULTS = {"enabled": True, "joint_eps": 0.05, "gripper_eps": 0.05}
+    _HEAD_SKIP_KEYS = set(HEAD_SKIP_DEFAULTS)
 
     _STREAM_KEYS = {
         "enabled",
@@ -200,6 +203,8 @@ class BaseEnv:
         # 默认值按**键**补，不能整段 `or`：机器档案只写 `collector.save_dir` 时（内容契约允许），
         # 合并出来的段没有 `type`，整段替换会把它当成「没配」丢掉用户写的 save_dir、或让
         # get_collector 报 `Unknown collector type 'None'`。
+        self._head_skip_cfg = self._validate_head_skip_config((capture_config or {}).get("skip_until_motion"))
+        self._head_skip: dict | None = None
         self.capturing = False
         self._collector = get_collector({**_COLLECTOR_DEFAULTS, **(capture_config or {})})
         recording_config = self.stream_config.get("recording", {})
@@ -260,6 +265,32 @@ class BaseEnv:
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"streams.{name} must be a positive integer")
         return value
+
+    @classmethod
+    def _validate_head_skip_config(cls, raw) -> dict:
+        """校验 ``collector.skip_until_motion``，避免录制开始后才暴露配置错误。"""
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, Mapping):
+            raise ValueError("collector.skip_until_motion must be a mapping")
+        unknown = set(raw) - cls._HEAD_SKIP_KEYS
+        if unknown:
+            raise ValueError(f"collector.skip_until_motion has unknown keys: {sorted(unknown)}")
+        config = {**cls.HEAD_SKIP_DEFAULTS, **raw}
+        if not isinstance(config["enabled"], bool):
+            raise ValueError("collector.skip_until_motion.enabled must be a boolean")
+        for key in ("joint_eps", "gripper_eps"):
+            value = config[key]
+            if isinstance(value, bool):
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number") from exc
+            if not isfinite(value) or value <= 0:
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
+            config[key] = value
+        return config
 
     @staticmethod
     def _mapping(value, name: str) -> dict:
@@ -632,6 +663,7 @@ class BaseEnv:
             "meta": meta,
             "data_dir": str(self._recorder.save_dir.resolve()),
             "recording": self._recorder.status(),
+            "head_skip": None if self._head_skip is None else {"skipped": self._head_skip["skipped"]},
         }
 
     def observe(self) -> dict:
@@ -762,6 +794,7 @@ class BaseEnv:
         if self._observe_thread is None:
             self._drain_capture_commands()
             self.capturing = False
+            self._finish_head_skip()
             if self._episode_open:
                 self._episode_open = False
                 self._episode_finalizing = True
@@ -1139,11 +1172,15 @@ class BaseEnv:
                 break
             try:
                 if cmd == "capture_start":
-                    self.capturing = True
+                    if not self.capturing:
+                        self.capturing = True
+                        self._arm_head_skip()
                 elif cmd == "capture_end":
                     self.capturing = False
+                    self._finish_head_skip()
                 elif cmd == "capture_cancel":
                     self.capturing = False
+                    self._finish_head_skip(cancelled=True)
                     self._cancel_capture()
                 elif cmd == "capture_sync":
                     if self._episode_finalizing or not self._recorder.try_set_meta(payload):
@@ -1225,6 +1262,9 @@ class BaseEnv:
         """Start admission once per requested episode, independently of preview readiness."""
         if not self.capturing or self._episode_open or self._episode_finalizing:
             return
+        if not self._head_skip_release():
+            self._head_skip["skipped"] += 1
+            return
         self._flush_deferred_capture_meta()
         try:
             self._recorder.start()
@@ -1239,6 +1279,67 @@ class BaseEnv:
             raise
         self._recorder_error_seen = None
         self._episode_open = True
+
+    def _arm_head_skip(self) -> None:
+        """采集开始时，以最近一次有效主手读数武装遥操作首段静止帧闸门。"""
+        self._head_skip = None
+        if not self._head_skip_cfg["enabled"]:
+            return
+        sample = self.robot.teleop_master_sample()
+        if sample is None:
+            return
+        joints, gripper = sample
+        self._head_skip = {
+            "ref_joints": np.asarray(joints, dtype=np.float64).copy(),
+            "ref_gripper": np.asarray(gripper, dtype=np.float64).copy(),
+            "skipped": 0,
+        }
+        debug_print(
+            self.robot.name,
+            "capture head skip armed; waiting for master motion "
+            f"(joint_eps={self._head_skip_cfg['joint_eps']}, gripper_eps={self._head_skip_cfg['gripper_eps']})",
+            "INFO",
+        )
+
+    def _head_skip_release(self) -> bool:
+        """主手发生有效移动或遥操作关闭时释放闸门。"""
+        state = self._head_skip
+        if state is None:
+            return True
+        sample = self.robot.teleop_master_sample()
+        if sample is None:
+            if not self.robot.teleop_enabled:
+                self._release_head_skip(state, "teleop disabled")
+                return True
+            return False
+        joints, gripper = sample
+        joint_delta = float(np.max(np.abs(np.asarray(joints, dtype=np.float64) - state["ref_joints"])))
+        gripper_delta = float(np.max(np.abs(np.asarray(gripper, dtype=np.float64) - state["ref_gripper"])))
+        if joint_delta <= self._head_skip_cfg["joint_eps"] and gripper_delta <= self._head_skip_cfg["gripper_eps"]:
+            return False
+        self._release_head_skip(state, f"motion joint={joint_delta:.3f}, gripper={gripper_delta:.3f}")
+        return True
+
+    def _release_head_skip(self, state: dict, reason: str) -> None:
+        self._head_skip = None
+        debug_print(
+            self.robot.name,
+            f"capture head skip released ({reason}); skipped {state['skipped']} observation ticks",
+            "INFO",
+        )
+
+    def _finish_head_skip(self, *, cancelled: bool = False) -> None:
+        """结束等待中的空轮次；未打开 recorder，因此不会产生 episode 文件。"""
+        state = self._head_skip
+        if state is None:
+            return
+        self._head_skip = None
+        action = "cancelled" if cancelled else "ended"
+        debug_print(
+            self.robot.name,
+            f"capture {action} before master motion; skipped {state['skipped']} observation ticks and wrote no episode",
+            "INFO" if cancelled else "WARNING",
+        )
 
     def _finish_capture_if_needed(self) -> None:
         """封闭已打开 episode 的 admission；writer 在后台排空，不阻塞预览。"""
@@ -1272,6 +1373,7 @@ class BaseEnv:
         if error is None or error == self._recorder_error_seen:
             return False
         self.capturing = False
+        self._finish_head_skip(cancelled=True)
         if self._episode_open:
             self._episode_open = False
             self._episode_finalizing = True

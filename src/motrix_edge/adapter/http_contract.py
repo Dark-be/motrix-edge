@@ -46,7 +46,8 @@
   ``read_hz``（应用读取目标）、``measured_hz``（成功读取实测）、``last_sample_age_s`` 与
   ``error``。未产生完整样本间隔时实测值为 ``null``；``camera_errors`` 保留错误索引视图。
 - ``/v1/capture/status`` 响应字段：``running``（进程是否正在采集）/ ``meta``（``capture sync``
-  同步的元信息全集）/ ``data_dir`` / ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
+  同步的元信息全集）/ ``data_dir`` / ``head_skip``（遥操作录制等待主手移动的进度）/
+  ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
   ——**合并**了原 ``/v1/data_status``（已删除，避免两处状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
   [上传会话（UploadSession）](../../../wiki/design/motrix_edge_upload_session.md)。
 - capture status 的 ``recording`` 是 recorder **诊断对象**；它不同于 ``/v1/infers`` 顶层及命令
@@ -100,6 +101,7 @@ FIELD_TELEOP_MODE = "mode"  # teleop：遥操作映射模式（absolute | delta�
 FIELD_TELEOP_FOLLOW_SPACE = "follow_space"  # teleop：joint | pose（缺省 joint）
 FIELD_TELEOP_FOLLOW_AXES = "follow_axes"  # teleop pose：跟随轴子集（未列轴锁定）
 FIELD_DATA_DIR = "data_dir"  # capture status：数据目录（SDK 进程自维护；edge 只收集 / 上传）
+FIELD_HEAD_SKIP = "head_skip"  # capture status：首段静止帧等待进度（{"skipped": n}；null = 未等待）
 FIELD_META = "meta"  # capture sync：采集元信息（dict，保存数据时附加）
 FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列、丢帧与错误诊断
 
@@ -158,6 +160,7 @@ __all__ = [
     "FIELD_CONTROL_HZ",
     "FIELD_CONTROLLERS",
     "FIELD_DATA_DIR",
+    "FIELD_HEAD_SKIP",
     "FIELD_LAYOUT",
     "FIELD_DETAIL",
     "FIELD_ENDPOINT",

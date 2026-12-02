@@ -76,6 +76,11 @@ def test_all_packaged_profiles_use_unified_multistream_runtime(monkeypatch, tmp_
         else:
             assert streams["motor"] == {"enabled": True}
         assert config["collector"]["jpeg_quality"] == 90
+        assert config["collector"]["skip_until_motion"] == {
+            "enabled": True,
+            "joint_eps": 0.05,
+            "gripper_eps": 0.05,
+        }
 
 
 def test_all_packaged_robot_profiles_use_pi_joint_speed(monkeypatch, tmp_path):

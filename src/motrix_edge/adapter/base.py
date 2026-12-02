@@ -140,13 +140,14 @@ class CaptureStatus:
     展示；**数据文件列表不在本状态里**——本地数据的扫描 / 选择 / 打包由
     [UploadSession](../session/upload_session.py) 直接读目录完成。
 
-    ``recording`` 透传 robot writer 的阶段、逐流队列、accepted/dropped 与错误摘要，供 Edge
-    状态接口诊断采集完整性；它不是第二个运行位。
+    ``head_skip`` 表示遥操作录制仍在等待主手有效移动；``recording`` 透传 robot writer 的阶段、
+    逐流队列、accepted/dropped 与错误摘要，供 Edge 状态接口诊断采集完整性；它不是第二个运行位。
     """
 
     running: bool = False  # 进程当前是否正在采集（episode 开→关）
     meta: dict = field(default_factory=dict)  # 采集元信息全集（capture sync 同步；含 operator / task_name 等键）
     data_dir: str | None = None  # 数据目录（进程自维护；edge 只读）
+    head_skip: dict | None = None  # {"skipped": 观测拍数}；None = 未等待主手移动
     recording: dict = field(default_factory=dict)  # writer phase / accepted / dropped / error / last summary
 
 

@@ -110,6 +110,21 @@ env **不在控制流程内自行启动采集**，故 `capture start`
 后立即下发动作），**必须先解决这个同步点**——可选方向：把采集开关归拢到控制线程消费，或由调用方
 等待开关生效（如 `/v1/capture/start` 同步等生效后再回执）之后才下发动作。
 
+### 遥操作录制的首段静止帧跳过
+
+`capture start` 生效时若遥操作已开启且已有成功主手读数，env 以该拍主手关节与夹爪为基准武装
+运动闸门。在 `max|Δ关节|` 与 `max|Δ夹爪|` 均未超过
+`collector.skip_until_motion.joint_eps` / `gripper_eps` 之前，recorder admission 保持关闭，
+因此 state 与所有相机流都不入队、collector 也不创建 episode。任一段超过阈值后只解锁一次，
+本轮后续数据不再做静止过滤。
+
+-   运动依据复用控制线程最近一次通过校验的主手读数；观测线程不额外访问硬件；
+-   非遥操作录制、功能显式关闭或采集开始时尚无有效主手读数时，首拍立即打开 recorder；
+-   等待期间遥操作关闭时立即解锁，避免 rollout 录制永久空等；
+-   等待期间收到 end / cancel 或进程停机时不打开 collector，因此不产生空 MCAP / JSON；
+-   每轮 start 重新取基准；`GET /v1/capture/status.head_skip` 在等待时返回
+    `{"skipped": n}`（`n` 为等待过的观测拍数），否则为 `null`。
+
 ## 观测组装（单点定义在 BaseRobot）
 
 `BaseRobot` 持有观测键常量（`KEY_QPOS` / `CAMERA_PREFIX` / `KEY_TIMESTAMP`）与三个**取数

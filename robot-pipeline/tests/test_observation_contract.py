@@ -655,6 +655,21 @@ def test_capture_status_exposes_recorder_diagnostics_without_duplicating_summary
     assert status["recording"] == env._recorder.status()
 
 
+def test_teleop_master_sample_tracks_only_valid_enabled_reads():
+    robot = _SingleArmRobot()
+    robot.teleop_enabled = True
+    robot._get_teleop_target = lambda: np.arange(6, dtype=np.float64) / 10
+    robot._get_teleop_gripper = lambda: np.array([0.7])
+
+    robot._refresh_teleop_target(np.zeros(7))
+
+    joints, gripper = robot.teleop_master_sample()
+    np.testing.assert_allclose(joints, np.arange(6) / 10)
+    np.testing.assert_allclose(gripper, [0.7])
+    robot.disable_teleop()
+    assert robot.teleop_master_sample() is None
+
+
 def test_env_start_injects_connected_control_layout_into_collector_metadata(tmp_path, monkeypatch):
     class ControlRobot(_SingleArmRobot):
         def __init__(self):

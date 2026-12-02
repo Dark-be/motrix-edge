@@ -213,5 +213,6 @@ def test_capture_status_exposes_recorder_diagnostics():
         "running": True,
         "meta": {"operator": "tester"},
         "data_dir": "/tmp/captures",
+        "head_skip": None,
         "recording": {"phase": "recording", "dropped": {}},
     }

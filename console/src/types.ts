@@ -346,7 +346,7 @@ export interface AuthMe {
 /** 采集状态缓存（`GET /v1/captures` / `GET /v1/infers` 的 `capture_status`）。
  *
  * 来自机器人进程：运行位 + `capture sync` 同步的**元信息全集**（分类可拓展，如
- * `operator` / `task_name`；不设同义顶层字段）。未绑定 / 未缓存 → null。
+ * `operator` / `task_name`；不设同义顶层字段）+ 首段静止帧等待进度。未绑定 / 未缓存 → null。
  */
 export interface CaptureStatusSnapshot {
     running: boolean;
@@ -354,6 +354,8 @@ export interface CaptureStatusSnapshot {
      * 也可能是机器人进程的**结构化自描述**（`state_space` / `state_dims` / `action_space` /
      * `action_dims`；后两者是逐维 `{index, arm, kind, name}` 数组）→ 展示走 `fmtMetaValue`。 */
     meta: Record<string, unknown>;
+    /** 遥操作录制尚在等待主手有效移动；null/缺失表示 recorder 已开始或未启用。 */
+    head_skip?: { skipped: number } | null;
     /** 数据目录（进程自维护；仅采集状态携带，推理状态无此字段） */
     data_dir?: string | null;
 }
