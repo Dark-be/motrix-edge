@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-import { ARM_DOF, fitJoints, fkChain, type Vec3 } from "./kinematics";
+import { ARM_DOF, fitJoints, fkChain, ARM_PROFILES, type ArmProfile, type Vec3 } from "./kinematics";
 
 /** 配色（随主题切换；数值取自 index.css 的令牌语义）。 */
 export interface ScenePalette {
@@ -60,13 +60,6 @@ export interface Polyline {
  */
 const ARM_SEPARATION = 0.7;
 
-/**
- * 默认机位 / 视点（three 世界系，y-up）：两臂沿世界 z 排开（世界 y 的 -0.7 = three z +0.7），
- * 视线取在 +x 一侧（正面），两臂并排不互相遮挡；视点取两臂中点。
- */
-const DEFAULT_CAMERA = new THREE.Vector3(1.0, 0.66, 0.12);
-const DEFAULT_TARGET = new THREE.Vector3(0, 0.18, ARM_SEPARATION / 2);
-
 /** 单条机械臂的可视化刚体（连杆圆柱 + 关节球 + 夹爪 + 基座）。 */
 class ArmRig {
     readonly group = new THREE.Group();
@@ -74,6 +67,7 @@ class ArmRig {
     private joints: THREE.Mesh[] = [];
     private fingers: THREE.Mesh[] = [];
     private eef: THREE.Mesh;
+    private mount: THREE.Group;
     private linkMat: THREE.MeshStandardMaterial;
     private jointMat: THREE.MeshStandardMaterial;
     private eefMat: THREE.MeshStandardMaterial;
@@ -123,22 +117,38 @@ class ArmRig {
             this.group.add(mesh);
         }
 
-        // 基座：底板 + 立柱（只为示意安装位置）——**DH 基座系里 z 轴向上**（内容容器负责转 y-up）
+        // 基座：底板 + 立柱（只为示意安装位置）——**DH 基座系里 z 轴向上**（内容容器负责转 y-up）；
+        // 斜装机型（profile.baseRpy）随 setMount 旋转，示意底座跟随安装角
         const baseMat = new THREE.MeshStandardMaterial({ color: palette.base, roughness: 0.8, transparent, opacity });
-        const group = new THREE.Group();
+        this.mount = new THREE.Group();
         const plate = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.012), baseMat);
         plate.position.set(0, 0, -0.006);
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.05, 20), baseMat);
         post.rotation.x = Math.PI / 2; // 圆柱默认沿 y：转到沿 z（底座立柱向上）
         post.position.set(0, 0, 0.025);
-        group.add(plate, post);
-        this.group.add(group);
+        this.mount.add(plate, post);
+        this.group.add(this.mount);
     }
 
-    /** 按关节值摆放连杆 / 关节球 / 夹爪。 */
-    update(state: ArmState): void {
+    /** 设置安装角（profile.baseRpy；缺省 = 直装复位为 0）。 */
+    setMount(baseRpy?: Vec3): void {
+        if (!baseRpy) {
+            this.mount.rotation.set(0, 0, 0);
+            return;
+        }
+        // 与 kinematics.rpyMatrix 同约定：URDF 固定轴 XYZ，R = Rz(y)·Ry(p)·Rx(r)
+        const [r, p, y] = baseRpy;
+        const matrix = new THREE.Matrix4()
+            .makeRotationZ(y)
+            .multiply(new THREE.Matrix4().makeRotationY(p))
+            .multiply(new THREE.Matrix4().makeRotationX(r));
+        this.mount.quaternion.setFromRotationMatrix(matrix);
+    }
+
+    /** 按关节值摆放连杆 / 关节球 / 夹爪（`profile` 决定正解 DH）。 */
+    update(state: ArmState, profile: ArmProfile): void {
         const joints = fitJoints(state.joints);
-        const chain = fkChain(joints);
+        const chain = fkChain(joints, profile);
         const points = chain.map((pose) => new THREE.Vector3(pose.p[0], pose.p[1], pose.p[2]));
 
         for (let i = 0; i < ARM_DOF; i += 1) {
@@ -201,7 +211,8 @@ function orientCylinder(mesh: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3
  * 3D 视口场景：机械臂（连杆 + 关节点，**不加载 URDF**）+ 期望轨迹 / 实测轨迹折线。
  *
  * 姿态来源：`/v1/preview` 的 qpos（实测）/ 手动目标 / 推理动作块的关节段，全部经
- * kinematics 的同一份 DH 正解——网页画的姿态与真机姿态同源（近似显示，不做装配体）。
+ * kinematics 的**当前机型 profile** 的 DH 正解——网页画的姿态与真机姿态同源
+ * （近似显示，不做装配体）。机型经 `setProfile` 切换（Piper 双臂 / RM65 单臂）。
  */
 export class ArmScene {
     private readonly scene = new THREE.Scene();
@@ -216,10 +227,16 @@ export class ArmScene {
     private trailLines: THREE.Line[] = [];
     private grid: THREE.GridHelper;
     private palette: ScenePalette;
+    private profile: ArmProfile;
     private frame = 0;
     private readonly observer: ResizeObserver;
 
-    constructor(private readonly container: HTMLElement, theme: "light" | "dark") {
+    constructor(
+        private readonly container: HTMLElement,
+        theme: "light" | "dark",
+        profile: ArmProfile = ARM_PROFILES[0]
+    ) {
+        this.profile = profile;
         this.palette = PALETTES[theme];
         this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -243,13 +260,13 @@ export class ArmScene {
         this.scene.add(this.content);
 
         this.camera = new THREE.PerspectiveCamera(42, 1, 0.02, 50);
-        this.camera.position.copy(DEFAULT_CAMERA);
+        this.camera.position.set(...this.profile.camera);
         this.camera.up.set(0, 1, 0);
 
         this.controls = new OrbitControls(this.camera, this.renderer.domElement);
         this.controls.enableDamping = true;
         this.controls.dampingFactor = 0.12;
-        this.controls.target.copy(DEFAULT_TARGET);
+        this.controls.target.set(...this.profile.target);
         this.controls.minDistance = 0.25;
         this.controls.maxDistance = 4;
         this.controls.update();
@@ -273,6 +290,20 @@ export class ArmScene {
         this.ghostRigs.forEach((rig) => rig.setColors(this.palette, true));
     }
 
+    /**
+     * 切换机型 profile：换正解 DH 与默认机位。机型真正变化（重绑不同 adapter）时把视角
+     * 一并复位到新机型的默认构图；同机型重复设置不动作。
+     */
+    setProfile(profile: ArmProfile): void {
+        const changed = profile.id !== this.profile.id;
+        this.profile = profile;
+        if (changed) {
+            this.rigs.forEach((rig) => rig.setMount(profile.baseRpy));
+            this.ghostRigs.forEach((rig) => rig.setMount(profile.baseRpy));
+            this.resetView();
+        }
+    }
+
     /** 设置每臂姿态（`targets` 非空时同时画目标位姿的半透明「影子臂」，与实测臂同一基座位置）。 */
     setArms(arms: ArmState[], targets: ArmState[] | null): void {
         const count = arms.length;
@@ -286,8 +317,8 @@ export class ArmScene {
             rig.place(offset);
             // 影子臂必须与实测臂**同一基座位置**，否则两套底座不重合
             this.ghostRigs[i].place(offset);
-            rig.update(arms[i]);
-            if (targets?.[i]) this.ghostRigs[i].update(targets[i]);
+            rig.update(arms[i], this.profile);
+            if (targets?.[i]) this.ghostRigs[i].update(targets[i], this.profile);
         });
     }
 
@@ -296,10 +327,10 @@ export class ArmScene {
         this.replaceLines(this.trajectoryLines, trajectories, false);
     }
 
-    /** 复位视角（用户拖歪了可以一键回到默认机位）。 */
+    /** 复位视角（用户拖歪了可以一键回到当前机型的默认机位）。 */
     resetView(): void {
-        this.camera.position.copy(DEFAULT_CAMERA);
-        this.controls.target.copy(DEFAULT_TARGET);
+        this.camera.position.set(...this.profile.camera);
+        this.controls.target.set(...this.profile.target);
         this.controls.update();
     }
 
@@ -331,6 +362,8 @@ export class ArmScene {
             const solid = new ArmRig(1, this.palette, false);
             const ghost = new ArmRig(0.32, this.palette, true);
             ghost.setColors(this.palette, true);
+            solid.setMount(this.profile.baseRpy);
+            ghost.setMount(this.profile.baseRpy);
             this.rigs.push(solid);
             this.ghostRigs.push(ghost);
             this.content.add(solid.group, ghost.group);

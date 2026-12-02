@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ChunkTrajectory } from "../edge";
 import { PALETTES, ArmScene, type ArmState, type Polyline } from "./armScene";
-import { ARM_DOF, fitJoints, fkEEF, splitByArms, type Vec3 } from "./kinematics";
+import { ARM_DOF, fitJoints, fkEEF, profileFor, splitByArms, type Vec3 } from "./kinematics";
 
 export interface Viewport3DProps {
     /** 启用臂名（空 → 单臂） */
     arms: string[];
+    /** 机型标识（edge adapter type；未知回落 Piper）→ 决定 3D 的运动学 profile */
+    robotType?: string | null;
     /** 实测关节（扁平，按 `arms` 切段） */
     qpos: number[] | null;
     /** 实测夹爪（每臂 1 维，0–1） */
@@ -29,7 +31,7 @@ export interface Viewport3DProps {
  * 轨迹**——实测末端位姿走的是机器人自己的位姿系，与这里的简化臂不同源，画在同一场景
  * 里会看起来「偏一截」。
  */
-export function Viewport3D({ arms, qpos, gripper, action, chunk, mode, footer, theme }: Viewport3DProps) {
+export function Viewport3D({ arms, robotType, qpos, gripper, action, chunk, mode, footer, theme }: Viewport3DProps) {
     const hostRef = useRef<HTMLDivElement | null>(null);
     const sceneRef = useRef<ArmScene | null>(null);
     const [ready, setReady] = useState(false);
@@ -38,6 +40,9 @@ export function Viewport3D({ arms, qpos, gripper, action, chunk, mode, footer, t
     const initialTheme = useRef(theme);
 
     const armNames = arms.length > 0 ? arms : [""];
+
+    // 机型 profile：正解 DH / 限位回落 / 默认机位都随它走（连接后 health 到达才会切到真机型）
+    const profile = useMemo(() => profileFor(robotType), [robotType]);
 
     // ---- 实测姿态 ----
     const currentStates = useMemo<ArmState[]>(() => {
@@ -65,7 +70,7 @@ export function Viewport3D({ arms, qpos, gripper, action, chunk, mode, footer, t
         const deltaBase: (Vec3 | null)[] = [];
         if (chunk.layout === "pose_delta") {
             const joints = splitByArms(qpos, armNames);
-            armNames.forEach((_, i) => deltaBase.push(joints[i] ? fkEEF(fitJoints(joints[i])).xyz : null));
+            armNames.forEach((_, i) => deltaBase.push(joints[i] ? fkEEF(fitJoints(joints[i]), profile).xyz : null));
         }
         const accumulate: Vec3[][] = armNames.map(() => []);
         chunk.actions.forEach((step) => {
@@ -81,20 +86,21 @@ export function Viewport3D({ arms, qpos, gripper, action, chunk, mode, footer, t
                         previous[2] + (values[2] ?? 0),
                     ]);
                 } else {
-                    accumulate[i].push(fkEEF(fitJoints(values)).xyz);
+                    accumulate[i].push(fkEEF(fitJoints(values), profile).xyz);
                 }
             });
         });
         return armNames
             .map((_, i) => ({ armIndex: i, points: accumulate[i], color: PALETTES[theme].trajectory }))
             .filter((line) => line.points.length >= 1);
-    }, [chunk, qpos, armNames, theme]);
+    }, [chunk, qpos, armNames, theme, profile]);
 
     useEffect(() => {
         if (!hostRef.current) return;
         let scene: ArmScene;
         try {
-            scene = new ArmScene(hostRef.current, initialTheme.current);
+            // 建场用当时的机型 profile（连接后 health 到达，经下方 effect 切换）
+            scene = new ArmScene(hostRef.current, initialTheme.current, profile);
         } catch (e) {
             // 无 WebGL（无 GPU 的容器 / 老浏览器）：给出可读提示，不让整页崩
             setGlError(e instanceof Error ? e.message : String(e));
@@ -108,12 +114,19 @@ export function Viewport3D({ arms, qpos, gripper, action, chunk, mode, footer, t
             sceneRef.current = null;
             setReady(false);
         };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 建场一次；profile 变化走 setProfile
     }, []);
 
     // 主题切换只换颜色 / 网格，不重建 WebGL 上下文
     useEffect(() => {
         sceneRef.current?.setTheme(theme);
     }, [theme, ready]);
+
+    // 机型切换：换正解 DH（同机型 no-op；跨机型顺带复位默认机位）
+    useEffect(() => {
+        if (!ready) return;
+        sceneRef.current?.setProfile(profile);
+    }, [ready, profile]);
 
     useEffect(() => {
         if (!ready) return;
