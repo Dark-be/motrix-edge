@@ -36,6 +36,7 @@ import {
     type AuthStatus,
 } from "./types";
 import { teleopCommand } from "./teleopCommand";
+import { manualExecuteParams } from "./manualValues";
 
 let _cmdCounter = 0;
 function newCommandId(): string {
@@ -412,8 +413,8 @@ export class EdgeApi {
 
     // ---- 机器人控制命令（capability 的便捷封装；语义见 command/naming.py）----
     /** 直接下发一条动作（`robot execute <qpos> [layout]`；layout = joint / pose / pose_delta / gripper）。 */
-    robotExecute(qpos: number[], layout?: string): Promise<CommandResponse> {
-        return this.command("robot/execute", layout ? { qpos, layout } : { qpos });
+    robotExecute(action: number[], layout?: string): Promise<CommandResponse> {
+        return this.command("robot/execute", manualExecuteParams(action, layout));
     }
 
     /** 遥操作；`followSpace` 选择 joint/pose，`followAxes` 是 pose 跟随白名单。 */

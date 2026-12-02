@@ -469,6 +469,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
                 FIELD_ACTION_LAYOUTS: _robot_action_layouts(robot),
                 FIELD_STATE_ARMS: _robot_state_arms(robot),
                 "executor_layouts": robot.executor_layouts() if hasattr(robot, "executor_layouts") else {},
+                "joint_limits": robot.joint_limits() if hasattr(robot, "joint_limits") else {},
                 # 观测键 = standard_obs 实际产出的键（qpos + 进程侧实际执行 action + 可选 pose + 相机），
                 # 与 Edge 侧 ``observe()`` / ``capabilities.observation_keys`` 同口径
                 FIELD_OBSERVATION_KEYS: _robot_observation_keys(robot),

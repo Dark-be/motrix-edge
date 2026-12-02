@@ -224,6 +224,7 @@ class DiscoveredRobot:
     observation_keys: list[str] | None = None  # 进程本次实际发布布局；None = 旧进程未声明
     pose_frame: str | None = None  # 进程上报的位姿系（flange / tcp）；None = 旧进程未声明
     tcp_offset: dict[str, list[float]] | None = None  # TCP 在法兰系下的平移（米，逐臂）；None = 非 TCP
+    joint_limits: dict[str, list[list[float]]] | None = None  # 进程生效限位，按臂名索引
 
 
 class RobotAdapter(ABC):

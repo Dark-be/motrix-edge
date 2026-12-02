@@ -75,6 +75,13 @@ def apply(commit):
     commit()
 
 
+def test_discover_reports_effective_joint_limits(robot):
+    robot._joint_limits[:] = [-0.5, 0.5]
+    client = TestClient(create_app(BaseEnv(robot)))
+    response = client.post("/v1/discover")
+    assert response.json()["robot"]["joint_limits"] == {"arm": [[-0.5, 0.5]] * 6}
+
+
 def base(values=(0.05, 0, 0.1)):
     return {"executor": "base", "layout": "twist", "values": list(values)}
 

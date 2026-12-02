@@ -401,6 +401,9 @@ class EdgeNode:
             "action_dim": getattr(adapter, "action_dim", None),
             "action_dims": dict(getattr(adapter, "action_dims", None) or {}),
             "pose_frame": getattr(adapter, "POSE_FRAME", "unknown"),
+            "joint_limits": {
+                arm: rows for arm, rows in getattr(adapter, "joint_limits", {}).items() if arm in adapter.enabled_arms
+            },
             # 各空间的全臂 home（未启用臂填充用）。
             "home": {space: [float(v) for v in values] for space, values in (home or {}).items()},
         }
