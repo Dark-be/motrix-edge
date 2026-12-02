@@ -23,6 +23,7 @@ import threading
 import time
 
 START_TIMEOUT_SECONDS = 5.0
+_CURRENT_ADMISSION = object()
 
 
 class MultiStreamRecorder:
@@ -33,7 +34,8 @@ class MultiStreamRecorder:
     one state queue carrying complete observations. Both reject new events when sealed, drain
     accepted events on normal finish, and discard them on cancel. Episode data stays on the writer;
     metadata and cleanup without a live writer use the same backend lock. The wrapped collector
-    remains the schema/metadata single source.
+    remains the schema/metadata single source. Multirate producers must pass an episode admission
+    token; omitting it uses the current episode and is reserved for the same-tick compatibility path.
     """
 
     def __init__(self, collector, capacities: dict[str, int], *, split_events: bool | None = None):
@@ -80,6 +82,7 @@ class MultiStreamRecorder:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._admitting = False
+        self._admission = None
         self._cancelled = False
         self._cleanup_pending = False
         self.phase = "idle"
@@ -98,8 +101,23 @@ class MultiStreamRecorder:
 
     @property
     def active(self) -> bool:
+        """Boolean lifecycle view; producers must bind attempts with admission()."""
         with self._lock:
             return self._admitting
+
+    def admission(self):
+        """Bind one producer attempt to the current episode before hardware access."""
+        with self._lock:
+            return self._admission if self._admitting else None
+
+    def _admits_locked(self, admission) -> bool:
+        return self._admitting and (admission is _CURRENT_ADMISSION or admission is self._admission)
+
+    def validate_meta(self, meta: dict) -> None:
+        """Delegate capture-sync field ownership to the collector's schema authority."""
+        validator = getattr(self.collector, "validate_sync_meta", None)
+        if callable(validator):
+            validator(meta or {})
 
     @property
     def settling(self) -> bool:
@@ -140,6 +158,7 @@ class MultiStreamRecorder:
     def try_set_meta(self, meta: dict) -> bool:
         """Set metadata without waiting for a sealed writer; return whether it was accepted."""
         payload = copy.deepcopy(dict(meta or {}))
+        self.validate_meta(payload)
         if not payload:
             return True
         with self._lock:
@@ -147,6 +166,7 @@ class MultiStreamRecorder:
 
     def set_meta(self, meta: dict) -> None:
         payload = copy.deepcopy(dict(meta or {}))
+        self.validate_meta(payload)
         if not payload:
             return
         while True:
@@ -190,6 +210,7 @@ class MultiStreamRecorder:
             self._result_holder = result_holder
             self.phase = "preparing"
             self._admitting = True
+            self._admission = object()
             try:
                 thread = threading.Thread(
                     target=self._run,
@@ -201,6 +222,7 @@ class MultiStreamRecorder:
                 thread.start()
             except Exception as exc:  # noqa: BLE001 thread startup may surface runtime resource failures
                 self._admitting = False
+                self._admission = None
                 self._thread = None
                 self.phase = "failed"
                 self.error = f"{type(exc).__name__}: {exc}"
@@ -217,27 +239,27 @@ class MultiStreamRecorder:
     def _wait_until_ready(ready: threading.Event) -> bool:
         return ready.wait(START_TIMEOUT_SECONDS)
 
-    def publish_state(self, observation: dict) -> bool:
-        return self._publish("state", observation)
+    def publish_state(self, observation: dict, *, admission=_CURRENT_ADMISSION) -> bool:
+        return self._publish("state", observation, admission)
 
-    def publish_image(self, observation: dict, name: str | None = None) -> bool:
+    def publish_image(self, observation: dict, name: str | None = None, *, admission=_CURRENT_ADMISSION) -> bool:
         """Publish one image event; ``name`` selects its queue, not fields from the payload."""
         kind = "image" if name is None else f"image:{name}"
-        return self._publish(kind, observation)
+        return self._publish(kind, observation, admission)
 
-    def record_source_drop(self, kind: str) -> bool:
+    def record_source_drop(self, kind: str, *, admission=_CURRENT_ADMISSION) -> bool:
         """Record one source-sampling loss while an episode is admitting events."""
         with self._lock:
-            if not self._admitting:
+            if not self._admits_locked(admission):
                 return False
             if kind not in self.capacities:
                 raise KeyError(f"unknown recording stream {kind!r}")
             self._dropped[f"{kind}_source_error"] += 1
             return True
 
-    def _publish(self, kind: str, observation: dict) -> bool:
+    def _publish(self, kind: str, observation: dict, admission) -> bool:
         with self._lock:
-            if not self._admitting:
+            if not self._admits_locked(admission):
                 return False
             try:
                 target = self._queues[kind]
@@ -247,13 +269,13 @@ class MultiStreamRecorder:
             payload = copy.deepcopy(observation)
         except Exception:
             with self._lock:
-                if self._admitting and self._queues.get(kind) is target:
+                if self._admits_locked(admission) and self._queues.get(kind) is target:
                     self._dropped[f"{kind}_publish_error"] += 1
             raise
         with self._lock:
             # Copying a frame may overlap finish() and a subsequent start(). Only admit it if
             # the queue captured before the copy still belongs to the active episode.
-            if not self._admitting or self._queues.get(kind) is not target:
+            if not self._admits_locked(admission) or self._queues.get(kind) is not target:
                 return False
             return self._put_locked(kind, payload)
 
@@ -300,6 +322,7 @@ class MultiStreamRecorder:
             # already accepted cancel intent and accidentally preserve a cancelled artifact.
             if self._admitting:
                 self._admitting = False
+                self._admission = None
                 self._cancelled = cancel
                 self.phase = "cancelling" if cancel else "finalizing"
                 if cancel:
@@ -371,7 +394,11 @@ class MultiStreamRecorder:
                     self.collector.cancel()
                     meta_snapshot = copy.deepcopy(self.collector.meta)
                 else:
-                    self.collector.set_meta({"recording": summary})
+                    set_summary = getattr(self.collector, "set_recording_summary", None)
+                    if callable(set_summary):
+                        set_summary(summary)
+                    else:
+                        self.collector.set_meta({"recording": summary})
                     self.collector.finish()
                     meta_snapshot = copy.deepcopy(self.collector.meta)
             with self._lock:
@@ -386,6 +413,7 @@ class MultiStreamRecorder:
                 self.error = error
                 self.phase = "failed"
                 self._admitting = False
+                self._admission = None
                 pending_meta = copy.deepcopy(self._pending_meta)
                 pending_meta_versions = dict(self._pending_meta_versions)
                 self._discard_queued_for_reason_locked("writer_error", include_meta=False)
@@ -424,6 +452,7 @@ class MultiStreamRecorder:
             final_summary = summary if summary is not None and not errors else self._summary(started_ns, errors)
             with self._lock:
                 self._admitting = False
+                self._admission = None
                 self._meta_snapshot["recording"] = copy.deepcopy(final_summary)
                 self.last_summary = final_summary
                 result_holder["summary"] = final_summary

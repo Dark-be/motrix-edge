@@ -400,8 +400,9 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 -   上方 JSON 仅列常用字段。
 -   同步字段（`operator` / `task_name` / `description` 等）：默认留空（null），由 Edge
     侧 adapter 的 `capture sync` 同步——`POST /v1/capture/sync`，body `{"meta": {...}}`，
-    在采集开始前或采集中同步均可；结束写 JSON 时附加。`recording` 是 recorder 保留字段，不能用作
-    自定义同步字段；`signal_layouts` 也由机器人录制布局生成，不用于自定义同步。
+    在采集开始前或采集中同步均可；结束写 JSON 时附加。系统字段由 collector / recorder 生成，不能用作
+    自定义同步字段；请求含任一系统字段时整份返回 422。字段所有权见
+    [运行时契约](../wiki/design/robot_pipeline_runtime.md#元信息所有权)。
 
 ## 位姿与作用域动作
 

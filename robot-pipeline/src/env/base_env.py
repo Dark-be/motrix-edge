@@ -496,7 +496,9 @@ class BaseEnv:
 
         元信息由 adapter 的 ``capture sync``（POST /v1/capture/sync）从 console / web
         同步进来；collector 在结束一轮采集写同名 JSON 元信息时附加。
+        含系统字段的请求在入队前抛出 ValueError，不部分应用。
         """
+        self._recorder.validate_meta(meta)
         debug_print(self.robot.name, f"HTTP 收到命令: capture/sync meta={meta}", "INFO")
         self.capture_commands.put(("capture_sync", dict(meta or {})))
 
@@ -798,6 +800,7 @@ class BaseEnv:
                 # Compatibility scheduling samples every control tick, as it did before the
                 # multirate runtime. Multirate scheduling may independently lower STATE_HZ.
                 state_due = not self.multirate or self._rate_due("_state_phase", self.STATE_HZ)
+                state_admission = self._recorder.admission() if self.multirate and state_due else None
                 leader_due = not self.multirate or self._rate_due("_leader_phase", self.LEADER_HZ)
                 step_error = None
                 state_error = None
@@ -828,11 +831,11 @@ class BaseEnv:
                 if state_due:
                     if step_error is not None:
                         if self.multirate:
-                            self._recorder.record_source_drop("state")
+                            self._recorder.record_source_drop("state", admission=state_admission)
                     elif state_error is not None:
                         if self.multirate:
                             self.state_error = f"state sample failed: {state_error}"
-                            self._recorder.record_source_drop("state")
+                            self._recorder.record_source_drop("state", admission=state_admission)
                     else:
                         self.state_error = None
                         if self.multirate:
@@ -842,9 +845,9 @@ class BaseEnv:
                             if self._state_prev_t:
                                 self._state_periods.append(state_now - self._state_prev_t)
                             self._state_prev_t = state_now
-                        if self.multirate and self._recorder.active:
+                        if self.multirate and state_admission is not None:
                             try:
-                                self._recorder.publish_state(state)
+                                self._recorder.publish_state(state, admission=state_admission)
                             except Exception as exc:  # noqa: BLE001 recorder failure must not stop control
                                 self.last_error = f"recording state publish failed: {type(exc).__name__}: {exc}"
                 now = time.perf_counter()
@@ -879,6 +882,7 @@ class BaseEnv:
                 time.sleep(remaining)
             if not self._running:
                 break
+            admission = self._recorder.admission()
             try:
                 frame = self.robot.get_observation_frame(name)
                 if frame["color"] is None:
@@ -887,12 +891,11 @@ class BaseEnv:
             except Exception as exc:  # noqa: BLE001 单路失败不得拖垮其它相机/控制流
                 with self._camera_lock:
                     self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
-                self._recorder.record_source_drop(f"image:{name}")
+                self._recorder.record_source_drop(f"image:{name}", admission=admission)
             else:
                 # Validate the producer contract even while idle. Otherwise a custom camera that
                 # omits its capture timestamp can make health.ready true, then fail only after an
                 # episode has already admitted state/other-camera events.
-                recording = self._recorder.active
                 try:
                     event = self.robot.frames_observation({name: frame})
                     BaseRobot.validate_camera_event(event, name)
@@ -900,7 +903,7 @@ class BaseEnv:
                     camera_error = f"camera event assembly failed for {name}: {type(exc).__name__}: {exc}"
                     with self._camera_lock:
                         self._camera_errors[name] = camera_error
-                    self._recorder.record_source_drop(f"image:{name}")
+                    self._recorder.record_source_drop(f"image:{name}", admission=admission)
                 else:
                     with self._camera_lock:
                         self._camera_frames[name] = {"color": frame["color"]}
@@ -909,9 +912,9 @@ class BaseEnv:
                             self._camera_periods[name].append(sample_now - previous)
                         self._camera_prev_t[name] = sample_now
                         self._camera_errors.pop(name, None)
-                    if recording:
+                    if admission is not None:
                         try:
-                            self._recorder.publish_image(event, name=name)
+                            self._recorder.publish_image(event, name=name, admission=admission)
                         except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
                             self.last_error = f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
             deadline += interval

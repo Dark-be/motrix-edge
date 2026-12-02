@@ -283,3 +283,27 @@ def test_capture_sync_rejects_invalid_meta(tmp_path):
     assert replies[0].code == ErrorCode.INVALID_ARGUMENT
     assert adapter.capture_meta == {}
     session.session_finish()
+
+
+def test_capture_sync_rejects_robot_system_field_conflict(tmp_path):
+    adapter = FakeRobotAdapter(config={"data_dir": str(tmp_path)})
+
+    def reject(_meta):
+        raise ValueError("capture sync cannot set system metadata: frames")
+
+    adapter.sync_capture_meta = reject
+    replies = []
+    cmd = _REGISTRY.parse_argv(["capture", "sync", '{"frames": 1}'])
+    cmd.reply_to = replies.append
+    session = capture_session.CaptureSession(
+        make_config(tmp_path),
+        command_source=make_signals(cmd, "session quit"),
+        frame_manager=FrameManager(),
+        adapter=adapter,
+    )
+    session.session_start()
+
+    assert session.run() == RunResult.FINISHED
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert "frames" in replies[0].error

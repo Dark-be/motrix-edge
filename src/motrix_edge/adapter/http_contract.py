@@ -45,14 +45,18 @@
   ``observation_last_sample_age_s``，以及逐相机 ``cameras.<name>`` 的 ``stream_hz``（硬件流配置）、
   ``read_hz``（应用读取目标）、``measured_hz``（成功读取实测）、``last_sample_age_s`` 与
   ``error``。未产生完整样本间隔时实测值为 ``null``；``camera_errors`` 保留错误索引视图。
-- ``/v1/capture/status`` 响应字段：``running``（进程是否正在采集）/ ``meta``（``capture sync``
-  同步的元信息全集）/ ``data_dir`` / ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
+- ``/v1/capture/status`` 响应字段：``running``（进程是否正在采集）/ ``meta``（系统与业务元信息
+  快照）/ ``data_dir`` / ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
   ——**合并**了原 ``/v1/data_status``（已删除，避免两处状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
   [上传会话（UploadSession）](../../../wiki/design/motrix_edge_upload_session.md)。
 - capture status 的 ``recording`` 是 recorder **诊断对象**；它不同于 ``/v1/infers`` 顶层及命令
   回执 ``data.recording`` 中表示推理录制开关的布尔值。消费方必须按所属端点 / 层级解释该字段。
 - **元信息只有 ``meta`` 一个载体**：采集员 / 任务名等是 ``meta`` 里的键（分类可拓展），
   不再另设同义顶层字段——消费方按需取 ``meta["operator"]`` / ``meta["task_name"]``。
+- ``/v1/capture/sync`` 允许同步采集员、任务名、描述和自定义字段；系统字段由机器人进程生成。
+  请求包含系统字段时整份拒绝并返回 422，响应体的 ``detail`` 字符串列出冲突字段，Edge 将其写入
+  ``capture sync`` 的 ``rejected`` / ``invalid_argument`` 回执；请求不会进入异步命令队列。
+  允许的请求返回 ``accepted``，表示已入队，落盘仍异步完成。系统字段清单由 collector 单点定义。
 - ``status`` 取值 ``accepted`` 表示指令已被 SDK 接受。
 - capture start/end/cancel 是异步命令；``accepted`` 只表示进入机器人进程执行队列。
 - ``/v1/teleop`` 的 ``mode``（取值 ``absolute`` / ``delta``，缺省 ``absolute``）：``absolute``
@@ -102,7 +106,7 @@ FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列�
 # ---- 响应 body 字段 ----
 FIELD_STATUS = "status"  # 指令是否被接受（accepted）
 FIELD_OK = "ok"  # health：是否健康
-FIELD_DETAIL = "detail"  # health：详情
+FIELD_DETAIL = "detail"  # health 详情 / capture sync 422 冲突字段
 FIELD_CONTROL_HZ = "control_hz"  # health：名义控制频率（robot env 控制线程 HZ，Hz）
 FIELD_MEASURED_HZ = "measured_hz"  # health：实测控制线程帧率（最近窗口，Hz）
 FIELD_STREAMS = "streams"  # health：机械臂/预览/逐相机的目标与实测频率、错误诊断

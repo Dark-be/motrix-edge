@@ -277,6 +277,26 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
     清理错误提升到 health/recorder 诊断。清理失败时保留残留路径与 sticky 错误，不在观测线程同步
     重试删除（失效文件系统可能无界阻塞预览）；下一次 writer 启动会防御性清理，仍失败则交运维处理。
 
+## 录制归属与元信息隔离
+
+### Episode 归属
+
+多频 state 与逐相机 producer 在开始一次采样尝试、访问硬件之前，从 recorder 取得当前 episode 的
+admission 身份；空闲时取得空身份。成功事件、读取失败和组装失败都带该身份提交。recorder 在锁内为
+每轮生成独立身份，并在事件深拷贝前后及源头错误入账时校验；硬件读取、组装和深拷贝不持 recorder 锁。
+旧轮封闭后才返回的结果直接拒收，不进入新轮，也不回写已完成产物。封闭时仍在途、尚未提交的尝试
+不计入旧轮 `dropped` / `data_loss`；这些字段只描述封闭前提交给 recorder 的事件（包括拒收和
+拷贝失败）及已上报的源头错误，不能据此推断所有采样尝试均已统计。兼容整帧调度不改变。
+
+### 元信息所有权
+
+collector 的 [`ActMcapCollector.SYSTEM_META_KEYS`](../../robot-pipeline/src/collector/mcap_collector.py)
+定义系统字段清单，覆盖路径、机器人身份、向量与录制信号布局、控制配置、帧数、文件大小、时长、
+摘要、创建时间与 recorder 的 `recording` 摘要。实时状态、收尾快照和 JSON 产物中的系统字段由
+collector 与 recorder 产生；`capture/sync` 不得覆盖。同步请求含任一系统字段时，机器人进程在入队
+前整体拒绝并返回 HTTP 422，不部分应用；recorder 和 collector 入口同样校验。`operator`、
+`task_name`、`description` 和其它自定义字段继续异步更新，并跨 episode 保留。
+
 ## 停机与安全停止
 
 -   `stop()`：置运行位为假 → join 控制、逐相机、观测线程 → 若 episode 已打开或正在收尾则让 recorder
@@ -285,13 +305,14 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
     后续 `start()` 复活成重复读者。
 -   `safe_stop` 语义不变：清空 `target_action`，`step()` 不再下发；线程与观测继续运行，可直接恢复。
 -   **采集控制边界**：`capture start/end/cancel` 都在观测拍开头生效；end/cancel 的收尾不依赖
-    本拍状态或相机成功。已进入 recorder 的事件按上一节的 drain/discard 语义处理。
+    本拍状态或相机成功。已进入 recorder 的事件按[录制队列与落盘边界](#录制队列与落盘边界)的 drain/discard 语义处理。
 
 ## 与 Edge 的交互
 
 -   控制面：Edge adapter 经 `/v1/*` 调用 env 的 `robot_*` / `capture_*` 方法。`execute` / `rollout`
     等待 `MOTION_REPLY_TIMEOUT` 常量定义的同步回执，因此 IK / 接管拒绝可准确映射为 422 / 409，
-    超时映射为 504；采集、reset、teleop、safe_stop 仍只入队并立即返回。该常量约束从命令入队到
+    超时映射为 504；采集回合控制、reset、teleop、safe_stop 仍只入队并立即返回；`capture/sync`
+    在入队前校验系统字段冲突并返回 422。该常量约束从命令入队到
     目标提交开始的总预算（包括排队和提交前的动作准备）；目标提交开始后，为保证动作方法的最终
     错误仍能回传，调用方会继续等待同步动作方法返回，极慢或卡死的自定义动作可能使请求超过该
     常量。异步提交、取消和回收语义见后续 issue #75。

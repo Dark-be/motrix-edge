@@ -56,7 +56,7 @@ def disk_info(data_dir) -> dict:
 def capture_snapshot(node, leases) -> dict:
     """``GET /v1/captures`` 快照。
 
-    ``capture_status`` = adapter 上报的采集状态缓存（**运行位 + 元信息全集 + recorder 诊断 + 数据目录**，
+    ``capture_status`` = adapter 上报的采集状态缓存（**运行位 + 元信息快照 + recorder 诊断 + 数据目录**，
     见 ``node.capture_status``）；未绑定 / 未缓存 → None。运行位与数据目录**只在这里出现
     一次**（不另设 ``capture_running`` / 顶层 ``data_dir`` 同义字段）。
     """

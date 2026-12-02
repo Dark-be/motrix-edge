@@ -15,8 +15,9 @@ console）从 `GET /v1/captures/meta` 取**选择列表**并按返回的分类�
 
 -   **单一事实来源**：元信息选项存于运行根 `config/capture.yml` 的 `meta` 段，CLI / HTTP 统一经
     `CaptureMetaStore` 读写（写回保留文件其它顶层键），无内存态副本。
--   **可拓展**：任意分类（key）→ 选项数组；`capture meta add <新key> <值>` 自动创建新分类，
-    无需改代码 / 改 schema。
+-   **可拓展**：分类（key）→ 选项数组；`capture meta add <新key> <值>` 自动创建新分类，
+    无需改代码 / 改 schema。用于 `capture sync` 的分类名须避开机器人进程的
+    [系统元信息字段](./robot_pipeline_runtime.md#元信息所有权)。
 -   **命令化**：`capture meta` 为**配置级命令**（与 `infer config` 一致）——节点主循环（任何
     状态）与任务态会话循环共用同一处理器，保证「任何状态可用」。
 -   **线程安全**：`CaptureMetaStore` 用 `RLock` 保护读写，且**全进程只有一个实例**
@@ -93,10 +94,12 @@ capture meta delete-key operator
 
 ## 元信息的唯一载体
 
-采集元信息（采集员 / 任务名 / 以后新增的任意分类）**只有 `meta` 一个载体**：
-`capture sync` 同步的是整个 dict，机器人进程把它附加到 episode 描述文件，`/v1/capture/status`
-也原样回报 `meta`——**不设** `operator` / `task_name` 之类的同义顶层字段，以免同一事实两处
-维护（消费方按需读 `meta["operator"]`）。
+采集元信息**只有 `meta` 一个载体**：`capture sync` 将采集员、任务名和自定义字段同步到机器人
+进程；`/v1/capture/status` 的 `meta` 快照还含进程生成的系统字段，但过滤了 `recording` 与
+`signal_layouts`（前者由顶层诊断上报，后者只写 episode JSON）。episode 描述文件保留完整元信息。
+同步请求若含系统字段，机器人进程整份拒绝并返回 422（见
+[运行时契约](./robot_pipeline_runtime.md#元信息所有权)）。**不设** `operator` / `task_name`
+之类的同义顶层字段，以免同一事实两处维护（消费方按需读 `meta["operator"]`）。
 
 ## 分发与状态可用性
 

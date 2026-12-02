@@ -541,8 +541,12 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
 
         由 Edge adapter 的 ``sync_capture_meta`` 调用（POST /v1/capture/sync，
         body ``{meta: {...}}``）；collector 在结束一轮采集写同名 JSON 元信息时附加。
+        含系统字段的请求整体返回 422，不进入命令队列。
         """
-        env.robot_capture_sync(req.meta)
+        try:
+            env.robot_capture_sync(req.meta)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     # ---------------------------------------------------------------- 采集状态

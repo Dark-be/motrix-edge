@@ -290,6 +290,115 @@ class _StuckThread:
         return True
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_state_attempt_started_in_old_episode_cannot_affect_new_episode(tmp_path, monkeypatch, failure):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    released = threading.Event()
+    original_sample = robot.sample_state_event
+
+    def sample():
+        entered.set()
+        assert release.wait(2)
+        released.set()
+        if failure:
+            raise OSError("old state read failed")
+        return original_sample()
+
+    monkeypatch.setattr(robot, "sample_state_event", sample)
+    env._recorder.start()
+    env._running = True
+    worker = threading.Thread(target=env._control_loop)
+    worker.start()
+    try:
+        assert entered.wait(1)
+        env._recorder.finish()
+        env._recorder.start()
+        env._running = False
+    finally:
+        release.set()
+        worker.join(1)
+    summary = env._recorder.finish()
+
+    assert not worker.is_alive()
+    assert released.is_set()
+    assert summary["accepted"] == {}
+    assert summary["dropped"] == {}
+    assert collector.states == []
+
+
+@pytest.mark.parametrize("outcome", ["success", "read_error", "assembly_error"])
+def test_camera_attempt_started_in_old_episode_cannot_affect_new_episode(tmp_path, monkeypatch, outcome):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path)},
+        {"enabled": True, "cameras": {"profiles": {"head": profile, "wrist": profile}}},
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    released = threading.Event()
+    original_read = robot.get_observation_frame
+
+    def read(name):
+        entered.set()
+        assert release.wait(2)
+        released.set()
+        if outcome == "read_error":
+            raise OSError("old image read failed")
+        return original_read(name)
+
+    monkeypatch.setattr(robot, "get_observation_frame", read)
+    if outcome == "assembly_error":
+
+        def fail_assembly(_frames):
+            raise ValueError("old image assembly failed")
+
+        monkeypatch.setattr(robot, "frames_observation", fail_assembly)
+    env._recorder.start()
+    env._running = True
+    worker = threading.Thread(target=env._camera_loop, args=("head", profile))
+    worker.start()
+    try:
+        assert entered.wait(1)
+        env._recorder.finish()
+        env._recorder.start()
+        env._running = False
+    finally:
+        release.set()
+        worker.join(1)
+    summary = env._recorder.finish()
+
+    assert not worker.is_alive()
+    assert released.is_set()
+    assert summary["accepted"] == {}
+    assert summary["dropped"] == {}
+    assert collector.images == []
+
+
+def test_capture_sync_conflict_is_rejected_before_command_enqueue(tmp_path):
+    env = BaseEnv(_Robot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
+
+    with pytest.raises(ValueError, match="frames"):
+        env.robot_capture_sync({"operator": "tester", "frames": 999})
+
+    assert env.capture_commands.empty()
+    env.robot_capture_sync({"operator": "tester", "custom": {"site": "lab"}})
+    assert env.capture_commands.get_nowait() == ("capture_sync", {"operator": "tester", "custom": {"site": "lab"}})
+
+
 class _IdleThread:
     """Thread stub used to inspect startup state before any worker produces a sample."""
 
@@ -1359,9 +1468,9 @@ def test_first_camera_frame_is_not_ready_until_assembly_finishes(tmp_path, monke
         states_during_assembly.append(env.health()["ready"])
         return assemble(frames)
 
-    def publish_with_health(event, *, name):
+    def publish_with_health(event, *, name, admission):
         states_during_publish.append(env.health()["ready"])
-        return publish(event, name=name)
+        return publish(event, name=name, admission=admission)
 
     monkeypatch.setattr(robot, "get_observation_frame", read_once)
     monkeypatch.setattr(robot, "frames_observation", assemble_with_health)

@@ -259,6 +259,130 @@ def test_publish_started_in_previous_episode_cannot_enter_next_episode(tmp_path,
     assert ("state", {"seq": "previous"}) not in collector.calls
 
 
+def test_old_attempt_cannot_publish_or_report_source_loss_in_next_episode(tmp_path):
+    collector = Collector(tmp_path)
+    recorder = MultiStreamRecorder(collector, capacities={"state": 2, "image:head": 2})
+
+    recorder.start()
+    old = recorder.admission()
+    recorder.finish()
+    recorder.start()
+    current = recorder.admission()
+
+    assert old is not current
+    assert recorder.publish_state({"seq": "idle"}, admission=None) is False
+    assert recorder.record_source_drop("state", admission=None) is False
+    assert recorder.publish_state({"seq": "old"}, admission=old) is False
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=old) is False
+    assert recorder.record_source_drop("state", admission=old) is False
+    assert recorder.record_source_drop("image:head", admission=old) is False
+    assert recorder.publish_state({"seq": "new"}, admission=current) is True
+    assert recorder.record_source_drop("image:head", admission=current) is True
+    summary = recorder.finish()
+
+    assert summary["accepted"] == {"state": 1}
+    assert summary["dropped"] == {"image:head_source_error": 1}
+    assert ("state", {"seq": "old"}) not in collector.calls
+
+
+def test_old_copy_failure_does_not_count_against_next_episode(tmp_path):
+    class BlockingBadCopy:
+        def __deepcopy__(self, _memo):
+            copy_started.set()
+            assert release_copy.wait(2)
+            raise OSError("copy failed")
+
+    copy_started = threading.Event()
+    release_copy = threading.Event()
+    recorder = MultiStreamRecorder(Collector(tmp_path), capacities={"state": 2})
+    recorder.start()
+    old = recorder.admission()
+    errors = []
+    thread = threading.Thread(
+        target=lambda: _capture_exception(
+            lambda: recorder.publish_state({"bad": BlockingBadCopy()}, admission=old), errors
+        )
+    )
+    thread.start()
+    assert copy_started.wait(1)
+    recorder.finish()
+    recorder.start()
+    release_copy.set()
+    thread.join(1)
+    summary = recorder.finish()
+
+    assert len(errors) == 1 and isinstance(errors[0], OSError)
+    assert summary["dropped"] == {}
+    assert summary["accepted"] == {}
+
+
+@pytest.mark.parametrize("key", sorted(ActMcapCollector.SYSTEM_META_KEYS))
+def test_capture_sync_rejects_every_collector_owned_field(tmp_path, key):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    recorder = MultiStreamRecorder(collector, capacities={"state": 1})
+
+    for phase in ("idle", "active", "restarted"):
+        if phase in ("active", "restarted"):
+            recorder.start()
+        with pytest.raises(ValueError, match="capture sync cannot set system metadata"):
+            recorder.try_set_meta({key: "spoofed"})
+        if phase in ("active", "restarted"):
+            recorder.cancel()
+
+    assert key not in collector._pending
+    with pytest.raises(ValueError, match="capture sync cannot set system metadata"):
+        collector.set_meta({key: "spoofed"})
+
+
+def test_capture_sync_preserves_business_and_custom_fields_in_status_and_json(tmp_path):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    recorder = MultiStreamRecorder(collector, capacities={"state": 1})
+    payload = {"operator": "tester", "task_name": "pick", "description": "trial", "custom": {"site": "lab"}}
+
+    recorder.set_meta(payload)
+    recorder.start()
+    assert recorder.try_set_meta({"task_name": "place"}) is True
+    assert recorder.publish_state(
+        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0}
+    )
+    summary = recorder.finish()
+    metadata = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+
+    assert recorder.meta["operator"] == metadata["operator"] == "tester"
+    assert recorder.meta["task_name"] == metadata["task_name"] == "place"
+    assert recorder.meta["description"] == metadata["description"] == "trial"
+    assert recorder.meta["custom"] == metadata["custom"] == {"site": "lab"}
+    assert recorder.meta["recording"] == metadata["recording"] == summary
+    assert set(metadata) - set(payload) <= ActMcapCollector.SYSTEM_META_KEYS
+
+
+def test_capture_sync_conflict_is_rejected_while_writer_seals(tmp_path, monkeypatch):
+    collector = ActMcapCollector({"save_dir": str(tmp_path)})
+    recorder = MultiStreamRecorder(collector, capacities={"state": 1})
+    entered = threading.Event()
+    release = threading.Event()
+    real_finish = collector.finish
+
+    def blocked_finish():
+        entered.set()
+        assert release.wait(2)
+        return real_finish()
+
+    monkeypatch.setattr(collector, "finish", blocked_finish)
+    recorder.start()
+    recorder.finish(wait=False)
+    try:
+        assert entered.wait(1)
+        with pytest.raises(ValueError, match="recording"):
+            recorder.try_set_meta({"recording": {"data_loss": False}})
+        assert recorder.try_set_meta({"task_name": "next"}) is False
+    finally:
+        release.set()
+    assert _wait_until(lambda: not recorder.settling)
+    recorder.set_meta({"task_name": "next"})
+    assert recorder.meta["task_name"] == "next"
+
+
 def test_cancel_discards_queued_events_and_calls_backend_cancel(tmp_path):
     collector = Collector(tmp_path)
     collector.block_state = threading.Event()

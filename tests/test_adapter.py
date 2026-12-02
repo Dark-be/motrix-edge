@@ -22,6 +22,7 @@ capabilities 能力声明、health / ready。机器人 SDK 进程（HTTP + 共�
 
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
 import pytest
 from fake_robot import FakeRobotAdapter
@@ -759,6 +760,32 @@ def test_capture_commands_raise_when_sdk_rejects():
         PATH_CAPTURE_CANCEL,
         PATH_CAPTURE_SYNC,
     ]
+
+
+def test_capture_sync_preserves_robot_field_conflict_detail():
+    adapter = _exec_adapter()
+    response = httpx.Response(
+        422,
+        json={"detail": "capture sync cannot set system metadata: frames"},
+        request=httpx.Request("POST", f"{adapter.sdk_url}{PATH_CAPTURE_SYNC}"),
+    )
+    adapter._http = SimpleNamespace(post=lambda _path, json: response)
+
+    with pytest.raises(ValueError, match="system metadata: frames"):
+        adapter.sync_capture_meta({"frames": 1})
+
+
+def test_capture_sync_propagates_server_error():
+    adapter = _exec_adapter()
+    response = httpx.Response(
+        500,
+        request=httpx.Request("POST", f"{adapter.sdk_url}{PATH_CAPTURE_SYNC}"),
+    )
+    adapter._http = SimpleNamespace(post=lambda _path, json: response)
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        adapter.sync_capture_meta({"operator": "tester"})
+    assert exc_info.value.response is response
 
 
 # ---------------------------------------------------------------------------

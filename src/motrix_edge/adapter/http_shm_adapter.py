@@ -348,7 +348,12 @@ class HttpShmAdapter(RobotAdapter):
     def sync_capture_meta(self, meta: dict) -> None:
         """同步采集元信息到 SDK 进程（进程保存一轮数据时附加）。"""
         response = self._client().post(PATH_CAPTURE_SYNC, json={FIELD_META: meta})
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if response.status_code == 422:
+                raise ValueError(response.json()[FIELD_DETAIL]) from exc
+            raise
         debug_print(self.name, f"capture meta sync: {meta}", "INFO")
 
     def start_capture(self) -> None:

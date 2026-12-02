@@ -743,6 +743,26 @@ def test_infer_capture_sync_requires_meta(monkeypatch):
     assert replies[0].code == ErrorCode.INVALID_ARGUMENT
 
 
+def test_infer_capture_sync_rejects_robot_system_field_conflict(monkeypatch):
+    adapter = _FakeAdapter(ready=True)
+
+    def reject(_meta):
+        raise ValueError("capture sync cannot set system metadata: frames")
+
+    adapter.sync_capture_meta = reject
+    policy = _FakePolicy()
+    _patch(monkeypatch, policy)
+    replies = []
+    cmd = _REGISTRY.parse_argv(["capture", "sync", '{"frames": 1}'])
+    cmd.reply_to = replies.append
+    session = _build_session(adapter, policy, (cmd, "session quit"))
+
+    assert session.run() == RunResult.FINISHED
+    assert replies[0].status == "rejected"
+    assert replies[0].code == ErrorCode.INVALID_ARGUMENT
+    assert "frames" in replies[0].error
+
+
 def test_infer_session_binds_adapter_layout_to_policy(monkeypatch):
     """进入推理会话把 adapter 启用的布局（qpos 维数 + 相机名）传给策略（bind_adapter）。
 

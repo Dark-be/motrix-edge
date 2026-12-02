@@ -131,8 +131,8 @@ class CaptureStatus:
     """采集状态：运行位、元信息、数据目录与 recorder 诊断。
 
     数据采集（录制写盘）由适配器 / 机器人进程自维护（Edge **不承担保存职责**）；
-    元信息由 ``capture sync --meta`` 从 console / web 同步到进程，进程保存一轮数据时
-    附加——**只有 ``meta`` 一个载体**（采集员 / 任务名等是其中的键，分类可拓展），不另设
+    业务元信息由 ``capture sync --meta`` 从 console / web 同步到进程，并与进程生成的系统字段
+    一起形成 ``meta`` 快照；保存一轮数据时写入描述文件。**只有 ``meta`` 一个载体**，不另设
     同义顶层字段。Edge 周期查询（``capture_status()``）并缓存，供 server 状态上报与前端
     展示；**数据文件列表不在本状态里**——本地数据的扫描 / 选择 / 打包由
     [UploadSession](../session/upload_session.py) 直接读目录完成。
@@ -142,7 +142,7 @@ class CaptureStatus:
     """
 
     running: bool = False  # 进程当前是否正在采集（episode 开→关）
-    meta: dict = field(default_factory=dict)  # 采集元信息全集（capture sync 同步；含 operator / task_name 等键）
+    meta: dict = field(default_factory=dict)  # 系统与业务元信息快照（含 operator / task_name 等键）
     data_dir: str | None = None  # 数据目录（进程自维护；edge 只读）
     recording: dict = field(default_factory=dict)  # writer phase / accepted / dropped / error / last summary
 

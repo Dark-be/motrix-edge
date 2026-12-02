@@ -155,6 +155,9 @@ class CaptureSession(BaseSession):
                     continue
                 try:
                     self.adapter.sync_capture_meta(meta)
+                except ValueError as exc:
+                    self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
+                    continue
                 except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
                     self._reply_upstream_error(cmd, "capture sync", exc)
                     continue

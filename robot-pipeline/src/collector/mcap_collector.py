@@ -156,6 +156,34 @@ def resolve_save_dir(collector_config: dict | None) -> Path:
 
 
 class ActMcapCollector:
+    # Capture sync may update business fields (operator/task_name/description and custom keys).
+    # These keys are produced by the collector or injected from robot identity/layout instead.
+    SYSTEM_META_KEYS = frozenset(
+        {
+            "relative_path",
+            "robot_name",
+            "robot_type",
+            "state_layout",
+            "state_dims",
+            "action_layout",
+            "action_dims",
+            "signal_layouts",
+            "control",
+            "frames",
+            "size_bytes",
+            "duration",
+            "sha256",
+            "created_at",
+            "recording",
+        }
+    )
+
+    @classmethod
+    def validate_sync_meta(cls, meta: dict) -> None:
+        conflicts = cls.SYSTEM_META_KEYS.intersection(meta)
+        if conflicts:
+            raise ValueError(f"capture sync cannot set system metadata: {', '.join(sorted(conflicts))}")
+
     def __init__(self, collector_config: dict):
         self.name = "ActMcapCollector"
         self._save_dir = resolve_save_dir(collector_config)
@@ -599,10 +627,15 @@ class ActMcapCollector:
         """设置同步/附加元信息字段（由 adapter ``capture sync`` 同步：operator / task_name 等）。
 
         ``pending`` 跨 episode 保留，start() 快照进本轮基线；finish() 写 JSON 时并入。
-        ``meta`` 为 None 或空 dict 时安全 no-op。
+        ``meta`` 为 None 或空 dict 时安全 no-op；含系统字段时整体拒绝。
         """
+        self.validate_sync_meta(meta or {})
         self._pending.update(meta or {})
         debug_print(self.name, f"set meta: {meta}", "INFO")
+
+    def set_recording_summary(self, summary: dict) -> None:
+        """Set the recorder-owned summary for the episode being finalized."""
+        self._pending["recording"] = summary
 
     @property
     def meta(self) -> dict:

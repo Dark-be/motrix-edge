@@ -18,7 +18,13 @@ from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from server.contract_server import create_app
 
-from motrix_edge.adapter.http_contract import PATH_CAPTURE_CANCEL, PATH_CAPTURE_END, PATH_CAPTURE_STATUS, TELEOP_MODES
+from motrix_edge.adapter.http_contract import (
+    PATH_CAPTURE_CANCEL,
+    PATH_CAPTURE_END,
+    PATH_CAPTURE_STATUS,
+    PATH_CAPTURE_SYNC,
+    TELEOP_MODES,
+)
 
 
 class _Robot(BaseRobot):
@@ -215,3 +221,17 @@ def test_capture_status_exposes_recorder_diagnostics():
         "data_dir": "/tmp/captures",
         "recording": {"phase": "recording", "dropped": {}},
     }
+
+
+def test_capture_sync_reports_field_conflict_as_unprocessable_request():
+    env = _Env()
+
+    def reject(_meta):
+        raise ValueError("capture sync cannot set system metadata: frames")
+
+    env.robot_capture_sync = reject
+    with TestClient(create_app(env)) as client:
+        response = client.post(PATH_CAPTURE_SYNC, json={"meta": {"frames": 999}})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "capture sync cannot set system metadata: frames"
