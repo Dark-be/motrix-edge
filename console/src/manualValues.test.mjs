@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { manualJointLimit, parseManualValue, manualExecuteParams } from "./manualValues.ts";
+import { armActions, manualJointLimit, parseManualValue, manualExecuteParams } from "./manualValues.ts";
+
+test("manual arm groups preserve per-arm layout blocks", () => {
+    assert.deepEqual(armActions([1, 2, 3, 4], ["left", "right"], "joint+gripper"), [
+        { executor: "arm/left", layout: "joint+gripper", values: [1, 2] },
+        { executor: "arm/right", layout: "joint+gripper", values: [3, 4] },
+    ]);
+    assert.throws(() => armActions([1], [], "joint"));
+});
 
 test("online joint limits override the model and stay arm-scoped", () => {
     assert.deepEqual(manualJointLimit("single_rm_mobile", [[-0.5, 0.5]], 0), [-0.5, 0.5]);

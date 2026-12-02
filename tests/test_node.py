@@ -495,6 +495,9 @@ class _FakeExecAdapter:
             raise self.reset_error
         self.reset_calls += 1
 
+    def execute_actions(self, actions, **options):
+        self.executed.append((actions, options))
+
     def execute(self, action, *, layout=None, arms=None):
         if self.execute_error is not None:
             raise self.execute_error
@@ -538,6 +541,47 @@ def test_robot_execute_in_ready_calls_adapter():
     assert replies[0].data["action"] == [0.0] * 7
     assert replies[0].data["layout"] == "joint+gripper"
     assert node.state == NodeState.READY
+
+
+def test_robot_execute_group_uses_adapter_group_path():
+    node, adapter = _ready_node_with_exec_adapter()
+    actions = [{"executor": "arm/arm", "layout": "joint", "values": [0.0] * 6}]
+    replies = []
+    node._dispatch(Command(CMD_ROBOT_EXECUTE, params={"actions": actions}, reply_to=replies.append))
+    assert replies[0].status == "ok"
+    assert adapter.executed == [(actions, {})]
+
+
+@pytest.mark.parametrize("extra", [{"action": [0]}, {"arms": ["arm"]}, {"layout": "joint"}, {"qpos": [0]}])
+def test_robot_execute_group_rejects_mixed_contract(extra):
+    node, adapter = _ready_node_with_exec_adapter()
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_ROBOT_EXECUTE,
+            params={"actions": [{"executor": "base", "layout": "twist", "values": [0, 0, 0]}], **extra},
+            reply_to=replies.append,
+        )
+    )
+    assert replies[0].status == "rejected"
+    assert adapter.executed == []
+
+
+def test_base_command_expiry_and_active_session_gate():
+    from motrix_edge.command.execution import execute_action
+
+    adapter = _FakeExecAdapter()
+    actions = [{"executor": "base", "layout": "twist", "values": [0.05, 0, 0]}]
+    for expiry in [None, time.time() - 1, time.time() + 10, float("nan")]:
+        with pytest.raises(ValueError):
+            execute_action(adapter, {"actions": actions, "expires_at": expiry}, source=SOURCE_HTTP)
+    with pytest.raises(ValueError):
+        execute_action(
+            adapter, {"actions": actions, "expires_at": time.time() + 0.2}, source=SOURCE_HTTP, allow_base=False
+        )
+    actions[0]["values"] = [0, 0, 0]
+    execute_action(adapter, {"actions": actions, "expires_at": time.time() + 0.2}, source=SOURCE_HTTP, allow_base=False)
+    assert len(adapter.executed) == 1
 
 
 def test_robot_execute_forwards_layout_and_selected_arms():

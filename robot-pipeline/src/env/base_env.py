@@ -481,11 +481,14 @@ class BaseEnv:
         debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)} layout={layout}", "INFO")
         self._queue_motion("execute", {"action": flat_action, "layout": layout, "arms": arms})
 
-    def robot_execute_actions(self, actions):
+    def robot_execute_actions(self, actions, *, expires_at=None):
         """完整预校验后，以一条同步控制命令下发 executor 动作组。"""
         self.robot.plan_action_group(actions)
         debug_print(self.robot.name, f"HTTP 收到命令: execute actions={len(actions)}", "INFO")
-        self._queue_motion("execute_actions", actions)
+        timeout = MOTION_REPLY_TIMEOUT if expires_at is None else expires_at - time.time()
+        if not 0 < timeout <= MOTION_REPLY_TIMEOUT:
+            raise CommandDeadlineExceeded("action expired before queueing")
+        self._queue_motion("execute_actions", actions, timeout=timeout)
 
     def robot_rollout(self, flat_action, *, layout=None, arms=None):
         """推理闭环：入队并等待控制线程执行（同步校验 + **遥操作中同步拒绝**）。

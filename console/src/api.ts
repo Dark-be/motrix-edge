@@ -417,6 +417,16 @@ export class EdgeApi {
         return this.command("robot/execute", manualExecuteParams(action, layout));
     }
 
+    robotExecuteActions(
+        actions: { executor: string; layout: string; values: number[] }[],
+        expiresAt?: number
+    ): Promise<CommandResponse> {
+        return this.command(
+            "robot/execute",
+            expiresAt === undefined ? { actions } : { actions, expires_at: expiresAt }
+        );
+    }
+
     /** 遥操作；`followSpace` 选择 joint/pose，`followAxes` 是 pose 跟随白名单。 */
     robotTeleop(
         enabled: boolean,

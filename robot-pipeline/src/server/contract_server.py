@@ -247,6 +247,9 @@ class ExecutorActionRequest(BaseModel):
 
 class ActionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # 旧键（如 action_space）显式 422，不静默按 joint 解释
+    expires_at: float | None = Field(
+        default=None, allow_inf_nan=False, description="Optional Unix expiry for execute actions"
+    )
 
     action: list[float] | None = Field(
         default=None,
@@ -276,6 +279,8 @@ class ActionRequest(BaseModel):
             raise ValueError("exactly one of action or actions is required")
         if self.actions is not None and any(value is not None for value in (self.layout, self.arms)):
             raise ValueError("actions cannot be combined with legacy layout/arms")
+        if self.expires_at is not None and self.actions is None:
+            raise ValueError("expires_at requires actions")
         return self
 
 
@@ -542,7 +547,13 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     @app.post(PATH_EXECUTE)
     def execute(req: ActionRequest):
         """直接下发 raw 动作；位姿布局由机器人解算，失败 → 422 且不改既有目标。"""
-        return _apply_action(req, env.robot_execute, lambda actions: env.robot_execute_actions(actions))
+        return _apply_action(
+            req,
+            env.robot_execute,
+            lambda actions: env.robot_execute_actions(
+                actions, **({"expires_at": req.expires_at} if req.expires_at is not None else {})
+            ),
+        )
 
     @app.post(PATH_ROLLOUT)
     def rollout(req: ActionRequest):
@@ -552,6 +563,8 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         相反：被拒的 rollout 不会结束遥操作）；Edge 侧 adapter 据此跳过本拍，遥操作关闭后自动恢复。
         ``layout`` / ``arms`` 语义同 ``/v1/execute``。
         """
+        if req.expires_at is not None:
+            raise HTTPException(status_code=422, detail="expires_at is only supported by execute")
         return _apply_action(
             req,
             env.robot_rollout,

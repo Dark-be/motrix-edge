@@ -66,20 +66,20 @@ from motrix_edge.command import (
     handle_policy_config,
     ok_result,
     parse_bool,
-    parse_execute_params,
     parse_meta,
     parse_teleop_follow,
     parse_teleop_mode,
     policy_config_status,
     set_policy_config,
 )
+from motrix_edge.command.execution import execute_action
 from motrix_edge.errors import ErrorCode
 from motrix_edge.frame import FrameManager
 from motrix_edge.policy import validate_policy_type
 from motrix_edge.session import get_session
 from motrix_edge.session.base import RunResult
 from motrix_edge.utils.capture_meta import CaptureMetaStore
-from motrix_edge.utils.data_handler import debug_print, escape_control, round_floats
+from motrix_edge.utils.data_handler import debug_print, escape_control
 from motrix_edge.utils.ports import http_url
 
 
@@ -401,6 +401,7 @@ class EdgeNode:
             "action_dim": getattr(adapter, "action_dim", None),
             "action_dims": dict(getattr(adapter, "action_dims", None) or {}),
             "pose_frame": getattr(adapter, "POSE_FRAME", "unknown"),
+            "executor_layouts": getattr(getattr(adapter, "capabilities", None), "executor_layouts", {}),
             "joint_limits": {
                 arm: rows for arm, rows in getattr(adapter, "joint_limits", {}).items() if arm in adapter.enabled_arms
             },
@@ -579,21 +580,19 @@ class EdgeNode:
             return True
         if cmd.name == CMD_ROBOT_EXECUTE:
             try:
-                action, layout, arms = parse_execute_params(
-                    cmd.params, source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL)
+                data = execute_action(
+                    self.adapter,
+                    cmd.params,
+                    source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL),
+                    allow_base=self.state == NodeState.READY,
                 )
-                self.adapter.execute(action, layout=layout, arms=arms)
             except ValueError as exc:
                 self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
                 return True
             except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得击穿 node 主循环
                 self._reply_adapter_error(cmd, "execute", exc)
                 return True
-            effective_layout = self.adapter.DEFAULT_LAYOUT if layout is None else layout
-            data = {"node_state": self.state, "action": round_floats(action), "layout": effective_layout}
-            if arms is not None:
-                data["arms"] = arms
-            self._reply(cmd, ok_result(**data))
+            self._reply(cmd, ok_result(node_state=self.state, **data))
             return True
         if cmd.name == CMD_ROBOT_TELEOP:
             try:

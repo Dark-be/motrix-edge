@@ -333,10 +333,13 @@ class HttpShmAdapter(RobotAdapter):
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
         debug_print(self.name, f"execute sent: {target.tolist()} layout={name}", "INFO")
 
-    def execute_actions(self, actions) -> None:
+    def execute_actions(self, actions, *, expires_at: float | None = None) -> None:
         """校验 enabled_arms 后，把整组动作作为一个 HTTP 请求转发。"""
         normalized = self._normalize_action_group(actions, "execute")
-        response = self._client().post(PATH_EXECUTE, json={FIELD_ACTIONS: normalized})
+        payload = {FIELD_ACTIONS: normalized}
+        if expires_at is not None:
+            payload["expires_at"] = expires_at
+        response = self._client().post(PATH_EXECUTE, json=payload)
         response.raise_for_status()
 
     def set_teleop(
