@@ -105,6 +105,31 @@ def test_scoped_layout_reaches_robot_through_control_queue(tmp_path, method_name
     np.testing.assert_allclose(env.robot.target_action, [0.0, 0.75])
 
 
+@pytest.mark.parametrize("method_name", ["robot_execute_actions", "robot_rollout_actions"])
+def test_executor_action_group_reaches_robot_as_one_guarded_command(tmp_path, method_name):
+    env = _env(tmp_path)
+    errors = []
+    actions = [{"executor": "arm/arm_1", "layout": "joint+gripper", "values": [0.5, 0.25]}]
+
+    def call():
+        try:
+            getattr(env, method_name)(actions)
+        except Exception as exc:  # noqa: BLE001 - capture the cross-thread receipt result
+            errors.append(exc)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    while env.commands.empty():
+        time.sleep(0.001)
+    assert env.commands.qsize() == 1
+    env._drain_commands()
+    caller.join(timeout=1.0)
+
+    assert not caller.is_alive()
+    assert errors == []
+    np.testing.assert_allclose(env.robot.target_action, [0.5, 0.25])
+
+
 @pytest.mark.parametrize(
     "commit_error",
     [ValueError("unreachable target"), RuntimeError("unreachable target")],

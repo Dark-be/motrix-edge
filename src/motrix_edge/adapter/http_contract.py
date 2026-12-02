@@ -27,8 +27,8 @@
 | POST | ``/v1/discover``         | —                      | ``{status, robot}``（robot 自描述见下）    |
 | GET  | ``/v1/health``           | —                      | 健康状态（含 ``streams`` 诊断）                 |
 | POST | ``/v1/reset``            | —                      | ``{status}``                                   |
-| POST | ``/v1/execute``          | ``{action, layout?, arms?}`` | ``{status}``                                   |
-| POST | ``/v1/rollout``          | ``{action, layout?, arms?}`` | ``{status}``                                   |
+| POST | ``/v1/execute``          | legacy ``{action, layout?, arms?}`` 或 ``{actions}`` | ``{status}`` |
+| POST | ``/v1/rollout``          | legacy ``{action, layout?, arms?}`` 或 ``{actions}`` | ``{status}`` |
 | POST | ``/v1/teleop``           | ``{enabled, mode?}``   | ``{status}``                                   |
 | POST | ``/v1/safe_stop``        | —                      | ``{status}``                                   |
 | GET  | ``/v1/capture/status``   | —                      | 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断） |
@@ -92,6 +92,9 @@ PATH_CAPTURE_CANCEL = "/v1/capture/cancel"  # 取消尚未封闭的当前采集�
 
 # ---- 请求 body 字段 ----
 FIELD_ACTION = "action"  # execute / rollout：动作数据（按 layout 的段序逐臂块拼接）
+FIELD_ACTIONS = "actions"  # execute / rollout：executor 异构动作组（与 legacy action 互斥）
+FIELD_EXECUTOR = "executor"  # actions[]：执行器名（当前 arm/<name>；base 预留）
+FIELD_VALUES = "values"  # actions[]：按该 executor/layout 解释的动作值
 FIELD_ARMS = "arms"  # 作用域：本次控制的臂名列表（其余臂保持原目标）
 FIELD_LAYOUT = "layout"  # rollout / execute：下发布局（每臂块内的段序列，如 joint+gripper）
 FIELD_ACTION_LAYOUTS = "action_layouts"  # robot：本机器人支持的 layout（name / per_arm / segments）
@@ -154,6 +157,7 @@ VALUE_LAYOUT_JOINT_GRIPPER = "joint+gripper"  # 关节 + 夹爪（与 observatio
 __all__ = [
     "DEFAULT_TELEOP_MODE",
     "FIELD_ACTION",
+    "FIELD_ACTIONS",
     "FIELD_ACTION_DIM",
     "FIELD_ACTION_DIMS",
     "FIELD_ACTION_LAYOUTS",
@@ -166,6 +170,7 @@ __all__ = [
     "FIELD_LAYOUT",
     "FIELD_DETAIL",
     "FIELD_ENDPOINT",
+    "FIELD_EXECUTOR",
     "FIELD_MEASURED_HZ",
     "FIELD_META",
     "FIELD_NAME",
@@ -187,6 +192,7 @@ __all__ = [
     "FIELD_TELEOP_MODE",
     "FIELD_TCP_OFFSET",
     "FIELD_TYPE",
+    "FIELD_VALUES",
     "MOTION_REPLY_TIMEOUT",
     "PATH_CAPTURE_CANCEL",
     "PATH_CAPTURE_END",

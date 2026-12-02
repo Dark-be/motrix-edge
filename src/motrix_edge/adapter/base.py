@@ -534,6 +534,45 @@ class RobotAdapter(ABC):
             offset += dim
         return blocks.reshape(-1), list(self.ARM_NAMES)
 
+    def _normalize_action_group(self, actions, operation: str) -> list[dict]:
+        """校验 executor 动作组；当前 adapter 只实现 ``arm/<name>``。
+
+        与 legacy ``arms`` 路径刻意不同：executor 必须属于 ``enabled_arms``，不能绕过部署门禁。
+        """
+        if not isinstance(actions, (list, tuple)) or not actions:
+            raise ValueError(f"{operation}: actions must be a nonempty list")
+        normalized: list[dict] = []
+        seen: set[str] = set()
+        for item in actions:
+            if not isinstance(item, dict):
+                raise ValueError(f"{operation}: each action must be an object")
+            executor = str(item.get("executor", "")).strip()
+            if not executor or executor in seen:
+                raise ValueError(f"{operation}: executors must be nonempty and unique (got {executor!r})")
+            seen.add(executor)
+            normalized.append(
+                self._normalize_executor_action(executor, item.get("layout"), item.get("values"), operation)
+            )
+        return normalized
+
+    def _normalize_executor_action(self, executor: str, layout, values, operation: str) -> dict:
+        """解析一个 executor；底盘 adapter 可覆盖此扩展点实现 ``base`` / ``twist``。"""
+        if not executor.startswith("arm/"):
+            hint = " (base + twist is reserved; wheeled base driver is not implemented)" if executor == "base" else ""
+            raise ValueError(f"{operation}: unsupported executor {executor!r}{hint}")
+        arm = executor.removeprefix("arm/")
+        if arm not in self.ARM_NAMES:
+            raise ValueError(f"{operation}: unknown arm executor {executor!r}")
+        if arm not in self.enabled_arms:
+            raise ValueError(f"{operation}: executor {executor!r} is disabled by enabled_arms")
+        segments = self.parse_layout(layout)
+        name = self.layout_name(segments)
+        vector = np.asarray(values, dtype=np.float64).reshape(-1)
+        width = sum(dim for _, dim in segments)
+        if vector.shape != (width,) or not np.all(np.isfinite(vector)):
+            raise ValueError(f"{operation}: {executor} {name} values dim {vector.shape[0]} != {width}")
+        return {"executor": executor, "layout": name, "values": vector.tolist()}
+
     # ---- health / release（硬件由 SDK 进程自维护，Edge 只查询 / 释放本地资源）-----
     def release(self) -> None:
         """释放资源（原 disconnect）。默认 no-op，子类按需实现。"""
@@ -646,6 +685,10 @@ class RobotAdapter(ABC):
         """
         raise NotImplementedError
 
+    def execute_actions(self, actions) -> None:
+        """原子下发 executor 动作组；支持该契约的 adapter 覆盖。"""
+        raise NotImplementedError(f"{self.type}: executor action groups are not supported")
+
     # ---- teleop（遥操作 / 人工接管）-------------------------------------------
     def set_teleop(
         self,
@@ -732,6 +775,10 @@ class RobotAdapter(ABC):
         自动恢复）；``True`` 表示目标已提交，``True`` / 无返回（旧实现）均视为已下发。
         """
         raise NotImplementedError
+
+    def rollout_actions(self, actions) -> bool:
+        """推理下发 executor 动作组；支持该契约的 adapter 覆盖。"""
+        raise NotImplementedError(f"{self.type}: executor action groups are not supported")
 
     # ---- 单段动作空间校验（能力维度 / layout 解析共用）---------------------------
     @classmethod

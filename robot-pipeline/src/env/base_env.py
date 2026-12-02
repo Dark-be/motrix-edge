@@ -454,6 +454,8 @@ class BaseEnv:
 
     def _invoke_motion_action(self, command: str, payload, *, commit_guard):
         """解析兼容载荷并调用对应机器人动作方法。"""
+        if command in ("execute_actions", "rollout_actions"):
+            return getattr(self.robot, command)(payload, commit_guard=commit_guard)
         if isinstance(payload, dict):
             action = payload["action"]
             layout = payload.get("layout")
@@ -479,6 +481,12 @@ class BaseEnv:
         debug_print(self.robot.name, f"HTTP 收到命令: execute dim={len(flat_action)} layout={layout}", "INFO")
         self._queue_motion("execute", {"action": flat_action, "layout": layout, "arms": arms})
 
+    def robot_execute_actions(self, actions):
+        """完整预校验后，以一条同步控制命令下发 executor 动作组。"""
+        self.robot.plan_action_group(actions)
+        debug_print(self.robot.name, f"HTTP 收到命令: execute actions={len(actions)}", "INFO")
+        self._queue_motion("execute_actions", actions)
+
     def robot_rollout(self, flat_action, *, layout=None, arms=None):
         """推理闭环：入队并等待控制线程执行（同步校验 + **遥操作中同步拒绝**）。
 
@@ -492,6 +500,14 @@ class BaseEnv:
             raise TakeoverActiveError("teleop (human takeover) active: rollout refused")
         debug_print(self.robot.name, f"HTTP 收到命令: rollout dim={len(flat_action)} layout={layout}", "INFO")
         self._queue_motion("rollout", {"action": flat_action, "layout": layout, "arms": arms})
+
+    def robot_rollout_actions(self, actions):
+        """完整预校验后，以一条同步控制命令下发推理 executor 动作组。"""
+        self.robot.plan_action_group(actions)
+        if self.robot.teleop_enabled:
+            raise TakeoverActiveError("teleop (human takeover) active: rollout refused")
+        debug_print(self.robot.name, f"HTTP 收到命令: rollout actions={len(actions)}", "INFO")
+        self._queue_motion("rollout_actions", actions)
 
     def robot_safe_stop(self):
         """安全停止（软停：停发指令并保持位姿、不断电；幂等、失败安全）：入队，由控制线程执行。"""
@@ -1090,7 +1106,7 @@ class BaseEnv:
                         self._require_active_receipt(receipt, cmd)
                 if cmd == "reset":
                     self.robot.reset()
-                elif cmd in ("execute", "rollout"):
+                elif cmd in ("execute", "rollout", "execute_actions", "rollout_actions"):
                     result = self._invoke_motion_action(cmd, payload, commit_guard=commit_guard)
                     with state["lock"]:
                         state["open"] = False
@@ -1102,16 +1118,16 @@ class BaseEnv:
                             raise execution_error(commit_error)
                         if precommit_error is not None:
                             raise precommit_error
-                    if cmd == "execute":
+                    if cmd in ("execute", "execute_actions"):
                         if receipt is not None and not committed:
-                            raise TypeError("execute did not invoke commit_guard")
+                            raise TypeError(f"{cmd} did not invoke commit_guard")
                     elif not result:
                         if committed:
-                            raise TypeError("rollout returned False after commit_guard was invoked")
+                            raise TypeError(f"{cmd} returned False after commit_guard was invoked")
                         completion_error = TakeoverActiveError("teleop (human takeover) active: rollout refused")
-                        debug_print(self.robot.name, "rollout ignored: teleop (human takeover) active.", "WARNING")
+                        debug_print(self.robot.name, f"{cmd} ignored: teleop (human takeover) active.", "WARNING")
                     elif receipt is not None and not committed:
-                        raise TypeError("rollout did not invoke commit_guard")
+                        raise TypeError(f"{cmd} did not invoke commit_guard")
                 elif cmd == "safe_stop":
                     self.robot.safe_stop()
                 elif cmd == "teleop":

@@ -47,7 +47,7 @@ import uvicorn
 from config import get_log_dir
 from env.base_env import CommandDeadlineExceeded, CommandReplyTimeout, TakeoverActiveError
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from utils.data_handler import debug_print, file_log_enabled
 from utils.logging import uvicorn_log_config
 
@@ -235,12 +235,27 @@ _DEFAULT_HOST = "0.0.0.0"  # 对齐 Edge 侧 adapter.SDK_HOST
 _DEFAULT_PORT = 8090  # 对齐 Edge 侧 adapter.SDK_URL
 
 
+class ExecutorActionRequest(BaseModel):
+    """动作组中的单个 executor 动作。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    executor: str = Field(..., min_length=1, description="执行器：当前 arm/<name>；base 预留")
+    layout: str = Field(..., min_length=1, description="该执行器的动作布局")
+    values: list[float] = Field(..., description="按 executor/layout 解释的动作值")
+
+
 class ActionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")  # 旧键（如 action_space）显式 422，不静默按 joint 解释
 
-    action: list[float] = Field(
-        ...,
+    action: list[float] | None = Field(
+        default=None,
         description=("动作（按臂展开）：joint = 各臂关节角；pose / pose_delta = 各臂 xyz+rpy；gripper = 各臂 1 夹爪"),
+    )
+    actions: list[ExecutorActionRequest] | None = Field(
+        default=None,
+        min_length=1,
+        description="executor 异构动作组；与 legacy action/layout/arms 互斥",
     )
     layout: str | None = Field(
         default=None,
@@ -254,6 +269,14 @@ class ActionRequest(BaseModel):
         default=None,
         description="作用域：缺省 = 全部臂（值按全部臂展开）；给出 = 只写这些臂，其余臂目标保持不动",
     )
+
+    @model_validator(mode="after")
+    def validate_body_shape(self):
+        if (self.action is None) == (self.actions is None):
+            raise ValueError("exactly one of action or actions is required")
+        if self.actions is not None and any(value is not None for value in (self.layout, self.arms)):
+            raise ValueError("actions cannot be combined with legacy layout/arms")
+        return self
 
 
 class TeleopRequest(BaseModel):
@@ -492,11 +515,14 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             options["arms"] = req.arms
         return options
 
-    def _apply_action(req: ActionRequest, handler, *, takeover_conflict: bool = False) -> dict:
+    def _apply_action(req: ActionRequest, handler, group_handler, *, takeover_conflict: bool = False) -> dict:
         """执行同步运动命令并统一映射公共 HTTP 错误。"""
         _require_ready()
         try:
-            handler(req.action, **_action_options(req))
+            if req.actions is not None:
+                group_handler([item.model_dump() for item in req.actions])
+            else:
+                handler(req.action, **_action_options(req))
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
         except TakeoverActiveError as e:
@@ -514,7 +540,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     @app.post(PATH_EXECUTE)
     def execute(req: ActionRequest):
         """直接下发 raw 动作；位姿布局由机器人解算，失败 → 422 且不改既有目标。"""
-        return _apply_action(req, env.robot_execute)
+        return _apply_action(req, env.robot_execute, lambda actions: env.robot_execute_actions(actions))
 
     @app.post(PATH_ROLLOUT)
     def rollout(req: ActionRequest):
@@ -524,7 +550,12 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         相反：被拒的 rollout 不会结束遥操作）；Edge 侧 adapter 据此跳过本拍，遥操作关闭后自动恢复。
         ``layout`` / ``arms`` 语义同 ``/v1/execute``。
         """
-        return _apply_action(req, env.robot_rollout, takeover_conflict=True)
+        return _apply_action(
+            req,
+            env.robot_rollout,
+            lambda actions: env.robot_rollout_actions(actions),
+            takeover_conflict=True,
+        )
 
     @app.post(PATH_TELEOP)
     def teleop(req: TeleopRequest):

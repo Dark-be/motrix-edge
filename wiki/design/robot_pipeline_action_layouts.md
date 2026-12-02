@@ -1,8 +1,16 @@
-# robot-pipeline 下发契约收敛（layout + arms）
+# robot-pipeline 下发契约（executor 动作组 + legacy layout/arms）
 
 ## 摘要
 
-动作下发收敛为**一个入口、一个形状概念、三个正交轴**：
+动作下发沿用同一组 `/v1/execute` / `/v1/rollout` 端点，支持两种互斥 body：
+
+-   **executor 动作组**：新调用方使用 `actions[]`，每项用 `executor + layout + values` 明确目标设备与形状；
+-   **legacy 平面动作**：现有调用方继续使用 `action + layout + arms`，语义与安全边界保持不变。
+
+动作组把作用域提升为可扩展的执行器命名空间：当前落地 `arm/<name>`；`base` + `twist` 保留为
+底盘扩展点，未实现底盘驱动的机器人必须明确拒绝，不能静默降级。
+
+legacy 平面动作包含三个正交轴：
 
 | 轴         | 字段     | 取值                                                                              | 回答的问题                             |
 | ---------- | -------- | --------------------------------------------------------------------------------- | -------------------------------------- |
@@ -10,8 +18,8 @@
 | 作用域     | `arms`   | 臂名子集（缺省 = 全部臂）                                                         | 这次**写哪些臂**（其余臂目标保持不动） |
 | 遥操作策略 | 端点     | `/v1/rollout`（让位）/ `/v1/execute`（抢回）                                      | 遥操作进行中**让位还是抢回**           |
 
-robot server 请求体只有三个字段：`action`（扁平值）、`layout`（缺省 `joint+gripper`，兼容既有
-公开交错动作向量）、`arms`（缺省全部臂）。
+legacy 请求体使用 `action`（扁平值）、`layout`（缺省 `joint+gripper`，兼容既有公开交错动作
+向量）、`arms`（缺省全部臂）。
 **块内段序与臂序都写在请求/契约里**，不再依赖「先左后右」「每臂固定 7 维」这类习惯。
 
 Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真实贯通的布局与作用域。
@@ -38,6 +46,35 @@ Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真
 ## 请求契约
 
 `POST /v1/rollout`（让位）/ `POST /v1/execute`（抢回），body：
+
+### executor 动作组
+
+```json
+{
+    "actions": [
+        { "executor": "arm/right", "layout": "joint+gripper", "values": [0, 0, 0, 0, 0, 0, 1] },
+        { "executor": "base", "layout": "twist", "values": [0.3, 0, 0.2] }
+    ]
+}
+```
+
+| 字段       | 必填 | 说明                                                                         |
+| ---------- | ---- | ---------------------------------------------------------------------------- |
+| `actions`  | 是   | 非空动作列表；同一 executor 在组内不得重复                                   |
+| `executor` | 是   | 当前支持 `arm/<state_arms 名>`；`base` 为预留执行器                          |
+| `layout`   | 是   | 该 executor 自己的值布局；机械臂沿用下方 layout 词表，`twist` 为底盘预留布局 |
+| `values`   | 是   | 该 executor 的值，维度由 executor 与 layout 共同决定                         |
+
+动作组先完整解析并校验全部项目，再作为**一条队列命令**进入控制线程。所有机械臂项目先在内存中
+合成最终目标，再经提交守卫一次写入；任一项目失败时整组不产生副作用。`execute` 只在整组提交后结束
+遥操作。Edge adapter 还必须校验机械臂 executor 属于 `enabled_arms`，不能绕过部署配置。
+
+当前机械臂 executor 把每项等价映射为 `layout=<item.layout>, arms=[<name>]` 后进入同一个写入内核。
+底盘 executor 的注册与 `twist=[vx, vy, wz]` 三维契约仅占位；当前机器人收到 `base` 时返回 422。
+
+`actions` 与 legacy 的 `action/layout/arms` 互斥，避免一条请求出现两套来源。
+
+### legacy 平面动作
 
 | 字段     | 必填 | 说明                                                                                          |
 | -------- | ---- | --------------------------------------------------------------------------------------------- |
@@ -90,6 +127,8 @@ Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真
 | `len(action) != Σ段宽 × len(arms)`                | 422                                                                 |
 | 值非有限（NaN / inf）                             | 422                                                                 |
 | `pose` / `pose_delta` 解算失败（超限位 / 不收敛） | 422 且**不改目标**（保持上一目标）                                  |
+| `actions` 为空、executor 重复或与 legacy 字段混用 | 422                                                                 |
+| 当前机器人收到未实现的 `base` / `twist`           | 422                                                                 |
 | 遥操作（人工接管）中                              | `rollout` → 409（让位，不结束遥操作）；`execute` → 执行并结束遥操作 |
 
 校验**只读**：任何一条失败都不得改动 `target_action`（与现行 `execute` / `rollout` 一致）。
@@ -127,8 +166,8 @@ apply_layout(action, layout, arms) -> None
 
 ## 落地
 
--   **请求契约**：robot HTTP `/v1/execute` / `/v1/rollout`、`BaseRobot.execute` / `rollout`、
-    env 队列与 Edge adapter 的 `execute()` / `rollout()` 统一使用 `layout` + `arms`。
+-   **请求契约**：executor 动作组与 legacy `layout` + `arms` 共用 HTTP `/v1/execute` / `/v1/rollout`；
+    新调用使用 `actions[]`，既有调用保持原 body 与行为。
 -   **写入内核单点**：`BaseRobot.plan_layout()` 校验（段名 / 维度 / 有限性 / 作用域）、
     `apply_layout()` 唯一写目标——`layout="joint+gripper"` 的关节与夹爪在**同一控制拍**落地。
 -   **旧入口不留别名**：robot HTTP 的 `action_space` 请求字段、`rollout_state()` 与

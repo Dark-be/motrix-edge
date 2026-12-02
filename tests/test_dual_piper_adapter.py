@@ -696,6 +696,19 @@ def test_gripper_layout_is_forwarded():
     ]
 
 
+def test_executor_action_group_respects_enabled_arms():
+    adapter = _adapter(_FakeHttp())
+    adapter.configure(enabled_arms=["right"])
+    action = {"executor": "arm/right", "layout": "joint+gripper", "values": [0.0] * 6 + [1.0]}
+
+    assert adapter.rollout_actions([action]) is True
+    assert adapter._http.posts[-1][1] == {"actions": [action]}
+    with pytest.raises(ValueError, match="disabled by enabled_arms"):
+        adapter.rollout_actions([{"executor": "arm/left", "layout": "joint+gripper", "values": [0.0] * 6 + [1.0]}])
+    with pytest.raises(ValueError, match="reserved.*not implemented"):
+        adapter.rollout_actions([{"executor": "base", "layout": "twist", "values": [0.3, 0.0, 0.2]}])
+
+
 def test_pose_requires_all_arms_enabled():
     """臂裁剪下位姿动作被拒：未启用臂用 ``HOME['joint']``（关节值）填充，不能当位姿下发。"""
     http = _FakeHttp()

@@ -76,6 +76,8 @@ class _Env:
         self.robot = _Robot()
         self.rollouts = []
         self.executes = []
+        self.rollout_groups = []
+        self.execute_groups = []
         self.on_frame = None
         self.ready = True
         self.streams = {}
@@ -112,6 +114,12 @@ class _Env:
 
     def robot_execute(self, action, *, layout=None, arms=None):
         self.executes.append((action, layout, arms))
+
+    def robot_rollout_actions(self, actions):
+        self.rollout_groups.append(actions)
+
+    def robot_execute_actions(self, actions):
+        self.execute_groups.append(actions)
 
 
 def test_discover_reports_tcp_pose_frame_and_offsets():
@@ -163,6 +171,31 @@ def test_layout_and_arm_scope_are_forwarded_unchanged():
 
     assert response.status_code == 200
     assert env.executes == [([1.0], "gripper", ["right"])]
+
+
+def test_executor_action_group_is_forwarded_as_one_request():
+    env = _Env()
+    actions = [
+        {"executor": "arm/right", "layout": "joint+gripper", "values": [0.0, 1.0]},
+    ]
+    with TestClient(create_app(env)) as client:
+        response = client.post("/v1/execute", json={"actions": actions})
+
+    assert response.status_code == 200
+    assert env.execute_groups == [actions]
+    assert env.executes == []
+
+
+def test_executor_action_group_is_mutually_exclusive_with_legacy_fields():
+    env = _Env()
+    action = {"executor": "arm/right", "layout": "joint+gripper", "values": [0.0, 1.0]}
+    with TestClient(create_app(env)) as client:
+        mixed = client.post("/v1/rollout", json={"action": [0.0, 1.0], "actions": [action]})
+        scoped = client.post("/v1/rollout", json={"actions": [action], "arms": ["right"]})
+
+    assert mixed.status_code == 422
+    assert scoped.status_code == 422
+    assert env.rollout_groups == []
 
 
 def test_discover_keeps_public_combined_width_and_reports_segment_widths():

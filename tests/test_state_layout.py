@@ -559,6 +559,43 @@ def test_rollout_layout_writes_selected_arm_only(dual_piper):
     assert target[13] == pytest.approx(0.5)  # 右夹爪 = 块末位
 
 
+def test_executor_action_group_commits_once_and_updates_heterogeneous_arm_layouts(dual_piper):
+    robot = _robot(dual_piper)
+    robot.target_action = np.concatenate([np.arange(12, dtype=np.float64), [0.2, 0.8]])
+    commits = []
+    actions = [
+        {"executor": "arm/left", "layout": "gripper", "values": [0.4]},
+        {"executor": "arm/right", "layout": "joint", "values": [10, 11, 12, 13, 14, 15]},
+    ]
+
+    robot.execute_actions(actions, commit_guard=lambda commit: (commits.append(commit), commit()))
+
+    assert len(commits) == 1
+    assert robot.target_action.tolist() == pytest.approx([0, 1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 15, 0.4, 0.8])
+
+
+def test_executor_action_group_validates_every_item_before_commit(dual_piper):
+    robot = _robot(dual_piper)
+    before = np.concatenate([np.arange(12, dtype=np.float64), [0.2, 0.8]])
+    robot.target_action = before.copy()
+    actions = [
+        {"executor": "arm/left", "layout": "gripper", "values": [0.4]},
+        {"executor": "arm/right", "layout": "joint", "values": [0.0]},
+    ]
+
+    with pytest.raises(ValueError, match="action dim"):
+        robot.execute_actions(actions, commit_guard=lambda _commit: pytest.fail("invalid group must not commit"))
+
+    np.testing.assert_allclose(robot.target_action, before)
+
+
+def test_base_executor_is_reserved_until_a_mobile_driver_overrides_it(dual_piper):
+    robot = _robot(dual_piper)
+
+    with pytest.raises(ValueError, match="base.*reserved.*not implemented"):
+        robot.plan_action_group([{"executor": "base", "layout": "twist", "values": [0.3, 0.0, 0.2]}])
+
+
 def test_rollout_layout_block_order_follows_arms_and_warns_when_clipping_gripper(dual_piper, monkeypatch):
     """layout="joint+gripper" + arms：块序 = ``arms`` 顺序；夹爪越界钳到 [0, 1]（同 gripper 空间）。"""
     robot = _robot(dual_piper)

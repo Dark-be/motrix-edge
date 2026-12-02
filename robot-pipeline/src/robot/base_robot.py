@@ -102,6 +102,14 @@ class LayoutPlan:
     blocks: np.ndarray
 
 
+@dataclass(frozen=True)
+class ExecutorActionPlan:
+    """动作组中一个已解析的 executor 动作；当前只落地 ``arm/<name>``。"""
+
+    executor: str
+    plan: LayoutPlan
+
+
 class BaseRobot:
     DEFAULT_MAX_JOINT_SPEED_RAD_S = float(np.pi)
 
@@ -746,6 +754,35 @@ class BaseRobot:
             raise ValueError(f"{self.name}: action contains non-finite values (NaN / inf)")
         return LayoutPlan(segments, scope, values.reshape(len(scope), width))
 
+    def plan_action_group(self, actions) -> tuple[ExecutorActionPlan, ...]:
+        """完整校验 executor 动作组，不修改目标。
+
+        ``base`` / ``twist`` 是协议预留；具体机器人未注册底盘执行器时明确拒绝。
+        """
+        if not isinstance(actions, (list, tuple)) or not actions:
+            raise ValueError(f"{self.name}: actions must be a nonempty list")
+        plans: list[ExecutorActionPlan] = []
+        seen: set[str] = set()
+        for item in actions:
+            if not isinstance(item, dict):
+                raise ValueError(f"{self.name}: each action must be an object")
+            executor = str(item.get("executor", "")).strip()
+            if not executor or executor in seen:
+                raise ValueError(f"{self.name}: executors must be nonempty and unique (got {executor!r})")
+            seen.add(executor)
+            plans.append(self.plan_executor_action(executor, item.get("layout"), item.get("values")))
+        return tuple(plans)
+
+    def plan_executor_action(self, executor: str, layout, values) -> ExecutorActionPlan:
+        """解析一个 executor；底盘机器人可覆盖此扩展点实现 ``base`` / ``twist``。"""
+        if not executor.startswith("arm/"):
+            hint = " (base + twist is reserved; wheeled base driver is not implemented)" if executor == "base" else ""
+            raise ValueError(f"{self.name}: unsupported executor {executor!r}{hint}")
+        arm = executor.removeprefix("arm/")
+        if not arm or "/" in arm:
+            raise ValueError(f"{self.name}: invalid arm executor {executor!r}")
+        return ExecutorActionPlan(executor=executor, plan=self.plan_layout(values, layout, [arm]))
+
     def _target_snapshot(self) -> np.ndarray:
         """取得可局部覆盖的内部 ``[joint | gripper]`` 目标副本。"""
         if self.target_action is not None:
@@ -764,6 +801,22 @@ class BaseRobot:
     ) -> None:
         """按 layout 和 arms 原子覆盖内部关节/夹爪目标段。"""
         plan = self.plan_layout(action, layout, arms)
+        target, gripper_update = self._prepare_layout_plan(plan)
+
+        def commit_target():
+            if gripper_update is not None:
+                scope, gripper_values = gripper_update
+                self._update_gripper_clip_state(scope, gripper_values)
+            self.target_action = target
+
+        commit_guard(commit_target)
+
+    def _prepare_layout_plan(
+        self,
+        plan: LayoutPlan,
+        target: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, tuple[list[str], np.ndarray] | None]:
+        """把已校验布局合成到目标副本；不产生机器人状态副作用。"""
         offsets = {}
         cursor = 0
         for kind, dim in plan.segments:
@@ -774,9 +827,14 @@ class BaseRobot:
             self.ACTION_SPACE_JOINT,
             self.ACTION_SPACE_GRIPPER,
         }
-        target = (
-            np.empty(self.JOINT + self.GRIPPER, dtype=np.float64) if covers_complete_target else self._target_snapshot()
-        )
+        if target is None:
+            target = (
+                np.empty(self.JOINT + self.GRIPPER, dtype=np.float64)
+                if covers_complete_target
+                else self._target_snapshot()
+            )
+        else:
+            target = np.asarray(target, dtype=np.float64).copy()
         per_arm = self.state_value_dim_per_arm()
         gripper_values = None
         clipped_values = None
@@ -811,12 +869,38 @@ class BaseRobot:
             for row, arm in enumerate(plan.scope):
                 target[self.JOINT + names.index(arm)] = clipped_values[row]
 
-        def commit_target():
-            if gripper_values is not None:
-                self._update_gripper_clip_state(plan.scope, gripper_values)
+        gripper_update = None if gripper_values is None else (list(plan.scope), gripper_values.copy())
+        return target, gripper_update
+
+    def apply_action_group(self, actions, *, commit_guard: CommitGuard) -> None:
+        """在同一控制拍合成 executor 动作组，并且只提交一次最终目标。"""
+        plans = self.plan_action_group(actions)
+        target = None
+        gripper_updates: list[tuple[list[str], np.ndarray]] = []
+        for item in plans:
+            target, gripper_update = self._prepare_layout_plan(item.plan, target)
+            if gripper_update is not None:
+                gripper_updates.append(gripper_update)
+
+        def commit_group():
+            for scope, values in gripper_updates:
+                self._update_gripper_clip_state(scope, values)
             self.target_action = target
 
-        commit_guard(commit_target)
+        commit_guard(commit_group)
+
+    def execute_actions(self, actions, *, commit_guard: CommitGuard) -> None:
+        """程控抢回并原子应用 executor 动作组。"""
+        self.apply_action_group(actions, commit_guard=commit_guard)
+        self.disable_teleop()
+
+    def rollout_actions(self, actions, *, commit_guard: CommitGuard) -> bool:
+        """推理动作组；遥操作中让位。"""
+        if self.teleop_enabled:
+            debug_print(self.name, "rollout actions refused: teleop (human takeover) active.", "WARNING")
+            return False
+        self.execute_actions(actions, commit_guard=commit_guard)
+        return True
 
     def _prepare_target(
         self,

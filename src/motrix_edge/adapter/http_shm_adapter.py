@@ -57,6 +57,7 @@ from motrix_edge.adapter.base import (
 )
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
+    FIELD_ACTIONS,
     FIELD_ARMS,
     FIELD_CONTROL_HZ,
     FIELD_DATA_DIR,
@@ -316,6 +317,12 @@ class HttpShmAdapter(RobotAdapter):
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
         debug_print(self.name, f"execute sent: {target.tolist()} layout={name}", "INFO")
 
+    def execute_actions(self, actions) -> None:
+        """校验 enabled_arms 后，把整组动作作为一个 HTTP 请求转发。"""
+        normalized = self._normalize_action_group(actions, "execute")
+        response = self._client().post(PATH_EXECUTE, json={FIELD_ACTIONS: normalized})
+        response.raise_for_status()
+
     def set_teleop(
         self,
         enabled: bool,
@@ -363,6 +370,12 @@ class HttpShmAdapter(RobotAdapter):
         _target, _name, body = self._action_request(action, "rollout", layout, arms)
         self.rollout_calls += 1
         return self._post_rollout(PATH_ROLLOUT, body)
+
+    def rollout_actions(self, actions) -> bool:
+        """校验 enabled_arms 后，把整组推理动作作为一个 HTTP 请求转发。"""
+        normalized = self._normalize_action_group(actions, "rollout")
+        self.rollout_calls += 1
+        return self._post_rollout(PATH_ROLLOUT, {FIELD_ACTIONS: normalized})
 
     def _action_request(self, action: Action, operation: str, layout, arms) -> tuple[np.ndarray, str, dict]:
         """统一构造 execute / rollout 请求，避免两条入口的布局与作用域字段发生漂移。"""
