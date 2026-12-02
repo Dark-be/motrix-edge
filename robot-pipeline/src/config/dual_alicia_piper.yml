@@ -27,10 +27,10 @@ robot:
     right_master: "" # 右主手串口设备节点：**现场填写**（留空 → 启动报错）
     left: can_left # 左从臂（Piper，CAN 接口名）
     right: can_right # 右从臂
-  cameras: # 相机（键 = IMAGE_NAMES 的相机名）：头部 RealSense 序列号 / 腕部 V4L2 节点
+  cameras: # 三路均为 RealSense，按序列号指定；腕部 D405
     cam_head: "" # 头部 RealSense 序列号：**现场填写**（留空 → 启动报错）
-    cam_left_wrist: "" # 左腕相机 V4L2 节点：**现场填写**（留空 → 启动报错）
-    cam_right_wrist: "" # 右腕相机 V4L2 节点：**现场填写**（留空 → 启动报错）
+    cam_left_wrist: "" # 左腕 RealSense 序列号：**现场填写**（留空 → 启动报错）
+    cam_right_wrist: "" # 右腕 RealSense 序列号：**现场填写**（留空 → 启动报错）
   # 重力前馈（可选；见 wiki/design/robot_pipeline_impedance.md）：t_ff = α·τ̂_g(实测 q)
   # 只装在执行臂（Piper 从手 left / right）；Alicia 主手只读，不装载。同型号 Piper 可共享参数；
   # 换机械臂类型 / 运动学模型或负载后必须重标。
@@ -52,8 +52,8 @@ streams:
   cameras:
     profiles:
       cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
-      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
-      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: "off" }
+      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30, depth_mode: stream_only }
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

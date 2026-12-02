@@ -388,7 +388,7 @@ def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_a
     assert KEY_POSE in adapter.capabilities.observation_keys
 
 
-def test_dual_alicia_adapter_separates_pose_observation_from_cartesian_actions(monkeypatch):
+def test_dual_alicia_adapter_shares_piper_cartesian_capabilities(monkeypatch):
     class _Reader:
         def __init__(self, name):
             pass
@@ -408,8 +408,8 @@ def test_dual_alicia_adapter_separates_pose_observation_from_cartesian_actions(m
     adapter = get_adapter(make_discovered(name="Dual Alicia Piper", type="dual_alicia_piper"))
 
     caps = adapter.capabilities
-    assert caps.action_spaces == ["joint", "gripper"]
-    assert caps.action_dims == {"joint": 12, "gripper": 2}
+    assert caps.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert caps.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
     assert KEY_POSE in caps.observation_keys
     assert adapter.pose_dim == 12
     assert KEY_POSE in adapter.observe()

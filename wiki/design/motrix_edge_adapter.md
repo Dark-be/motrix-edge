@@ -30,7 +30,7 @@ adapter/
 ├── http_shm_adapter.py    # HttpShmAdapter：HTTP 指令下行 + 共享内存观测上行的公共基类（行为全部在此）
 ├── test_adapter.py    # TestRobotAdapter（测试 / 无硬件联调；HttpShmAdapter 瘦子类）
 ├── dual_piper_adapter.py  # DualPiperAdapter（双臂 Piper；HttpShmAdapter 瘦子类）
-└── dual_alicia_piper_adapter.py # DualAliciaPiperAdapter（仅 joint / gripper 动作）
+└── dual_alicia_piper_adapter.py # DualAliciaPiperAdapter（复用双 Piper 执行能力）
 ```
 
 ## 能力裁剪（启用臂 / 相机，RobotAdapter.configure）
@@ -229,8 +229,8 @@ policy 调用方仍使用历史入口，其迁移属于独立边界。
     相机布局同 TestRobotAdapter，额外广告 `pose` / `pose_delta` 动作，共享内存
     `dual_piper_obs`；真实承载端是同仓的
     [robot-pipeline](../../robot-pipeline/README.md)。
--   **DualAliciaPiperAdapter**（`dual_alicia_piper_adapter.py`）：发布从臂 FK 实测位姿，但只广告
-    `joint` / `gripper` 动作；观测能力与下发能力独立，不暴露未实现的笛卡尔下发。
+-   **DualAliciaPiperAdapter**（`dual_alicia_piper_adapter.py`）：复用 DualPiperAdapter 的执行与观测
+    能力，包含 `pose` / `pose_delta` 及目标位姿；独立类型名保留现有部署入口。
 -   **R1ProRosAdapter**（`r1pro_ros_adapter.py`）：Galaxea R1 Pro 的 ROS 2 Robot Server
     薄客户端；左右各 7 关节，四路 VGA RGB，相机解码、控制循环与源 ROS 数据录制均由外部
     Robot Server 负责。当前只广告 `joint` / `gripper`，不提前引入通用增量动作契约。

@@ -170,7 +170,7 @@ Edge adapter 的能力广播、作用域裁剪、兼容入口与预览字段由
 ## 部署边界
 
 公开 `observations/qpos` / `action` 仍是每臂 7 维的交错向量。所有机器人进程统一发布 v6；
-`dual_piper` 与 `single_piper` 同时发布实测与目标位姿，`test_robot` / `dual_alicia_piper` 只发布实测 FK。
+`dual_piper`、`dual_alicia_piper` 与 `single_piper` 同时发布实测与目标位姿，`test_robot` 只发布实测 FK。
 该布局不兼容旧 v2/v3，因此升级时应先停 Edge reader，按
 **机器人进程 → Edge** 的顺序重启；若上次进程异常退出，再按[运行时](./robot_pipeline_runtime.md)
 清理陈旧共享内存。

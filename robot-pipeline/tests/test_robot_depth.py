@@ -248,8 +248,8 @@ def test_packaged_capture_profiles_explicitly_select_stream_only():
         },
         "dual_alicia_piper.yml": {
             "cam_head": "stream_only",
-            "cam_left_wrist": "off",
-            "cam_right_wrist": "off",
+            "cam_left_wrist": "stream_only",
+            "cam_right_wrist": "stream_only",
         },
         "single_piper.yml": {"cam_head": "stream_only", "cam_right_wrist": "stream_only"},
         "test_robot.yml": {"cam_head": "off", "cam_left_wrist": "off", "cam_right_wrist": "off"},

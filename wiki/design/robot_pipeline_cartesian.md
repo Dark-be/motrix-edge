@@ -5,9 +5,13 @@
 Piper 的位姿能力建立在 MotrixSim 与官方 URDF 转换的 MJCF 上。正解、雅可比、逆解和软关节
 限位共享同一模型；不再维护一套简化 DH。新运行时控制链路只下发关节目标，不切换到 SDK 的 `move_p` 模式（历史
 `set_pose()` / `set_position()` 兼容入口除外）。`dual_piper` 与 `dual_alicia_piper` 发布同模型的
-Piper FK 位姿，离线 `test_robot` 发布虚拟模型位姿；只有 `dual_piper` 声明 `pose` / `pose_delta`
+Piper FK 位姿，离线 `test_robot` 发布虚拟模型位姿；两种双 Piper 装配均声明 `pose` / `pose_delta`
 动作布局，未声明这些空间的机器人不会广告位姿动作。测试内显式子类复用 `test_robot` 的虚拟 FK/IK
 验证通用 Cartesian 契约，不改变其生产能力声明。
+
+`dual_alicia_piper` 作为薄装配继承 `dual_piper` 的执行、FK/IK、TCP、夹爪死区与相机逻辑，
+只替换主手创建和连接方式；保留原有机型和 adapter 名称。Alicia 主手仅支持关节跟随，
+不能用从臂 Piper FK 解释主手关节；这不限制外部向 Piper 从臂下发笛卡尔目标。
 
 ## 目标与约束
 

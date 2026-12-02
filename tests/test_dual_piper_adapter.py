@@ -646,24 +646,23 @@ def test_pose_layout_is_advertised_and_forwarded():
 
 @pytest.mark.parametrize("operation", ["execute", "rollout"])
 @pytest.mark.parametrize("layout", ["pose", "pose_delta"])
-def test_dual_alicia_rejects_cartesian_layouts_before_http(operation, layout):
-    """Alicia 只声明 joint/gripper；笛卡尔布局必须在发送 HTTP 前拒绝。"""
+def test_dual_alicia_forwards_cartesian_layouts(operation, layout):
+    """Alicia 主手不改变 Piper 从臂的笛卡尔执行能力。"""
     http = _FakeHttp()
     adapter = DualAliciaPiperAdapter()
     adapter._http = http
 
-    with pytest.raises(ValueError, match="invalid layout"):
-        getattr(adapter, operation)(np.zeros(12), layout=layout)
+    getattr(adapter, operation)(np.zeros(12), layout=layout)
+    assert len(http.posts) == 1
+    assert http.posts[0][1][FIELD_LAYOUT] == layout
 
-    assert http.posts == []
 
-
-def test_dual_alicia_capabilities_do_not_advertise_pose_target():
-    """Alicia 仅发布实测 FK；能力键必须与不含目标位姿区的 SHM 布局一致。"""
+def test_dual_alicia_capabilities_advertise_pose_target():
+    """目标位姿区与共享 Piper 执行层一致。"""
     keys = DualAliciaPiperAdapter().capabilities.observation_keys
 
     assert KEY_POSE in keys
-    assert KEY_POSE_TARGET not in keys
+    assert KEY_POSE_TARGET in keys
 
 
 def test_gripper_layout_is_forwarded():

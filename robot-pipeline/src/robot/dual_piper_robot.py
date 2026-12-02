@@ -111,8 +111,7 @@ class DualPiperRobot(BaseRobot):
         self.controllers: dict = {
             "left_arm": PiperController("left"),
             "right_arm": PiperController("right"),
-            "left_master": PiperController("left_master"),
-            "right_master": PiperController("right_master"),
+            **self._create_masters(),
         }
         self.sensors: dict = {name: RealsenseSensor(name) for name in self.IMAGE_NAMES}
         self._pose_read_error: str | None = None  # 位姿不可用原因（同原因只告警一条，不刷屏）
@@ -241,6 +240,13 @@ class DualPiperRobot(BaseRobot):
             solved[span] = np.asarray(result.q, dtype=np.float64)
         return solved
 
+    def _create_masters(self):
+        return {name: PiperController(name) for name in ("left_master", "right_master")}
+
+    def _connect_masters(self):
+        for name in ("left_master", "right_master"):
+            self.controllers[name].connect(port=self.ports[name], role="leader")
+
     def connect(self):
         """连接真实双臂 SDK：master 主手（遥操作输入）+ slave 从手（执行） + 3 路 RealSense。
 
@@ -249,8 +255,7 @@ class DualPiperRobot(BaseRobot):
         必须逐台按**序列号**指定。硬件 SDK 仅在机器人端安装。
         """
         try:
-            self.controllers["left_master"].connect(port=self.ports["left_master"], role="leader")
-            self.controllers["right_master"].connect(port=self.ports["right_master"], role="leader")
+            self._connect_masters()
             # 重力前馈只装在**执行**臂（左/右）：主手只读，不会被 set_joint 下发
             gravity = self.robot_config.get("gravity")
             for arm in self.ARM_NAMES:

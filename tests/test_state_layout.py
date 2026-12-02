@@ -206,6 +206,38 @@ def test_single_piper_declares_single_arm_pose_regions(single_piper):
     assert single_piper.SinglePiperRobot.POSE_DIM_PER_ARM == 6
 
 
+@pytest.mark.parametrize("mode", ["off", "stream_only", "aligned"])
+def test_dual_alicia_all_cameras_use_realsense(dual_alicia_piper, monkeypatch, mode):
+    from unittest.mock import Mock
+
+    module = dual_alicia_piper
+    robot = module.DualAliciaPiperRobot(robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER})
+    sensor_type = _load("robot.dual_piper_robot").RealsenseSensor
+    assert all(isinstance(sensor, sensor_type) for sensor in robot.sensors.values())
+    assert robot.CAMERA_KINDS == dict.fromkeys(robot.IMAGE_NAMES, "realsense")
+    assert tuple(robot.IMAGE_NAMES) == robot.DEPTH_CAMERAS == DualAliciaPiperAdapter.DEPTH_CAMERAS
+    robot.configure_camera_profiles(
+        {
+            name: {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30, "depth_mode": mode}
+            for name in robot.IMAGE_NAMES
+        }
+    )
+    for controller in robot.controllers.values():
+        monkeypatch.setattr(controller, "connect", Mock())
+    for sensor in robot.sensors.values():
+        monkeypatch.setattr(sensor, "connect", Mock())
+    robot.connect()
+    for name, sensor in robot.sensors.items():
+        sensor.connect.assert_called_once_with(
+            device=_DEVICES["cameras"][name],
+            pixel_format=sensor_type.PIXEL_FORMAT_RAW,
+            enable_depth=mode != "off",
+            align_depth=mode == "aligned",
+            color_size=(640, 480),
+            color_fps=30,
+        )
+
+
 def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_piper):
     robot = dual_alicia_piper.DualAliciaPiperRobot(
         robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
@@ -225,16 +257,56 @@ def test_dual_alicia_hardware_boundary_rejects_non_finite_gripper(dual_alicia_pi
     assert [left.gripper, right.gripper] == [1.0, 1.0]
 
 
-def test_dual_alicia_robot_binds_dedicated_non_cartesian_edge_adapter(dual_alicia_piper):
-    """robot discover 类型必须与不广告笛卡尔动作的 Edge adapter 精确配对。"""
+@pytest.mark.parametrize("layout", ["pose", "pose_delta"])
+def test_dual_alicia_uses_piper_solver_and_gripper_deadzone(dual_alicia_piper, monkeypatch, layout):
+    shared = _load("robot.dual_piper_robot")
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER}
+    )
+    robot.controllers["left_arm"] = _FakeArm(np.zeros(6))
+    robot.controllers["right_arm"] = _FakeArm(np.zeros(6))
+    robot.target_action = np.concatenate([np.zeros(12), [0.1, 0.5]])
+    calls = []
+
+    def solve(pose, seed, **kwargs):
+        calls.append(np.asarray(pose).copy())
+        return types.SimpleNamespace(ok=True, q=np.full(6, 0.2), describe=lambda: "ok")
+
+    monkeypatch.setattr(shared.PiperController, "pose_to_joint", staticmethod(solve))
+    monkeypatch.setattr(shared.PiperController, "joint_to_pose", staticmethod(lambda q: np.zeros(6)))
+    robot.execute(np.full(6, 0.01), layout=layout, arms=["right"], commit_guard=_commit_now)
+    assert len(calls) == 1
+    np.testing.assert_allclose(robot.target_action[:6], 0)
+    np.testing.assert_allclose(robot.target_action[6:12], 0.2)
+    robot._apply_action(robot.target_action)
+    assert robot.controllers["left_arm"].gripper == 0
+    assert robot.controllers["right_arm"].gripper == 0.5
+
+
+def test_dual_alicia_master_connection_is_serial_only(dual_alicia_piper, monkeypatch):
+    from unittest.mock import Mock
+
+    robot = dual_alicia_piper.DualAliciaPiperRobot(
+        robot_config={**_DEVICES, "init_joint": _QPOS, "init_gripper": _GRIPPER}
+    )
+    for name in ("left_master", "right_master"):
+        assert isinstance(robot.controllers[name], dual_alicia_piper.AliciaTeachController)
+        monkeypatch.setattr(robot.controllers[name], "connect", Mock())
+    robot._connect_masters()
+    for name in ("left_master", "right_master"):
+        robot.controllers[name].connect.assert_called_once_with(port=_DEVICES["ports"][name])
+
+
+def test_dual_alicia_robot_binds_cartesian_edge_adapter(dual_alicia_piper):
+    """保留类型入口，同时广告共享 Piper 执行能力。"""
     robot_type = dual_alicia_piper.DualAliciaPiperRobot.ADAPTER_TYPE
 
     assert robot_type == DualAliciaPiperAdapter.ADAPTER_TYPE == "dual_alicia_piper"
-    assert ActionSpace.POSE not in DualAliciaPiperAdapter.ACTION_SPACES
-    assert ActionSpace.POSE_DELTA not in DualAliciaPiperAdapter.ACTION_SPACES
+    assert ActionSpace.POSE in DualAliciaPiperAdapter.ACTION_SPACES
+    assert ActionSpace.POSE_DELTA in DualAliciaPiperAdapter.ACTION_SPACES
 
 
-def test_dual_alicia_publishes_same_sample_pose_without_advertising_cartesian_actions(dual_alicia_piper, monkeypatch):
+def test_dual_alicia_publishes_same_sample_pose_with_cartesian_actions(dual_alicia_piper, monkeypatch):
     robot = dual_alicia_piper.DualAliciaPiperRobot(
         robot_config={"init_joint": _QPOS, "init_gripper": _GRIPPER, **_DEVICES}
     )
@@ -246,14 +318,16 @@ def test_dual_alicia_publishes_same_sample_pose_without_advertising_cartesian_ac
         "right_master": _FakeArm(None),
     }
     monkeypatch.setattr(
-        dual_alicia_piper.PiperController,
+        _load("robot.dual_piper_robot").PiperController,
         "joint_to_pose",
         staticmethod(lambda arm: np.asarray(arm, dtype=np.float64) + 0.25),
     )
 
     np.testing.assert_allclose(robot.get_observation_pose(joints), joints + 0.25)
-    assert "pose" not in robot.action_layouts()
-    assert "pose_delta" not in robot.action_layouts()
+    assert "pose" in robot.action_layouts()
+    assert "pose_delta" in robot.action_layouts()
+    with pytest.raises(ValueError, match="follow_space"):
+        robot.resolve_teleop_follow("pose")
 
 
 def test_dual_alicia_direct_pose_read_failure_returns_nan_and_limits_warning(dual_alicia_piper, monkeypatch):
@@ -267,7 +341,7 @@ def test_dual_alicia_direct_pose_read_failure_returns_nan_and_limits_warning(dua
         "right_master": _FakeArm(None),
     }
     warnings = []
-    monkeypatch.setattr(dual_alicia_piper, "debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr(_load("robot.dual_piper_robot"), "debug_print", lambda *args: warnings.append(args))
 
     assert np.all(np.isnan(robot.get_observation_pose()))
     assert np.all(np.isnan(robot.get_observation_pose()))
@@ -275,7 +349,7 @@ def test_dual_alicia_direct_pose_read_failure_returns_nan_and_limits_warning(dua
 
     robot.controllers["left_arm"].joint = np.zeros(6)
     monkeypatch.setattr(
-        dual_alicia_piper.PiperController,
+        _load("robot.dual_piper_robot").PiperController,
         "joint_to_pose",
         staticmethod(lambda arm: np.asarray(arm, dtype=np.float64)),
     )

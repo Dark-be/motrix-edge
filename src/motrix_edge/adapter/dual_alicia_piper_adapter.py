@@ -14,18 +14,12 @@
 
 """Alicia 主手 + Piper 从臂双臂机器人的 Edge 适配器。
 
-连接与观测布局和 ``DualPiperAdapter`` 相同，但该机器人当前只实现关节与夹爪动作；使用
-独立 adapter 类型，保留从臂 FK 位姿观测，同时避免错误声明 ``pose`` / ``pose_delta`` 下发能力。
+执行和观测能力继承 ``DualPiperAdapter``；保留独立类型作为现有部署入口。
 """
 
-from motrix_edge.adapter.base import ActionSpace
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 
 
 class DualAliciaPiperAdapter(DualPiperAdapter):
     NAME = "dual_alicia_piper"
     ADAPTER_TYPE = "dual_alicia_piper"
-    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.GRIPPER)
-    HAS_POSE_TARGET = False
-    POSE_FRAME = "flange"
-    DEPTH_CAMERAS = ("cam_head",)
