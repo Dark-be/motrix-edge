@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Derived from pinned official rm_65.urdf; see README.md. Kinematics only, no collision geometry. -->
+<mujoco model="rm65">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="Link1" pos="0 0 0.2405" quat="1 0 0 0">
+      <inertial pos="0.000941 0.007803 -0.10744" mass="1.51" fullinertia="0.002662223 0.002331685 0.001663712 -0.000026849 -0.000013775 -0.000078667"/>
+      <joint name="joint1" type="hinge" axis="0 0 1" limited="true" range="-3.106 3.106"/>
+      <body name="Link2" pos="0 0 0" quat="0.4999981633974476 0.499999999996626 -0.49999999999662764 0.5000018366025527">
+        <inertial pos="0.183722 0.000103 -0.001665" mass="1.653" fullinertia="0.001706953 0.014713776 0.014239805 -0.000006995 0.001809254 0.000006223"/>
+        <joint name="joint2" type="hinge" axis="0 0 1" limited="true" range="-2.2689 2.2689"/>
+        <body name="Link3" pos="0.256 0 0" quat="0.7071054825112363 0 0 0.7071080798594735">
+          <inertial pos="0.000029 -0.090105 0.004039" mass="0.726" fullinertia="0.001350874 0.000360021 0.001331598 0.000001069 -0.000000228 -0.000219904"/>
+          <joint name="joint3" type="hinge" axis="0 0 1" limited="true" range="-2.356 2.356"/>
+          <body name="Link4" pos="0 -0.21 0" quat="0.7071054825112363 0.7071080798594735 0 0">
+            <inertial pos="0.000007 -0.009486 -0.008041" mass="0.671" fullinertia="0.000690221 0.000552834 0.000425835 -0.000000865 -0.000000692 0.000016411"/>
+            <joint name="joint4" type="hinge" axis="0 0 1" limited="true" range="-3.106 3.106"/>
+            <body name="Link5" pos="0 0 0" quat="0.7071054825112363 -0.7071080798594735 0 0">
+              <inertial pos="0.000032 -0.083769 0.002326" mass="0.647" fullinertia="0.000834052 0.000281767 0.000821714 0.000000952 -0.000000257 -0.000111750"/>
+              <joint name="joint5" type="hinge" axis="0 0 1" limited="true" range="-2.234 2.234"/>
+              <body name="Link6" pos="0 -0.144 0" quat="0.7071054825112363 0.7071080798594735 0 0">
+                <inertial pos="-0.000569 0.00029 -0.010569" mass="0.104" fullinertia="3.043E-05 3.604E-05 5.52E-05 2.622E-09 2.199E-08 1.195E-08"/>
+                <joint name="joint6" type="hinge" axis="0 0 1" limited="true" range="-6.28 6.28"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

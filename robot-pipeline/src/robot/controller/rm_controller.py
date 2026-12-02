@@ -26,7 +26,7 @@
 ``RmController`` 组装三层并对齐 ``ArmController`` 接口：
 
 - ``set_joint`` = 逐帧 ``movej_canfd`` 透传（毫度 / 低跟随 / ``expand`` 恒 0；发后不管）；
-- ``movej`` = 一次规划到位（``reset`` 专用，满足「透传前先 MoveJ 到首点」纪律）；
+- ``movej`` = 独立的规划接口；机型常规控制与复位不使用该接口；
 - ``set_gripper`` = EG2 位置模式（0~1 → 1~1000 量化，**变化才发**，无反馈读取）；
 - ``emergency_stop`` = ``set_arm_stop``（**会触发急停闩**，仅显式急停路径使用）。
 
@@ -142,36 +142,56 @@ class RmArmChannel:
         # 不能用 deque 当前长度当下标——队列装满后长度恒为 maxlen，[len:] 恒为空）
         self._alarms: deque[str] = deque(maxlen=8)  # state:false 应答（控制器拒绝）
         self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
 
     # -- 生命周期 -----------------------------------------------------------
     def connect(self) -> None:
+        self.close()
         self._stop.clear()
         self._open()
-        threading.Thread(target=self._heartbeat_loop, name=f"{self.name}-heartbeat", daemon=True).start()
-        threading.Thread(target=self._read_loop, name=f"{self.name}-reader", daemon=True).start()
+        self._threads = [
+            threading.Thread(target=self._heartbeat_loop, name=f"{self.name}-heartbeat", daemon=True),
+            threading.Thread(target=self._read_loop, name=f"{self.name}-reader", daemon=True),
+        ]
+        for thread in self._threads:
+            thread.start()
 
     def _open(self) -> None:
         try:
             sock = socket.create_connection((self.host, self.port), timeout=3)
             sock.settimeout(1.0)
             with self.lock:
+                if self._stop.is_set():
+                    sock.close()
+                    return
                 self.sock = sock
-            self.healthy = True
-            self.last_error = None
+                self.healthy = True
+                self.last_error = None
         except OSError as exc:
             self.healthy = False
             self.last_error = f"connect {self.host}:{self.port}: {exc}"
 
     def close(self) -> None:
         self._stop.set()
+        self._drop_socket(self.sock)
+        for thread in self._threads:
+            thread.join(timeout=4)
+        if any(thread.is_alive() for thread in self._threads):
+            raise RuntimeError(f"{self.name}: communication threads did not stop")
+        self._threads.clear()
+
+    def _drop_socket(self, expected) -> None:
+        """Invalidate only the failed connection, never a newer replacement."""
         with self.lock:
+            if self.sock is not expected:
+                return
             sock, self.sock = self.sock, None
+            self.healthy = False
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
-        self.healthy = False
 
     # -- 读写 ---------------------------------------------------------------
     def send_json(self, obj: dict) -> None:
@@ -185,7 +205,7 @@ class RmArmChannel:
                 sock.sendall(data.encode("utf-8"))
             _trace("TX", data.strip())
         except OSError as exc:
-            self.healthy = False
+            self._drop_socket(sock)
             self.last_error = f"send: {exc}"
             raise RuntimeError(f"{self.name}: send failed ({exc})") from exc
 
@@ -200,7 +220,7 @@ class RmArmChannel:
         before = self._total
         self.send_json(obj)
         deadline = time.time() + timeout
-        while time.time() < deadline:
+        while time.time() < deadline and not self._stop.is_set() and self.sock is not None:
             fresh_n = self._total - before
             if fresh_n > 0:
                 for line in list(self.replies)[-fresh_n:]:
@@ -218,8 +238,12 @@ class RmArmChannel:
     # -- 内部线程 -----------------------------------------------------------
     def _read_loop(self) -> None:
         buf = b""
+        previous_sock = None
         while not self._stop.is_set():
             sock = self.sock
+            if sock is not previous_sock:
+                buf = b""
+                previous_sock = sock
             if sock is None:
                 time.sleep(0.1)
                 continue
@@ -228,15 +252,19 @@ class RmArmChannel:
             except socket.timeout:
                 continue
             except OSError:
-                if not self._stop.is_set():
-                    self.healthy = False
+                if not self._stop.is_set() and self.sock is sock:
                     self.last_error = "recv failed (connection lost)"
-                return
+                self._drop_socket(sock)
+                buf = b""
+                continue
             if not chunk:
-                if not self._stop.is_set():
-                    self.healthy = False
+                if not self._stop.is_set() and self.sock is sock:
                     self.last_error = "connection closed by peer"
-                return
+                self._drop_socket(sock)
+                buf = b""
+                continue
+            if self.sock is not sock:
+                continue
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
@@ -268,7 +296,9 @@ class RmArmChannel:
             else:
                 self.healthy = False
                 self.last_error = self.last_error or "heartbeat timeout"
-                time.sleep(backoff)
+                self._drop_socket(self.sock)
+                if self._stop.wait(backoff):
+                    return
                 backoff = min(8.0, backoff * 2)
                 if self.sock is None:
                     self._open()
@@ -291,22 +321,43 @@ class RmUdpMonitor:
         self.bound = False
         self._window: deque[float] = deque(maxlen=256)
         self._stop = threading.Event()
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        self.stop()
+        self._stop.clear()
+        with self.lock:
+            self.joint_rad = None
+            self.err = None
+            self.stamp = 0.0
+            self.rate = 0.0
+            self._window.clear()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("0.0.0.0", self.port))
-            sock.settimeout(1.0)
+            sock.settimeout(0.1)
         except OSError as exc:
+            sock.close()
             # 8089 被占（如 rm_driver 同跑）= 违反单写者纪律 → 启动期响亮失败，
             # 不做静默降级（无实时上报的"上线"是假 ready）
             raise RuntimeError(f"{self.name}: udp bind {self.port} failed: {exc}（rm 栈在跑则先关）") from exc
         self.bound = True
-        threading.Thread(target=self._loop, args=(sock,), name=f"{self.name}-rx", daemon=True).start()
+        self._sock = sock
+        self._thread = threading.Thread(target=self._loop, args=(sock,), name=f"{self.name}-rx", daemon=True)
+        self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        if self._sock is not None:
+            self._sock.close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            if self._thread.is_alive():
+                raise RuntimeError(f"{self.name}: UDP reader did not stop")
+        self._sock = None
+        self._thread = None
+        self.bound = False
 
     def _loop(self, sock) -> None:
         while not self._stop.is_set():

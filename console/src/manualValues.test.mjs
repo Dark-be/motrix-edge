@@ -12,7 +12,7 @@ test("manual arm groups preserve per-arm layout blocks", () => {
 
 test("online joint limits override the model and stay arm-scoped", () => {
     assert.deepEqual(manualJointLimit("single_rm_mobile", [[-0.5, 0.5]], 0), [-0.5, 0.5]);
-    assert.deepEqual(manualJointLimit("single_rm_mobile", undefined, 1), [-2.27, 2.27]);
+    assert.deepEqual(manualJointLimit("single_rm_mobile", undefined, 1), [-2.2689, 2.2689]);
     assert.equal(manualJointLimit("unknown", undefined, 0), null);
     assert.equal(manualJointLimit("single_rm_mobile", [[NaN, 1]], 0), null);
     assert.equal(manualJointLimit("single_rm_mobile", [], 0), null);

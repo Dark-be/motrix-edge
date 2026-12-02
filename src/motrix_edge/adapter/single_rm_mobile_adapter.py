@@ -19,10 +19,12 @@ from motrix_edge.adapter.http_shm_adapter import HttpShmAdapter
 # ---- 单臂布局（各动作空间按臂等长展开）----
 #   joint → 每臂 6 关节角（绝对目标）
 #   gripper → 每臂 1 夹爪（归一化 [0, 1]）
-# 无 pose 空间（机型 POSE=0，一期不提供位姿观测 / 位姿动作）。
+# pose / pose_delta 在机器人端通过 MotrixSim 逆解为关节目标。
 RM_ARM_NAMES = ("arm",)
 RM_ACTION_DIM_PER_ARM = {
     ActionSpace.JOINT.value: 6,
+    ActionSpace.POSE.value: 6,
+    ActionSpace.POSE_DELTA.value: 6,
     ActionSpace.GRIPPER.value: 1,
 }
 RM_ACTION_DIM = {space: per_arm for space, per_arm in RM_ACTION_DIM_PER_ARM.items()}
@@ -32,14 +34,12 @@ RM_HOME = {
     ActionSpace.JOINT.value: [0.0, -1.5708, 0.0, 0.0, 0.0, 0.0],
     ActionSpace.GRIPPER.value: [1.0] * RM_ACTION_DIM[ActionSpace.GRIPPER.value],  # 1 = 张开
 }
-# 关节软限位（弧度，逐关节 [min, max]，与 execute joint 段同序）——来源：RM65-BI 官方
-# URDF（rm_Lifting_robot_65B_jaw_description/urdf/rm65.urdf.xacro）；
-# Console 据此渲染手动滑块量程。
+# 标准 RM65 URDF 与既有硬件软限位的交集；Console 优先采用 discovery 的生效值。
 RM_JOINT_LIMITS = [
-    [-3.11, 3.11],
-    [-2.27, 2.27],
-    [-2.36, 2.36],
-    [-3.11, 3.11],
+    [-3.106, 3.106],
+    [-2.2689, 2.2689],
+    [-2.356, 2.356],
+    [-3.106, 3.106],
     [-2.23, 2.23],
     [-6.28, 6.28],
 ]
@@ -56,9 +56,14 @@ class SingleRmMobileAdapter(HttpShmAdapter):
     ACTION_DIM_PER_ARM = RM_ACTION_DIM_PER_ARM
     ACTION_SPACES = (
         ActionSpace.JOINT,
+        ActionSpace.POSE,
+        ActionSpace.POSE_DELTA,
         ActionSpace.GRIPPER,
     )
     ARM_NAMES = RM_ARM_NAMES
+    POSE_DIM_PER_ARM = 6
+    HAS_POSE_TARGET = True
+    POSE_FRAME = "flange"
     HOME = RM_HOME
     JOINT_LIMITS = RM_JOINT_LIMITS
     DEFAULT_ENABLED_ARMS = RM_ARM_NAMES

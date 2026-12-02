@@ -11,7 +11,7 @@
 # in compliance with the license file.
 
 """SingleRmMobileRobot 干跑单测（假 controller，全离线）：布局常量、限速下发、夹爪直跟、
-reset 特殊化（movej + 收敛 + 超时）、safe_stop 底盘兜底、健康降级路径、观测契约键。
+连续限速复位、safe_stop 底盘兜底、健康降级路径、观测契约键。
 """
 
 import numpy as np
@@ -100,11 +100,11 @@ def test_class_constants_and_adapter_mirror():
     assert SingleRmMobileRobot.ADAPTER_TYPE == "single_rm_mobile"
     assert SingleRmMobileRobot.SHM_NAME == "single_rm_mobile_obs"
     assert SingleRmMobileRobot.IMAGE_NAMES == ["cam_wrist"]
-    assert SingleRmMobileRobot.POSE == 0
+    assert SingleRmMobileRobot.POSE == 6
     assert (
         SingleRmMobileRobot.JOINT == 6 and SingleRmMobileRobot.GRIPPER == 1 and SingleRmMobileRobot.JOINTS_PER_ARM == 6
     )
-    assert set(SingleRmMobileRobot.ACTION_SPACES) == {"joint", "gripper"}
+    assert set(SingleRmMobileRobot.ACTION_SPACES) == {"joint", "pose", "pose_delta", "gripper"}
     assert RM_ACTION_DIM["joint"] == 6 and RM_ACTION_DIM["gripper"] == 1
     assert [tuple(row) for row in RM_JOINT_LIMITS] == [tuple(row) for row in SingleRmMobileRobot.JOINT_LIMITS_RAD]
 
@@ -164,7 +164,7 @@ def test_apply_action_clamps_to_vendor_limits_and_writes_back():
     robot, fake = _make_robot()
     action = np.asarray([2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 0.5])  # 各关节分别越过/未越限
     robot._apply_action(action)
-    expected = np.asarray([2.5, 2.27, 2.36, 2.5, 2.23, 2.5])
+    expected = np.asarray([2.5, 2.2689, 2.356, 2.5, 2.23, 2.5])
     assert np.allclose(action[:6], expected, atol=1e-9), "钳制后的真实下发值必须写回 action"
     assert np.allclose(fake.joint_sends[-1], expected, atol=1e-9)
     assert action[6] == pytest.approx(fake.get_gripper()), "夹爪段写回量化后的行程"
@@ -202,36 +202,52 @@ def test_step_clears_action_on_apply_failure():
     assert robot.action is None, "下发中断后不得把候选值宣称为已执行"
 
 
-# ---- reset 特殊化 ----------------------------------------------------------------
+# ---- 连续复位 --------------------------------------------------------------------
 
 
-def test_reset_moves_then_restores_streaming():
+def test_reset_sets_target_then_streams_from_feedback():
     robot, fake = _make_robot()
-    robot.RESET_SETTLE_S = 0
     fake.joint_rad = np.asarray([1.0, 1.0, 1.0, 1.0, 1.0, 1.0])  # 折叠位姿
+    robot.action = np.zeros(7)  # 旧指令不能成为复位起点
+    robot.teleop_enabled = True
+    robot.configure_control_hz(30)
     robot.reset()
-    assert fake.movej_calls, "reset 应走 movej 规划"
-    assert np.allclose(fake.movej_calls[0], INIT_JOINT, atol=1e-9)
+    assert not fake.movej_calls
+    assert not fake.joint_sends, "reset 只设目标，不直接发送机械臂运动"
+    assert fake.chassis_calls[-1] == "zero"
+    assert not robot.teleop_enabled
     assert robot.target_action is not None
     assert np.allclose(robot.target_action, INIT_JOINT + [1.0], atol=1e-9)
     assert robot.action is None  # 强制下一拍重读实测
+    previous = fake.joint_rad.copy()
+    for _ in range(100):
+        robot.step()
+        current = fake.joint_sends[-1]
+        assert np.max(np.abs(current - previous)) <= robot.step_rad + 1e-9
+        previous = current
+    assert np.allclose(previous, INIT_JOINT)
+    assert not fake.movej_calls
 
 
-def test_reset_timeout_raises():
-    robot, fake = _make_robot(joint_rad=np.asarray([1.0] * 6))  # 永不收敛
-    robot.RESET_SETTLE_S = 0
-    robot.RESET_TIMEOUT_S = 0.2
-    fake.movej = lambda joint, speed=0.2: {"command": "movej", "state": True}  # 只回执、不旅行
-    with pytest.raises(RuntimeError, match="not converged"):
-        robot.reset()
-
-
-def test_reset_no_reply_raises():
+def test_reset_base_stop_failure_does_not_start_arm():
     robot, fake = _make_robot()
-    robot.RESET_SETTLE_S = 0
-    fake.movej_reply = None
-    with pytest.raises(RuntimeError, match="no reply"):
+    fake.joy_once = lambda angular, linear: False
+    with pytest.raises(RuntimeError, match="unconfirmed"):
         robot.reset()
+    assert robot.target_action is None
+    assert not fake.movej_calls
+    assert not fake.joint_sends
+
+
+def test_reset_invalid_feedback_does_not_send():
+    robot, fake = _make_robot()
+    robot.reset()
+    fake.joint_rad[0] = np.nan
+    with pytest.raises(RuntimeError, match="non-finite"):
+        robot.step()
+    assert robot.action is None
+    assert robot.target_action is None
+    assert not fake.joint_sends
 
 
 # ---- safe_stop / 观测契约 ---------------------------------------------------------
@@ -251,7 +267,9 @@ def test_observation_keys_contract():
     robot, _ = _make_robot()
     keys = _robot_observation_keys(robot)
     assert keys[0] == "observations/qpos" and keys[1] == "action"
-    assert keys[2] == "observations/images/cam_wrist"
+    assert "observations/pose" in keys
+    assert "observations/pose_target" in keys
+    assert "observations/images/cam_wrist" in keys
     assert robot.state_vector_dim() == 7  # 6 关节 + 1 夹爪
 
 

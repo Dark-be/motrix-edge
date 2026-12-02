@@ -128,7 +128,7 @@ def test_absolute_default_rejected_and_config_gate():
 
 def test_pose_follow_refused_even_with_master():
     robot, _, _ = _make_robot()
-    # 本机型无 FK/IK：TELEOP_FOLLOW_SPACES 圈定 joint，resolve_teleop_follow 抛 ValueError
+    # RM FK/IK 不能用于 Alicia 主手：TELEOP_FOLLOW_SPACES 仍圈定 joint。
     with pytest.raises(ValueError, match="follow_space"):
         robot.enable_teleop("delta", follow_space="pose")
     assert robot.teleop_enabled is False

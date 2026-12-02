@@ -26,6 +26,11 @@ def test_mobile_base_and_arm_normalization():
     assert adapter.SHM_NAME == "single_rm_mobile_obs"
     assert adapter.ARM_NAMES == ("arm",)
     assert adapter.capabilities.executor_layouts["base"] == {"twist": 3}
+    assert adapter.capabilities.executor_layouts["arm/arm"]["pose"] == 6
+    assert adapter.capabilities.executor_layouts["arm/arm"]["pose_delta"] == 6
+    assert adapter.HAS_POSE_TARGET
+    pose = [{"executor": "arm/arm", "layout": "pose", "values": [0.1, 0.2, 0.3, 0, 0, 0]}]
+    assert adapter._normalize_action_group(pose, "execute") == pose
 
 
 def test_discovered_limits_are_runtime_values(monkeypatch):

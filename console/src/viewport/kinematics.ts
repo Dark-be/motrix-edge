@@ -65,33 +65,24 @@ export const PIPER_JOINT_LIMITS: readonly (readonly [number, number])[] = [
     [-1.7443, 1.7443],
 ];
 
-// ---- RM65-B（睿尔曼 single_rm_mobile 单臂） ---------------------------------------------
-//
-// 推导自厂商 URDF（rm-lifting-console/ros_ws/.../rm_Lifting_robot_65B_jaw_description）：
-// rm65.urdf.xacro（臂本体）+ platform.urdf.xacro 的 **安装固定关节 rpy=(π/2, π/2, 0)**
-// （臂斜装在升降平台顶，"旗杆"式：基座板竖直、J1 轴物理上是水平铰链）。
-//
-// 沿用 #111 的 URDF 推导参数；直接读取 qpos，安装旋转不改变硬件目标。
-// 本仓测试只验证数学变换和 profile 选择，不声称完成当前装配的真机验证。
-// 装配约束见 wiki/design/single_rm_mobile.md。
-
-/** RM65-B modified DH（URDF 纯推导，基座系 = 臂基座；安装角走 profile.baseRpy）。
- *  URDF X4/X6 各带 0.3 mm 的建模小量，四元组形式装不下，按亚毫米舍去。 */
+// ---- 标准 RM65：与 robot-pipeline/assets/robots/rm65/rm_65.urdf 同源。 ----
+// URDF 的 1.5708 在显示 DH 中近似为 π/2；回归测试直接读取原 URDF 校验误差。
+/** 标准 RM65 modified DH；臂自身基座系，不假设移动平台的安装角。 */
 export const RM65_DH: readonly DhRow[] = [
-    [0.0, 0.0, 0.2405, -Math.PI], // J1 腰回转；off 吸收 URDF link1 的 -π 安装扭角
+    [0.0, 0.0, 0.2405, 0.0], // J1
     [Math.PI / 2, 0.0, 0.0, Math.PI / 2], // J2 肩；URDF X2 = Ry(-π/2)·Rx(π/2) ≡ Rx(π/2)·Rz(π/2)
     [0.0, 0.256, 0.0, Math.PI / 2], // J3 肘；URDF X3 = Tx(0.256)·Rz(π/2)
     [Math.PI / 2, 0.0, 0.21, 0.0], // J4 腕摆；URDF X4 = Ty(-0.21)·Rx(π/2) ≡ Rx(π/2)·Tz(0.21)
     [-Math.PI / 2, 0.0, 0.0, 0.0], // J5 腕滚；URDF X5 = Rx(-π/2)
-    [Math.PI / 2, 0.0, 0.11203, 0.0], // J6 法兰；URDF X6 = Ty(-0.11203)·Rx(π/2) ≡ Rx(π/2)·Tz(0.11203)
+    [Math.PI / 2, 0.0, 0.144, 0.0], // J6 标准 Link6 法兰
 ];
 
 /** RM65 关节软限位回落表（弧度）——与 robot-pipeline `single_rm_mobile_robot.JOINT_LIMITS_RAD` 同源（固件口径）。 */
 export const RM65_JOINT_LIMITS: readonly (readonly [number, number])[] = [
-    [-3.11, 3.11],
-    [-2.27, 2.27],
-    [-2.36, 2.36],
-    [-3.11, 3.11],
+    [-3.106, 3.106],
+    [-2.2689, 2.2689],
+    [-2.356, 2.356],
+    [-3.106, 3.106],
     [-2.23, 2.23],
     [-6.28, 6.28],
 ];
@@ -111,12 +102,10 @@ export const ARM_PROFILES: readonly ArmProfile[] = [
     },
     {
         id: "single_rm_mobile",
-        label: "RM65-B",
+        label: "RM65",
         dh: RM65_DH,
         jointLimits: RM65_JOINT_LIMITS,
-        // 桅杆斜装（"旗杆"式）：全零 = 水平平伸、home = 竖直朝上
-        baseRpy: [Math.PI / 2, Math.PI / 2, 0],
-        // home 高 0.58 m（竖直）/ 平伸 0.82 m：机位取侧前方 45°，注视臂中部
+        // 标准基座系；机位取侧前方，安装变换需独立标定。
         camera: [0.95, 0.75, 0.55],
         target: [0, 0.3, 0],
     },
