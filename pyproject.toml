@@ -51,6 +51,7 @@ motrix-edge = "motrix_edge.__main__:main"
 # Robot Adapter 注册：entry point 名 = 适配器类型（adapter.type）。
 # 外部 SDK / 包同样在此 group 下注册自己的 RobotAdapter，核心无需改动。
 [project.entry-points."motrix_edge.adapters"]
+single_rm_mobile = "motrix_edge.adapter.single_rm_mobile_adapter:SingleRmMobileAdapter"
 test_robot = "motrix_edge.adapter.test_adapter:TestRobotAdapter"
 dual_piper = "motrix_edge.adapter.dual_piper_adapter:DualPiperAdapter"
 dual_alicia_piper = "motrix_edge.adapter.dual_alicia_piper_adapter:DualAliciaPiperAdapter"

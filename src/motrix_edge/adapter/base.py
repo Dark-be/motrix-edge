@@ -194,6 +194,7 @@ class RobotCapabilities:
     # 新字段只追加在原有位置参数之后，避免旧调用方的位置参数静默错绑。
     action_dims: dict[str, int] = field(default_factory=dict)  # 各动作空间维度
     pose_frame: str = "unknown"  # 位姿动作与观测共用的坐标系；无位姿时为 unknown
+    executor_layouts: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @property
     def image_names(self) -> list[str]:

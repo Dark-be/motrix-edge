@@ -7,8 +7,8 @@
 -   **executor 动作组**：新调用方使用 `actions[]`，每项用 `executor + layout + values` 明确目标设备与形状；
 -   **legacy 平面动作**：现有调用方继续使用 `action + layout + arms`，语义与安全边界保持不变。
 
-动作组把作用域提升为可扩展的执行器命名空间：当前落地 `arm/<name>`；`base` + `twist` 保留为
-底盘扩展点，未实现底盘驱动的机器人必须明确拒绝，不能静默降级。
+动作组把作用域提升为可扩展的执行器命名空间：机械臂使用 `arm/<name>`；
+[single_rm_mobile](./single_rm_mobile.md) 实现 `base` + `twist`，未实现底盘驱动的机器人明确拒绝。
 
 legacy 平面动作包含三个正交轴：
 
@@ -58,19 +58,20 @@ Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真
 }
 ```
 
-| 字段       | 必填 | 说明                                                                         |
-| ---------- | ---- | ---------------------------------------------------------------------------- |
-| `actions`  | 是   | 非空动作列表；同一 executor 在组内不得重复                                   |
-| `executor` | 是   | 当前支持 `arm/<state_arms 名>`；`base` 为预留执行器                          |
-| `layout`   | 是   | 该 executor 自己的值布局；机械臂沿用下方 layout 词表，`twist` 为底盘预留布局 |
-| `values`   | 是   | 该 executor 的值，维度由 executor 与 layout 共同决定                         |
+| 字段       | 必填 | 说明                                                           |
+| ---------- | ---- | -------------------------------------------------------------- |
+| `actions`  | 是   | 非空动作列表；同一 executor 在组内不得重复                     |
+| `executor` | 是   | `arm/<state_arms 名>`；支持底盘的机型另提供 `base`             |
+| `layout`   | 是   | 该 executor 自己的值布局；机械臂沿用下方词表，底盘使用 `twist` |
+| `values`   | 是   | 该 executor 的值，维度由 executor 与 layout 共同决定           |
 
 动作组先完整解析并校验全部项目，再作为**一条队列命令**进入控制线程。所有机械臂项目先在内存中
 合成最终目标，再经提交守卫一次写入；任一项目失败时整组不产生副作用。`execute` 只在整组提交后结束
 遥操作。Edge adapter 还必须校验机械臂 executor 属于 `enabled_arms`，不能绕过部署配置。
 
 当前机械臂 executor 把每项等价映射为 `layout=<item.layout>, arms=[<name>]` 后进入同一个写入内核。
-底盘 executor 的注册与 `twist=[vx, vy, wz]` 三维契约仅占位；当前机器人收到 `base` 时返回 422。
+底盘采用 `twist=[vx, vy, wz]`，差速机型拒绝非零 vy；具体限速与超时见机型设计。
+原子性仅指完整校验及内存目标提交，不承诺跨设备物理原子执行。未实现底盘的机型收到 base 返回 422。
 
 `actions` 与 legacy 的 `action/layout/arms` 互斥，避免一条请求出现两套来源。
 

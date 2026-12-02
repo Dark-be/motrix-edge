@@ -268,6 +268,7 @@ def adapter_details() -> list[dict]:
                         for name, segments in adapter.action_layouts().items()
                     ],
                     "state_arms": list(adapter.ARM_NAMES),
+                    "executor_layouts": caps.executor_layouts,
                     "observation_keys": caps.observation_keys,
                     "image_names": caps.image_names,
                     "capabilities": {c.value: ok for c, ok in caps.capabilities.items()},

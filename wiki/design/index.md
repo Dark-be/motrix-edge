@@ -8,6 +8,8 @@
 
 ## 索引
 
+-   [Single RM Mobile](./single_rm_mobile.md)
+
 -   [边缘节点架构总览](./motrix_edge_architecture.md)（导航入口：分层 / 数据流 / 分包索引）
 -   [节点生命周期（node）](./motrix_edge_node.md)
 -   [机器人适配器（adapter）](./motrix_edge_adapter.md)

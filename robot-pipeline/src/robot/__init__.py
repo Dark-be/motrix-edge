@@ -32,6 +32,7 @@ import importlib
 # 注册表：机器人类型名 -> (模块路径, 类名)
 # 懒加载：仅当 get_robot() 选中该类型时才 import 对应模块。
 ROBOT_REGISTRY = {
+    "single_rm_mobile_robot": ("robot.single_rm_mobile_robot", "SingleRmMobileRobot"),
     "test_robot": ("robot.test_robot", "TestRobot"),  # 虚拟（无硬件，离线联调）
     "dual_piper_robot": ("robot.dual_piper_robot", "DualPiperRobot"),  # Piper 主手 + 从手 + 3 相机
     "dual_alicia_piper_robot": (

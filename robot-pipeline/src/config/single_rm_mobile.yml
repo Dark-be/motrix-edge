@@ -1,0 +1,51 @@
+# ⚠️ 本文件是**示例配置**（随包分发、只读、不含现场值）：实际运行配置在 <根>/config/——
+#   <根> = $MOTRIX_ROBOT_PIPELINE_DIR，未设置时回落 <cwd>/motrix-robot-pipeline。
+# 机型设计见 wiki/design/single_rm_mobile.md；真机启用前需独立验收。
+INFO_LEVEL: INFO # DEBUG, INFO, ERROR
+
+# 服务器监听地址（命令行 --host/--port 可覆盖）
+server:
+  host: 0.0.0.0
+  port: 8090
+
+# 机器人控制配置（睿尔曼单臂 + WATER 差速底盘，直连协议；不包含升降）
+robot:
+  name: single_rm_mobile_001
+  type: single_rm_mobile_robot # ROBOT_REGISTRY 键（get_robot 按此自动匹配）
+  # 唯一关节限速（rad/s）：官方上限 joint1-2 = 180°/s ≈ 3.14 rad/s；
+  # **起步 1.5（≈86°/s）**——冒烟验证的速率带，真机稳定后可按平台实测上调
+  max_joint_speed_rad_s: 1.5
+  init_joint: [0, -1.5708, 0, 0, 0, 0] # 初始关节角（rad）：竖直朝上（RM 常规 home）
+  init_gripper: [1] # 初始夹爪开合（1 = 张开）
+  # 硬件接线（**值必填**：缺失 / 畸形 → 构造即报错；代码不内置现场值，也不放占位值）
+  base:
+    max_linear_m_s: 0.1
+    max_angular_rad_s: 0.2
+    command_timeout_s: 0.3
+  ports:
+    arm: "" # 机械臂 TCP JSON（RealMan 协议；直连，不经 rm_driver）
+    udp: "8089" # 实时上报本机监听端口（控制器侧持久化推送，200Hz）
+    chassis: "" # 底盘 WATER API 速度控制（需验证底盘硬件失联停车）
+  cameras: # 相机（键 = IMAGE_NAMES 的相机名）：腕部 RealSense，按序列号指定
+    cam_wrist: "" # D435 序列号：现场填写；留空 → 启动报错
+
+# 多频运行时：控制、状态、逐相机采集独立调度。RM65 走 30Hz 透传（官方建议周期 ≤20ms
+# 亦可行，起步保守 33ms；状态流与 UDP 上报同源 200Hz，落盘取观测拍）
+streams:
+  enabled: true
+  control_hz: 30
+  follower_state_hz: 30
+  motor:
+    enabled: false # rm 直连协议暂不提供逐关节力矩流（TCP 查询型，不适配 30Hz）
+  recording:
+    buffer_seconds: 1.0
+  cameras:
+    profiles:
+      cam_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+
+# 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
+collector:
+  type: act_mcap
+  save_dir: ./data/single_rm_mobile
+  jpeg_quality: 90
+  image_format: jpeg
