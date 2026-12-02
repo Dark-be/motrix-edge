@@ -32,6 +32,8 @@ export function useAdapterInfo(): AdapterInfo {
             setCurrent(effective);
             setError(null);
         } catch (e) {
+            setList(null);
+            setCurrent(null);
             setError(errMsg(e));
         }
     }, [api]);
