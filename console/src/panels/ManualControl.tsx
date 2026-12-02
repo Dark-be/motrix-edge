@@ -4,7 +4,7 @@ import { useEdge, type ChunkTrajectory } from "../edge";
 import { useAdapterInfo } from "../hooks/useAdapterInfo";
 import { Badge, Button, Card, Segmented, Switch } from "../components/ui";
 import { splitByArms } from "../viewport/kinematics";
-import { manualJointLimit, parseManualValue } from "../manualValues";
+import { armActions, manualJointLimit, parseManualValue } from "../manualValues";
 
 /** 可直控的动作空间（`robot execute` 的 `layout` 词表；本页只实现这四种显示方式）。 */
 const SPACES = [
@@ -217,7 +217,9 @@ export function ManualControl() {
 
     const onSend = () => {
         if (!pieces || !api || blocked) return;
-        void run(`robot execute ${pieces.layout}`, () => api.robotExecute(pieces.flat, pieces.layout));
+        void run(`robot execute ${pieces.layout}`, () =>
+            api.robotExecuteActions(armActions(pieces.flat, arms, pieces.layout))
+        );
     };
 
     const usesPoseStep = space === "pose" || space === "pose_delta";

@@ -24,3 +24,17 @@ export function parseManualValue(text: string, min: number, max: number): number
 export function manualExecuteParams(action: number[], layout?: string) {
     return layout ? { action, layout } : { action };
 }
+
+export function armActions(flat: number[], arms: string[], layout: string) {
+    if (
+        !arms.length ||
+        arms.some((a) => !a) ||
+        new Set(arms).size !== arms.length ||
+        flat.length % arms.length ||
+        !flat.length
+    ) {
+        throw new Error("Cannot resolve arm action groups");
+    }
+    const width = flat.length / arms.length;
+    return arms.map((arm, i) => ({ executor: `arm/${arm}`, layout, values: flat.slice(i * width, (i + 1) * width) }));
+}

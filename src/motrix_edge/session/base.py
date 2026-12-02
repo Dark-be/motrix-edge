@@ -34,14 +34,14 @@ from motrix_edge.command import (
     handle_capture_meta,
     ok_result,
     parse_bool,
-    parse_execute_params,
     parse_teleop_follow,
     parse_teleop_mode,
 )
+from motrix_edge.command.execution import execute_action
 from motrix_edge.errors import ErrorCode
 from motrix_edge.frame import FrameManager
 from motrix_edge.utils.capture_meta import CaptureMetaStore
-from motrix_edge.utils.data_handler import debug_print, round_floats
+from motrix_edge.utils.data_handler import debug_print
 
 
 def _noop_command_source():
@@ -194,19 +194,16 @@ class BaseSession:
         if self._reject_expired_control(cmd, "action"):
             return
         try:
-            action, layout, arms = parse_execute_params(cmd.params, source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL))
-            self.adapter.execute(action, layout=layout, arms=arms)
+            data = execute_action(
+                self.adapter, cmd.params, source=cmd.meta.get(META_SOURCE, SOURCE_INTERNAL), allow_base=False
+            )
         except ValueError as exc:
             self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
             return
         except Exception as exc:  # noqa: BLE001 SDK HTTP / 连接失败不得终止会话
             self._reply_upstream_error(cmd, "execute", exc)
             return
-        effective_layout = self.adapter.DEFAULT_LAYOUT if layout is None else layout
-        data = {"state": "ready", "action": round_floats(action), "layout": effective_layout}
-        if arms is not None:
-            data["arms"] = arms
-        self._reply(cmd, ok_result(**data))
+        self._reply(cmd, ok_result(state="ready", **data))
 
     def _set_teleop(self, cmd, state: str = "ready") -> None:
         """robot teleop：解析 enabled（+ 可选 mode）→ ``adapter.set_teleop``（遥操作 / 人工接管）。

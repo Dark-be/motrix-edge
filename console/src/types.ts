@@ -197,6 +197,7 @@ export interface AdapterConfig {
 
 // ==== /v1/adapters/current（当前 adapter 实际生效能力）====
 export interface AdapterEffectiveConfig {
+    executor_layouts?: Record<string, Record<string, number>>;
     /** 实际生效的关节限位（rad），按启用臂名索引。 */
     joint_limits?: Record<string, number[][]>;
     adapter: { name: string | null; type: string | null };

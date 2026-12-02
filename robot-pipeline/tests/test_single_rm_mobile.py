@@ -82,6 +82,22 @@ def test_discover_reports_effective_joint_limits(robot):
     assert response.json()["robot"]["joint_limits"] == {"arm": [[-0.5, 0.5]] * 6}
 
 
+def test_group_deadline_reaches_control_queue(robot, monkeypatch):
+    import time
+
+    from env.base_env import CommandDeadlineExceeded
+
+    env = BaseEnv(robot)
+    queued = []
+    monkeypatch.setattr(env, "_queue_motion", lambda *args, **kwargs: queued.append(kwargs))
+    actions = [{"executor": "base", "layout": "twist", "values": [0.05, 0, 0]}]
+    with pytest.raises(CommandDeadlineExceeded):
+        env.robot_execute_actions(actions, expires_at=time.time() - 1)
+    assert queued == []
+    env.robot_execute_actions(actions, expires_at=time.time() + 0.2)
+    assert 0 < queued[0]["timeout"] <= 0.2
+
+
 def base(values=(0.05, 0, 0.1)):
     return {"executor": "base", "layout": "twist", "values": list(values)}
 

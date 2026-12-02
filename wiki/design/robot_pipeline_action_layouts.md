@@ -10,6 +10,15 @@
 动作组把作用域提升为可扩展的执行器命名空间：机械臂使用 `arm/<name>`；
 [single_rm_mobile](./single_rm_mobile.md) 实现 `base` + `twist`，未实现底盘驱动的机器人明确拒绝。
 
+Edge `robot/execute` 命令入口同样接受 `params.actions`，READY 与会话内下发共享解析逻辑，
+交由 adapter 的 `execute_actions` 校验、转发；Console 手动臂按 `arm/<name>` 分组。
+动作组不能混入旧 `action/layout/arms/qpos` 字段。
+
+经 Edge 下发的 base 命令必须带 `expires_at`（Unix 秒，剩余有效期不超过 0.5 秒）；非零底盘
+速度仅允许 READY。期限透传至机器人进程，并转换成控制队列的单调时钟提交期限，不在中途
+续期。Console 发出时使用 0.25 秒；浏览器、Edge 与机器人主机需时钟同步，过期或明显时钟偏差
+按失败处理，不自动重试非零速度。该提交期限与底盘目标的看门狗有效期是不同的约束。
+
 legacy 平面动作包含三个正交轴：
 
 | 轴         | 字段     | 取值                                                                              | 回答的问题                             |
