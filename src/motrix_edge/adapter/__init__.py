@@ -139,6 +139,7 @@ def _robot_from_mapping(robot: dict) -> DiscoveredRobot:
         type=str(robot.get(FIELD_TYPE, "")),
         endpoint=robot.get(FIELD_ENDPOINT) or None,
         shm_name=robot.get(FIELD_SHM_NAME) or None,
+        joint_limits=robot.get("joint_limits"),
         observation_keys=(
             [str(key) for key in robot[FIELD_OBSERVATION_KEYS]]
             if isinstance(robot.get(FIELD_OBSERVATION_KEYS), list)
@@ -191,6 +192,8 @@ def get_adapter(
         adapter_kwargs["pose_frame"] = discovered.pose_frame
     if discovered.tcp_offset is not None:
         adapter_kwargs["tcp_offset"] = discovered.tcp_offset
+    if discovered.joint_limits is not None and discovered.joint_limits != {}:
+        adapter_kwargs["joint_limits"] = discovered.joint_limits
     adapter = adapter_cls(**adapter_kwargs)
     if required_capability is not None and not adapter.capabilities.supports(required_capability):
         raise ValueError(

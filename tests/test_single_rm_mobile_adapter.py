@@ -28,6 +28,33 @@ def test_mobile_base_and_arm_normalization():
     assert adapter.capabilities.executor_layouts["base"] == {"twist": 3}
 
 
+def test_discovered_limits_are_runtime_values(monkeypatch):
+    import motrix_edge.adapter as registry
+    from motrix_edge.node import EdgeNode
+
+    limits = {"arm": [[-0.5, 0.5]] * 6}
+    discovered = registry._robot_from_mapping({"type": "single_rm_mobile", "joint_limits": limits})
+
+    class Entry:
+        def load(self):
+            return SingleRmMobileAdapter
+
+    monkeypatch.setattr(registry, "_entry_points", lambda: {"single_rm_mobile": Entry()})
+    adapter = registry.get_adapter(discovered)
+    node = EdgeNode({"adapter": {"host": "127.0.0.1", "port": 8090}})
+    node.adapter = adapter
+    assert node.adapter_config_effective()["joint_limits"] == limits
+    assert adapter.JOINT_LIMITS != limits["arm"]
+
+
+@pytest.mark.parametrize(
+    "limits", [{"other": [[-1, 1]] * 6}, {"arm": [[-1, 1]]}, {"arm": [[0, 0]] * 6}, {"arm": [[0, float("inf")]] * 6}]
+)
+def test_invalid_discovered_limits_rejected(limits):
+    with pytest.raises(ValueError):
+        SingleRmMobileAdapter(joint_limits=limits)
+
+
 @pytest.mark.parametrize("values", [[0, 1, 0], [1, 0, 0], [0, 0], [0, 0, float("inf")]])
 def test_mobile_base_rejects_invalid_twist(values):
     with pytest.raises(ValueError):

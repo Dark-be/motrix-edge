@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useEdge, type ChunkTrajectory } from "../edge";
 import { useAdapterInfo } from "../hooks/useAdapterInfo";
 import { Badge, Button, Card, Segmented, Switch } from "../components/ui";
-import { jointLimit, splitByArms } from "../viewport/kinematics";
+import { splitByArms } from "../viewport/kinematics";
+import { manualJointLimit, parseManualValue } from "../manualValues";
 
 /** 可直控的动作空间（`robot execute` 的 `layout` 词表；本页只实现这四种显示方式）。 */
 const SPACES = [
@@ -18,10 +19,15 @@ type Space = (typeof SPACES)[number]["value"];
 /** 位姿 / 位姿增量的点按步长（米或弧度，按当前维度语义解释）。 */
 const POSE_STEPS = ["0.05", "0.01", "0.005"] as const;
 
-/** 每臂每段的量程与步长（joint 用关节限位；pose 用工作空间近似范围）。 */
-function rangeFor(space: Space, index: number): { min: number; max: number; step: number } {
+/** 每臂每段的量程与步长（joint 优先用机型上报限位，缺省回落**当前机型**的内置表；pose 用工作空间近似范围）。 */
+function rangeFor(
+    space: Space,
+    index: number,
+    rmLimits: number[][] | null | undefined,
+    robotType: string | null | undefined
+): { min: number; max: number; step: number } {
     if (space === "joint") {
-        const [min, max] = jointLimit(index);
+        const [min, max] = manualJointLimit(robotType, rmLimits ?? undefined, index) ?? [0, 0];
         return { min, max, step: 0.001 };
     }
     if (space === "gripper") return { min: 0, max: 1, step: 0.01 };
@@ -41,6 +47,55 @@ const LABELS: Record<Space, string[]> = {
 
 const fmt = (v: number) => v.toFixed(3);
 
+/** 滑块行右侧的数值：点击变输入框（Enter/失焦提交，Esc 取消；自动钳到量程、保留 3 位小数）。 */
+function EditableValue({
+    value,
+    min,
+    max,
+    onCommit,
+}: {
+    value: number;
+    min: number;
+    max: number;
+    onCommit: (v: number) => void;
+}) {
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState("");
+    const commit = () => {
+        const v = parseManualValue(draft, min, max);
+        if (v !== null) onCommit(v);
+        setEditing(false);
+    };
+    if (editing) {
+        return (
+            <input
+                autoFocus
+                inputMode="decimal"
+                className="w-12 shrink-0 rounded border border-accent bg-slate-950 px-0.5 text-right font-mono text-[11px] text-ink"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={commit}
+                onKeyDown={(e) => {
+                    if (e.key === "Enter") commit();
+                    if (e.key === "Escape") setEditing(false);
+                }}
+            />
+        );
+    }
+    return (
+        <span
+            className="tnum w-12 shrink-0 cursor-text text-right font-mono text-[11px] text-ink hover:text-accent"
+            title="点击输入精确值"
+            onClick={() => {
+                setDraft(fmt(value));
+                setEditing(true);
+            }}
+        >
+            {fmt(value)}
+        </span>
+    );
+}
+
 /**
  * 手动操作面板：**编辑目标 → 点 SEND 才下发**（编辑过程不发任何指令）。
  *
@@ -55,6 +110,8 @@ export function ManualControl() {
     const armNames = arms.length > 0 ? arms : [""];
     const armCount = armNames.length;
     const available = details?.capabilities?.action_spaces ?? null;
+    /** 机型 profile：joint 限位回落表随机型（capabilities 未上报时用）。 */
+    const robotType = current?.adapter.type;
 
     const [space, setSpace] = useState<Space>("joint");
     const [poseStep, setPoseStep] = useState<(typeof POSE_STEPS)[number]>("0.01");
@@ -139,7 +196,18 @@ export function ManualControl() {
         setTrajectory(chunk);
     }, [pieces, space, setManualTarget, setTrajectory]);
 
-    const blocked = !hasLease
+    const invalidJointTarget =
+        space === "joint" &&
+        armNames.some((arm, ai) =>
+            Array.from({ length: dimPerArm }, (_, i) => {
+                const limit = manualJointLimit(robotType, current?.joint_limits?.[arm], i);
+                const value = targets?.[ai]?.[i];
+                return !limit || value === undefined || !Number.isFinite(value) || value < limit[0] || value > limit[1];
+            }).some(Boolean)
+        );
+    const blocked = invalidJointTarget
+        ? "目标超出生效限位或限位未知"
+        : !hasLease
         ? "需租约"
         : nodeState === "idle"
         ? "节点未就绪"
@@ -148,7 +216,7 @@ export function ManualControl() {
         : null;
 
     const onSend = () => {
-        if (!pieces || !api) return;
+        if (!pieces || !api || blocked) return;
         void run(`robot execute ${pieces.layout}`, () => api.robotExecute(pieces.flat, pieces.layout));
     };
 
@@ -221,10 +289,10 @@ export function ManualControl() {
                                     {arm || `arm${armIndex}`}
                                 </span>
                                 {Array.from({ length: dimPerArm }, (_, index) => {
-                                    const range = rangeFor(space, index);
+                                    const range = rangeFor(space, index, current?.joint_limits?.[arm], robotType);
                                     const value = targets[armIndex]?.[index] ?? 0;
                                     return (
-                                        <label key={index} className="flex items-center gap-2">
+                                        <div key={index} className="flex items-center gap-2">
                                             <span className="w-6 shrink-0 font-mono text-[10px] text-faint">
                                                 {LABELS[space][index] ?? `v${index}`}
                                             </span>
@@ -275,16 +343,19 @@ export function ManualControl() {
                                                             updateTarget(armIndex, index, Number(e.target.value))
                                                         }
                                                     />
-                                                    <span className="tnum w-12 shrink-0 text-right font-mono text-[11px] text-ink">
-                                                        {fmt(value)}
-                                                    </span>
+                                                    <EditableValue
+                                                        value={value}
+                                                        min={range.min}
+                                                        max={range.max}
+                                                        onCommit={(v) => updateTarget(armIndex, index, v)}
+                                                    />
                                                 </>
                                             )}
-                                        </label>
+                                        </div>
                                     );
                                 })}
                                 {includeGripper && canIncludeGripper && (
-                                    <label className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2">
                                         <span className="w-6 shrink-0 font-mono text-[10px] text-faint">g</span>
                                         <input
                                             type="range"
@@ -302,10 +373,19 @@ export function ManualControl() {
                                                 });
                                             }}
                                         />
-                                        <span className="tnum w-12 shrink-0 text-right font-mono text-[11px] text-ink">
-                                            {fmt(grippers?.[armIndex] ?? 0)}
-                                        </span>
-                                    </label>
+                                        <EditableValue
+                                            value={grippers?.[armIndex] ?? 0}
+                                            min={0}
+                                            max={1}
+                                            onCommit={(v) => {
+                                                setGrippers((prev) => {
+                                                    const copy = [...(prev ?? new Array(armCount).fill(0))];
+                                                    copy[armIndex] = v;
+                                                    return copy;
+                                                });
+                                            }}
+                                        />
+                                    </div>
                                 )}
                             </div>
                         ))}

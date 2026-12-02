@@ -114,6 +114,7 @@ class HttpShmAdapter(RobotAdapter):
         observation_keys: list[str] | None = None,
         pose_frame: str | None = None,
         tcp_offset: dict[str, list[float]] | None = None,
+        joint_limits: dict[str, list[list[float]]] | None = None,
     ):
         """中间件实例：身份与连接参数由 discover 赋予，缺省回退类常量。
 
@@ -128,6 +129,21 @@ class HttpShmAdapter(RobotAdapter):
           配置（启用臂 / 相机）。
         """
         super().__init__(name=name, endpoint=endpoint, shm_name=shm_name)
+        self.joint_limits = {}
+        if joint_limits is not None:
+            if not isinstance(joint_limits, dict):
+                raise ValueError("joint_limits must be a mapping by arm")
+            for arm, rows in joint_limits.items():
+                limits = np.asarray(rows, dtype=float)
+                dim = self.ACTION_DIM_PER_ARM.get("joint", 0)
+                if (
+                    arm not in self.ARM_NAMES
+                    or limits.shape != (dim, 2)
+                    or not np.all(np.isfinite(limits))
+                    or not np.all(limits[:, 0] < limits[:, 1])
+                ):
+                    raise ValueError(f"invalid joint_limits for arm {arm!r}")
+                self.joint_limits[arm] = limits.tolist()
         self.name = name or self.NAME
         # 能力：类级常量（自包含，不随 discover 传输）；基类 __init__ 已初始化
         # enabled_arms / 各空间维度（action_dims）/ _home / images

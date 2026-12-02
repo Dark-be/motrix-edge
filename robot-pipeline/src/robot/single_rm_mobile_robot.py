@@ -306,6 +306,10 @@ class SingleRmMobileRobot(BaseRobot):
         layouts = {name: sum(dim for _, dim in segments) for name, segments in self.action_layouts().items()}
         return {"arm/arm": layouts, "base": {"twist": 3}}
 
+    def joint_limits(self):
+        """Publish configured arm limits, not the adapter's static mirror."""
+        return {"arm": self._joint_limits.tolist()}
+
     def connect(self):
         try:
             self._connect_devices()

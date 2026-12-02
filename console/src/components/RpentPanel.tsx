@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { EdgeApi } from "../api";
+import { useEdge } from "../edge";
 import { errMsg, type RpentEnvelope, type RpentInfoResponse } from "../types";
 import { Badge, Button, Card, Disclosure, ErrorText, Field, FieldGrid } from "./ui";
 
@@ -79,7 +80,13 @@ export function RpentPanel({
     const [camera, setCamera] = useState("");
     const [u, setU] = useState("0.5");
     const [v, setV] = useState("0.5");
-    const [arm, setArm] = useState<"left" | "right">("left");
+    // 指向臂：选项随 adapter 实际臂名（单臂 = "arm"）；未连接回落双臂名（kwargs 模板的口径）
+    const { arms } = useEdge();
+    const armOptions = arms.length > 0 ? arms : ["left", "right"];
+    const [arm, setArm] = useState("left");
+    useEffect(() => {
+        setArm((cur) => (armOptions.includes(cur) ? cur : armOptions[0] ?? cur));
+    }, [armOptions.join(",")]);
     const [position, setPosition] = useState<RpentEnvelope | null>(null);
     const [posBusy, setPosBusy] = useState(false);
     const [posError, setPosError] = useState<string | null>(null);
@@ -344,13 +351,16 @@ export function RpentPanel({
                                 <select
                                     id="rpent-look-arm"
                                     value={arm}
-                                    onChange={(e) => setArm(e.target.value === "right" ? "right" : "left")}
+                                    onChange={(e) => setArm(e.target.value)}
                                     disabled={!canQuery || posBusy}
                                     className={`${inputCls} w-full disabled:opacity-50`}
                                     aria-label="指向臂"
                                 >
-                                    <option value="left">left</option>
-                                    <option value="right">right</option>
+                                    {(arms.length > 0 ? arms : ["left", "right"]).map((name) => (
+                                        <option key={name} value={name}>
+                                            {name}
+                                        </option>
+                                    ))}
                                 </select>
                             </label>
                             <Button

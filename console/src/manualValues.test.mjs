@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { manualJointLimit, parseManualValue, manualExecuteParams } from "./manualValues.ts";
+
+test("online joint limits override the model and stay arm-scoped", () => {
+    assert.deepEqual(manualJointLimit("single_rm_mobile", [[-0.5, 0.5]], 0), [-0.5, 0.5]);
+    assert.deepEqual(manualJointLimit("single_rm_mobile", undefined, 1), [-2.27, 2.27]);
+    assert.equal(manualJointLimit("unknown", undefined, 0), null);
+    assert.equal(manualJointLimit("single_rm_mobile", [[NaN, 1]], 0), null);
+    assert.equal(manualJointLimit("single_rm_mobile", [], 0), null);
+});
+test("precise input rejects blank/non-finite text and clamps to the active range", () => {
+    for (const text of ["", " ", "NaN", "Infinity", "abc"]) assert.equal(parseManualValue(text, -1, 1), null);
+    assert.equal(parseManualValue("2", -1, 1), 1);
+    assert.equal(parseManualValue("-0.12345", -1, 1), -0.123);
+});
+test("manual execute uses the current action contract, not legacy qpos", () => {
+    assert.deepEqual(manualExecuteParams([1, 2], "joint"), { action: [1, 2], layout: "joint" });
+});
