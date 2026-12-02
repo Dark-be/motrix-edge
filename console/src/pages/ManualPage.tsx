@@ -1,6 +1,7 @@
 import { CameraRail } from "../layout/CameraRail";
 import { PageLayout } from "../layout/PageLayout";
 import { ManualControl } from "../panels/ManualControl";
+import { BaseControl } from "../panels/BaseControl";
 import { ObservationCard } from "../panels/ObservationCard";
 import { SessionHooks } from "../panels/SessionHooks";
 import { StatusStrip } from "../shell/StatusStrip";
@@ -30,6 +31,7 @@ export function ManualPage() {
                 left={
                     <>
                         <ManualControl />
+                        <BaseControl />
                         <SessionHooks />
                     </>
                 }
