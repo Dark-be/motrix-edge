@@ -13,12 +13,11 @@
 # in compliance with the license file.
 
 import time
-from multiprocessing import Event, Process, shared_memory
+from multiprocessing import Event, Process, Value, shared_memory
 
 import numpy as np
 from utils.data_handler import debug_print
 
-from .alicia_controller import AliciaController
 from .arm_controller import ArmController
 
 
@@ -38,6 +37,7 @@ class AliciaTeachController(ArmController):
 
         self.collect_process = None
         self.stop_event = Event()
+        self.sample_time = Value("d", 0.0)
 
         # 共享内存随 connect() 获取、disconnect() 释放（不在构造时创建）：
         # robot 构造 / connect 之间任何一步抛异常时，不会在 /dev/shm 留下无人清理的残段。
@@ -62,9 +62,10 @@ class AliciaTeachController(ArmController):
             self.shared_array = np.ndarray((13,), dtype=np.float32, buffer=self.shm.buf)
 
         self.stop_event.clear()  # 断开后重连 / 失败后重试
+        self.sample_time.value = 0.0
         self.collect_process = Process(
             target=collect_alicia,
-            args=(self.shm_name, self.name, self.port, self.collect_frequency_hz, self.stop_event),
+            args=(self.shm_name, self.name, self.port, self.collect_frequency_hz, self.stop_event, self.sample_time),
         )
         try:
             self.collect_process.start()
@@ -87,6 +88,24 @@ class AliciaTeachController(ArmController):
         data = self.shared_array.copy()
 
         return {"joint": data[:6], "gripper": data[6], "pose": data[7:13]}
+
+    def read_sample(self, *, max_age_s=0.3):
+        """Read one coherent sample; unstarted/stalled producer is not a stationary master."""
+        if self.shared_array is None:
+            raise RuntimeError("Alicia master is not connected")
+        lock = self.sample_time.get_lock()
+        if not lock.acquire(timeout=0.01):
+            raise RuntimeError("Alicia master sample lock timed out")
+        try:
+            timestamp = self.sample_time.value
+            data = self.shared_array.copy()
+        finally:
+            lock.release()
+        if timestamp <= 0 or time.monotonic() - timestamp > max_age_s:
+            raise RuntimeError("Alicia master sample is stale")
+        if self.collect_process is None or not self.collect_process.is_alive():
+            raise RuntimeError("Alicia master reader exited")
+        return {"joint": data[:6], "gripper": data[6]}
 
     def disconnect(self):
         """断开：释放共享内存 + 停止采集子进程（幂等，重复调用安全）。"""
@@ -111,7 +130,9 @@ class AliciaTeachController(ArmController):
         self.collect_process = None
 
 
-def collect_alicia(shm_name, name, port, hz, stop_event):
+def collect_alicia(shm_name, name, port, hz, stop_event, sample_time):
+    from .alicia_controller import AliciaController
+
     alicia = None
     shm = shared_memory.SharedMemory(name=shm_name)
     try:
@@ -123,7 +144,9 @@ def collect_alicia(shm_name, name, port, hz, stop_event):
 
             data = alicia._get_state()  # 获取数据
             shared = data["joint"].tolist() + [data["gripper"]] + [0, 0, 0, 0, 0, 0]  # joint(6) + gripper(1) + eef(6)
-            np.ndarray((13,), dtype=np.float32, buffer=shm.buf)[:] = shared
+            with sample_time.get_lock():
+                np.ndarray((13,), dtype=np.float32, buffer=shm.buf)[:] = shared
+                sample_time.value = time.monotonic()
 
             frame_time = time.monotonic() - start_time
             if frame_time < 1 / hz:

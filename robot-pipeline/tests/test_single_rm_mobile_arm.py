@@ -24,7 +24,7 @@ CONFIG = {
     "init_joint": INIT_JOINT,
     "init_gripper": [1.0],
     "max_joint_speed_rad_s": 1.5,
-    "ports": {"arm": "192.168.10.18:8080", "udp": "8089", "chassis": "192.168.10.10:31001"},
+    "ports": {"arm": "192.168.10.18:8080", "udp": "8089", "chassis": "192.168.10.10:31001", "master": "/dev/ttyUSB0"},
     "cameras": {"cam_wrist": "346522073029"},
 }
 
@@ -258,20 +258,18 @@ def test_observation_keys_contract():
 # ---- 遥操作守卫（无主手 / 不支持空间须抛错拒答而非假成功） ----
 
 
-def test_enable_teleop_refused_without_master():
+def test_enable_teleop_defaults_to_delta():
     robot, _ = _make_robot()
-    assert SingleRmMobileRobot.HAS_TELEOP_MASTER is False
-    # 必须抛 ValueError（env 命令环把它记 rejected 并回传前端；返回 False 会被记成 applied）
-    with pytest.raises(ValueError, match="no master controller"):
-        robot.enable_teleop("delta")
-    assert robot.teleop_enabled is False
+    assert SingleRmMobileRobot.HAS_TELEOP_MASTER is True
+    assert robot.enable_teleop()
+    assert robot.teleop_mode == "delta"
 
 
 def test_enable_teleop_refuses_pose_follow_space():
-    # rm 无 FK/IK：TELEOP_FOLLOW_SPACES 圈定 joint。本机型无主手，master 守卫先触发
+    # Alicia 主手只允许关节跟随。
     assert SingleRmMobileRobot.TELEOP_FOLLOW_SPACES == (SingleRmMobileRobot.TELEOP_FOLLOW_JOINT,)
     robot, _ = _make_robot()
-    with pytest.raises(ValueError, match="no master controller"):
+    with pytest.raises(ValueError, match="follow_space"):
         robot.enable_teleop("delta", follow_space="pose")
     assert robot.teleop_enabled is False
 
