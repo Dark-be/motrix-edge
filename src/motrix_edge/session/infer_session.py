@@ -613,6 +613,21 @@ class InferSession(BaseSession):
             caps = getattr(adapter, "capabilities", None)
             camera_names = list(getattr(caps, "image_names", None) or [])
         action_dim = getattr(adapter, "action_dim", None)
+        # Remote input selection must fail closed; output remains the session contract.
+        bind_output = getattr(self.policy, "bind_output", None)
+        if callable(bind_output):
+            state_width = getattr(adapter, "state_dim_per_arm", None)
+            bind(
+                action_dim=action_dim,
+                camera_names=camera_names or None,
+                arm_names=list(getattr(adapter, "enabled_arms", ()) or ()),
+                state_dim_per_arm=state_width() if callable(state_width) else None,
+            )
+            parse_layout = getattr(adapter, "parse_layout", None)
+            if callable(parse_layout):
+                width = sum(dim for _, dim in parse_layout(self.output_layout))
+                bind_output(width * (len(self.output_arms) if self.output_arms else 1))
+            return
         try:
             bind(action_dim=action_dim, camera_names=camera_names or None)
             debug_print(
@@ -1030,6 +1045,9 @@ class InferSession(BaseSession):
                 continue
             action = self.rtc.infer(obs)
             if action is None:
+                if getattr(self.policy, "waiting_for_observation", False):
+                    time.sleep(self.step_interval)
+                    continue
                 return None
             accepted = self._rollout_policy_action(action)
             if accepted is False:

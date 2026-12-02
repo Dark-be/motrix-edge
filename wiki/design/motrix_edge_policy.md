@@ -142,9 +142,11 @@ server → client: {"actions": [horizon, dim], ...}      # 附带 state / policy
 运行时 adapter 能力校验布局、臂名与动作宽度。缺省 `output_layout=joint+gripper`，`output_arms`
 缺省为当前启用的全部臂。
 
-策略层不提供 `arm_map`、关节/夹爪 offset 或另一套动作重排。相机训练名仍使用各策略已有的相机
+LeRobot Remote 的 `arm_map` 仅选择输入状态及其服务端特征名；输出仍须显式使用 `output_arms`，
+不会根据输入映射暗中改变动作作用域。策略层不提供关节/夹爪 offset 或另一套动作重排。相机训练名使用各策略的相机
 rename 配置；机械零位和执行偏置属于机器人标定，模型输出变换属于模型服务，避免 Edge 在下发前形成
 第二套不可自描述的运动学语义。
+
 -   **每帧自包含**（服务端**无会话状态**）：`websocket_policy_server` 连接后先发一次 metadata，
     之后循环「收一帧 obs → `policy.infer(obs)` → 回 `actions` + `server_timing`」。所以
     state / 每个相机的图像 / prompt 都**逐帧携带**，没有 lerobot 那种握手声明。
@@ -321,6 +323,28 @@ connect()  →  Ready(Empty)                     # 服务端据此重置会话�
 
 `infer rollout` / `robot execute` 在下发动作前还会自查**回执有效期**（`deadline_exceeded`）：提交方
 已超时放弃 → **丢弃动作**（真机不动）+ 回执 504，计数见 status `dropped_actions`。
+
+## LeRobot Remote（Zenoh v1）
+
+`lerobot-remote` 与 `lerobot-act` 并列注册，不替换 gRPC 协议。安装 `lerobot` extra 后，
+使用 `endpoint`、`deployment`、`semantics` 发现唯一就绪实例并准入；模型与特征尺寸由服务端声明。
+协议实现固定自归档旧 dev 的 vendored 子集，Edge 不加载模型。相机通过 `camera_map`
+（Edge 名 → 服务端特征名）或唯一短名匹配，状态通过 `arm_map` 选择启用臂的等宽状态块。
+`observation_layout=qpos+qpos_err` 要求机器人直接提供误差，不由 Edge 推导。
+
+历史模型的观测在每个 RTC 控制 tick 采样，按服务端帧数和 stride 形成不可变请求快照；
+支持 padding 的服务端可立即推理，否则等待完整窗口。重置清空历史并推进远端 generation。
+历史图像使用 JPEG。预热只完成准入，不向机器人下发动作；断开必须能取消在飞请求。
+动作块仍交给当前 RTC 管理，最终通过 `output_layout` / `output_arms` 下发，不恢复旧 offset。
+服务端采样周期与 Edge 消费频率独立配置，操作者需核对训练和执行节奏。
+
+旧配置迁移时将 `action_layout` 改为 `output_layout`，显式声明 `output_arms`；
+存在 `joint_offsets` / `gripper_offsets` 的旧配置不能直接运行，须先将补偿移入标定或模型服务。
+不随默认预设绑定历史真机地址、模型制品或补偿参数。
+
+安装使用 `uv sync --extra lerobot`。连接与发现超时、实例固定、Zenoh 配置文件可在 YAML
+静态配置 `handshake_timeout_s`、`action_timeout_s`、`instance`、`zenoh_mode`、
+`zenoh_config_path`。当前 Edge 只支持 `mode=chunk, chunk_merge=append`。
 
 ## 相关文档
 

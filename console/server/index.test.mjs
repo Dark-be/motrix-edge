@@ -41,7 +41,7 @@ test("built-in policy presets are used when the runtime directory is absent", ()
         loadPolicyPresets(missing)
             .map((preset) => preset.id)
             .sort(),
-        ["lerobot-act-default", "openpi-default"]
+        ["lerobot-act-default", "lerobot-remote-default", "openpi-default"]
     );
 });
 

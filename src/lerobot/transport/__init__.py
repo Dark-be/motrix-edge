@@ -18,3 +18,27 @@ gRPC transport for lerobot async inference（vendored 裁剪版）。
 需要时 ``from lerobot.transport.services_pb2_grpc import AsyncInferenceStub``
 （该模块顶层才 import grpc）。
 """
+
+from .zenoh import (
+    BoundedQueryable,
+    BoundedSubscriber,
+    PendingQuery,
+    PresenceEvent,
+    PresenceToken,
+    QueryCancelled,
+    TransportError,
+    ZenohConfig,
+    ZenohTransport,
+)
+
+__all__ = [
+    "BoundedQueryable",
+    "BoundedSubscriber",
+    "PendingQuery",
+    "PresenceEvent",
+    "PresenceToken",
+    "QueryCancelled",
+    "TransportError",
+    "ZenohConfig",
+    "ZenohTransport",
+]

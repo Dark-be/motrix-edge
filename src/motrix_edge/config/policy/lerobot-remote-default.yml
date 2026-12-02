@@ -1,0 +1,16 @@
+preset:
+  id: lerobot-remote-default
+  label: LeRobot Remote (configure deployment before use)
+
+policy:
+  type: lerobot-remote
+  endpoint: tcp/127.0.0.1:7447
+  # Required: use the deployment and semantics advertised by your server.
+  output_layout: joint+gripper
+  infer_freq: 10
+  warmup_required: true
+  observation_layout: qpos
+  mode: chunk
+  chunk_merge: append
+  encoding: jpeg
+  jpeg_quality: 90

@@ -25,3 +25,6 @@ Vendored, trimmed subset of `lerobot` (Apache-2.0, HuggingFace Inc.).
 pickle 往返依赖 ``lerobot.*`` 模块路径，故以同名顶层包提供（位于 ``src/lerobot``，
 dev/可编辑安装下 ``src`` 在 sys.path，``import lerobot`` 即可用）。
 """
+
+# Remote protocol subset restored from archive-dev-20261201; no model/runtime engines.
+__version__ = "0.6.2"

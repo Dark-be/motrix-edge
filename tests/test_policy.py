@@ -39,7 +39,7 @@ def test_checked_in_presets_pass_real_backend_schema():
     from motrix_edge.command import set_policy_config
 
     files = sorted(_PRESET_DIR.glob("*.yml"))
-    assert len(files) == 2
+    assert len(files) == 3
     for path in files:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         policy = dict(document["policy"])

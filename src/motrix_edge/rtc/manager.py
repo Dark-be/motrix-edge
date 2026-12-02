@@ -413,6 +413,12 @@ class RTCManager:
         # 兜底校准块长上限 H：策略不一定声明块长（openpi 官方 metadata 无 action_horizon），
         # 按**首次实测块长**收敛（一次，幂等；见 ``calibrate``）——放在最前，让首个 rollout
         # 就用校准后的 H / P / E / S，而不是先跑一块短块的降级切分。
+        prepare = getattr(self._policy, "prepare_observation", None)
+        if callable(prepare):
+            observation = prepare(observation)
+        ready = getattr(self._policy, "observation_ready", None)
+        if callable(ready) and not ready(observation):
+            return None
         self.calibrate(getattr(self._policy, "observed_chunk_len", None))
         if not self.enabled:
             return self._infer_direct(observation)

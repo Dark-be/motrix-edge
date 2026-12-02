@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 
 KEY_OBS_QPOS = "observations/qpos"
+KEY_OBS_QPOS_ERR = "observations/qpos_err"
 KEY_OBS_IMAGE_PREFIX = "observations/images/"
 
 

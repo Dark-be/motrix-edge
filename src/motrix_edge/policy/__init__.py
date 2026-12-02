@@ -32,6 +32,7 @@ import importlib
 POLICY_REGISTRY = {
     "openpi": ("motrix_edge.policy.openpi.client", "OpenPIClient"),
     "lerobot-act": ("motrix_edge.policy.lerobot_act.client", "LerobotActClient"),
+    "lerobot-remote": ("motrix_edge.policy.lerobot_remote.client", "LerobotRemoteClient"),
 }
 
 # 策略配置项（**静态声明**：每个策略有自己的独立配置项——prompt / 模型路径 / 设备 / 块长…）。
@@ -138,6 +139,128 @@ POLICY_COMMON_CONFIG_ITEMS: list[dict] = [
 ]
 
 POLICY_CONFIG_ITEMS: dict[str, list[dict]] = {
+    "lerobot-remote": [
+        {
+            "key": "arm_map",
+            "label": "arm_map",
+            "type": "string_map",
+            "runtime": False,
+            "default": None,
+            "help": "Edge 名称到服务端特征名；仅影响输入观测。",
+        },
+        {
+            "key": "camera_map",
+            "label": "camera_map",
+            "type": "string_map",
+            "runtime": False,
+            "default": None,
+            "help": "Edge 名称到服务端特征名；仅影响输入观测。",
+        },
+        {
+            "key": "endpoint",
+            "label": "Zenoh endpoint",
+            "type": "text",
+            "runtime": False,
+            "group": "endpoint",
+            "default": "tcp/127.0.0.1:7447",
+        },
+        {
+            "key": "task",
+            "label": "任务指令 task",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "multiline": True,
+            "default": None,
+            "placeholder": "如：依次按下三个按钮",
+            "help": "语言条件 LeRobot 策略的动作指令；进入会话时固化，空值仅适用于非语言策略。",
+        },
+        {
+            "key": "deployment",
+            "label": "服务端部署名 deployment",
+            "type": "text",
+            "required": True,
+            "runtime": False,
+            "default": None,
+            "placeholder": "如 press_three_buttons",
+            "help": "lerobot-policy-server 的 deployment 名（服务端 server.yaml 的 `deployment`），"
+            "发现阶段据此选中实例；**会话内改需退出重进**",
+        },
+        {
+            "key": "semantics",
+            "label": "动作语义 semantics",
+            "type": "text",
+            "required": True,
+            "runtime": False,
+            "default": None,
+            "placeholder": "如 piper-joint-abs-7d-v1",
+            "help": "端与服务端约定的动作单位/顺序标识，必须与服务端逐字一致（admission 校验）；**会话内改需退出重进**",
+        },
+        {
+            "key": "observation_layout",
+            "label": "状态输入布局 observation_layout",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "default": "qpos",
+            "options": ["qpos", "qpos+qpos_err"],
+            "placeholder": "qpos | qpos+qpos_err",
+            "help": "state 向量布局：qpos = 关节/夹爪实测值（维度须等于服务端声明）；"
+            "qpos+qpos_err 追加机器人提供的目标误差。Edge 不计算 qpos_err；**会话内改需退出重进**",
+        },
+        {
+            "key": "mode",
+            "label": "执行模式 mode",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "default": "chunk",
+            "options": ["chunk"],
+            "help": "执行模式：chunk = 端侧按块执行（块缓存/切分/预取由 edge RTC 负责）；"
+            "RTC 模式需要服务端声明对应能力，暂时只开放 chunk；**会话内改需退出重进**",
+        },
+        {
+            "key": "chunk_merge",
+            "label": "块拼接 chunk_merge",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "default": "append",
+            "options": ["append"],
+            "help": "服务端整块返回，端侧 RTC 按绝对步号自行对齐；仅支持 append。",
+        },
+        {
+            "key": "encoding",
+            "label": "图像编码 encoding",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "default": "raw",
+            "options": ["raw", "jpeg"],
+            "help": "raw = 无损 RGB（默认，与训练输入一致）；jpeg 省带宽但有压缩损失；**会话内改需退出重进**",
+        },
+        {
+            "key": "jpeg_quality",
+            "label": "JPEG 质量 jpeg_quality",
+            "type": "int",
+            "required": False,
+            "runtime": False,
+            "default": 90,
+            "min": 1,
+            "max": 100,
+            "help": "encoding=jpeg 时的质量（1-100）；**会话内改需退出重进**",
+        },
+        {
+            "key": "expected_artifact",
+            "label": "固定模型制品 expected_artifact",
+            "type": "text",
+            "required": False,
+            "runtime": False,
+            "default": None,
+            "placeholder": "可选：制品指纹",
+            "help": "可选。填了就把会话钉在指定模型/处理器制品上（admission 校验指纹）；留空 = 接受当前部署",
+        },
+    ],
     "openpi": [
         {
             "key": "prompt",
@@ -215,10 +338,13 @@ def policy_config_items(policy_type: str) -> list[dict]:
 
     未知策略类型 → 仅端点项 + 公共项（无策略自身项）。
     """
-    return [
+    items = [
         dict(item)
-        for item in POLICY_ENDPOINT_CONFIG_ITEMS + POLICY_COMMON_CONFIG_ITEMS + POLICY_CONFIG_ITEMS.get(policy_type, [])
+        for item in ([] if policy_type == "lerobot-remote" else POLICY_ENDPOINT_CONFIG_ITEMS)
+        + POLICY_COMMON_CONFIG_ITEMS
+        + POLICY_CONFIG_ITEMS.get(policy_type, [])
     ]
+    return sorted(items, key=lambda item: item.get("group") != "endpoint")
 
 
 def policy_config_keys(policy_type: str) -> set[str]:
@@ -242,7 +368,7 @@ def policy_features(policy_type: str) -> dict:
     return {
         "requires_prompt": "prompt" in required,
         "requires_model_path": "pretrained_name_or_path" in required,
-        "lerobot": "pretrained_name_or_path" in {item["key"] for item in items},
+        "lerobot": policy_type in {"lerobot-act", "lerobot-remote"},
     }
 
 

@@ -140,6 +140,20 @@ def _coerce_policy_config_value(key: str, item: dict, raw):
         return value
     if kind == "bool":
         return parse_bool(raw)
+    if kind == "string_map":
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{key} must be a JSON object") from exc
+        if not isinstance(raw, dict) or any(
+            not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip() for k, v in raw.items()
+        ):
+            raise ValueError(f"{key} must map nonempty strings to nonempty strings")
+        value = {k.strip(): v.strip() for k, v in raw.items()}
+        if len(value) != len(raw):
+            raise ValueError(f"{key} contains duplicate normalized names")
+        return value
     if kind == "string_list":
         if isinstance(raw, str):
             try:

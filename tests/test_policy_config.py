@@ -65,6 +65,10 @@ def test_items_are_endpoint_first_then_common_then_policy(schema_policy):
 def test_endpoint_items_lead_every_policy_schema():
     """端点项（host / port）排在**每个**注册策略清单的最前两项（策略都连 TCP 端点）。"""
     for policy_type in policy_pkg.POLICY_REGISTRY:
+        if policy_type == "lerobot-remote":
+            assert policy_config_items(policy_type)[0]["key"] == "endpoint"
+            assert "host" not in {item["key"] for item in policy_config_items(policy_type)}
+            continue
         assert [item["key"] for item in policy_config_items(policy_type)][:2] == ["host", "port"]
 
 

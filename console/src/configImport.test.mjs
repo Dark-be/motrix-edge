@@ -60,6 +60,13 @@ test("every checked-in preset has metadata and is accepted as one policy config"
         { key: "rtc", label: "RTC", type: "rtc", required: true },
     ];
     const configItems = {
+        "lerobot-remote": [
+            ...common,
+            ...["endpoint", "deployment", "semantics", "observation_layout", "mode", "chunk_merge", "encoding"].map(
+                (key) => ({ key, label: key, type: "text" })
+            ),
+            { key: "jpeg_quality", label: "Quality", type: "int" },
+        ],
         openpi: [
             { key: "host", label: "Host", type: "text" },
             { key: "port", label: "Port", type: "int" },
@@ -85,7 +92,7 @@ test("every checked-in preset has metadata and is accepted as one policy config"
     }));
     const ids = new Set();
     const files = readdirSync(presetDir).filter((name) => name.endsWith(".yml"));
-    assert.equal(files.length, 2);
+    assert.equal(files.length, 3);
 
     for (const file of files) {
         const source = readFileSync(new URL(file, presetDir), "utf8");
@@ -98,6 +105,12 @@ test("every checked-in preset has metadata and is accepted as one policy config"
         const parsed = parsePolicyImport(source, policyRefs);
         assert.equal(parsed.policyType, document.policy.type);
         assert.equal(typeof parsed.draft.output_layout, "string");
+        if (parsed.policyType === "lerobot-remote") {
+            assert.equal(document.policy.endpoint, "tcp/127.0.0.1:7447");
+            assert.equal(document.policy.deployment, undefined);
+            assert.equal(document.policy.semantics, undefined);
+            continue;
+        }
         assert.deepEqual(JSON.parse(parsed.draft.output_arms), document.policy.output_arms);
         const rtc = JSON.parse(parsed.draft.rtc);
         assert.equal(rtc.enabled, true);
