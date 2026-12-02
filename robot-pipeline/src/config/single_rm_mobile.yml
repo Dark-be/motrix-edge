@@ -17,12 +17,16 @@ robot:
   max_joint_speed_rad_s: 1.5
   init_joint: [0, -1.5708, 0, 0, 0, 0] # 初始关节角（rad）：竖直朝上（RM 常规 home）
   init_gripper: [1] # 初始夹爪开合（1 = 张开）
+  # 标准装配固定包含 Alicia 主手，连接成功不代表自动开启跟随。
+  teleop:
+    allow_absolute: false # 默认 delta；完成方向与零位标定前禁止打开 absolute
   # 硬件接线（**值必填**：缺失 / 畸形 → 构造即报错；代码不内置现场值，也不放占位值）
   base:
     max_linear_m_s: 0.1
     max_angular_rad_s: 0.2
     command_timeout_s: 0.3
   ports:
+    master: "" # Alicia 主手串口，必填；推荐 /dev/serial/by-id/ 稳定路径
     arm: "" # 机械臂 TCP JSON（RealMan 协议；直连，不经 rm_driver）
     udp: "8089" # 实时上报本机监听端口（控制器侧持久化推送，200Hz）
     chassis: "" # 底盘 WATER API 速度控制（需验证底盘硬件失联停车）

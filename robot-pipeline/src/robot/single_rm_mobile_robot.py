@@ -23,6 +23,7 @@ from utils.data_handler import debug_print
 
 from motrix_edge.adapter.base_twist import normalize_base_twist
 from robot.base_robot import BaseRobot, CameraReadError
+from robot.controller.alicia_input import AliciaJointInput
 from robot.controller.base_velocity import BaseVelocity
 from robot.controller.rm_controller import RmController
 from robot.sensor.realsense_sensor import RealsenseSensor
@@ -62,8 +63,8 @@ class SingleRmMobileRobot(BaseRobot):
     DEPTH_CAMERAS: tuple[str, ...] = tuple(IMAGE_NAMES)  # D435 具备深度硬件能力（经 streams 相机 profile 启用）
     SHM_NAME = "single_rm_mobile_obs"
     # 硬件接线（值必填、只在配置里给：robot.ports / robot.cameras）
-    PORT_ROLES = ("arm", "udp", "chassis")
-    PORT_KINDS = {"arm": "tcp-json", "udp": "udp-listen", "chassis": "tcp"}
+    PORT_ROLES = ("arm", "udp", "chassis", "master")
+    PORT_KINDS = {"arm": "tcp-json", "udp": "udp-listen", "chassis": "tcp", "master": "serial"}
 
     ARM_NAMES = ("arm",)
     ARM_CONTROLLERS = {"arm": "arm"}  # 臂名 -> 执行控制器
@@ -79,8 +80,8 @@ class SingleRmMobileRobot(BaseRobot):
         BaseRobot.ACTION_SPACE_GRIPPER,
     )
 
-    # 本机型无主手，遥操作明确拒绝。
-    HAS_TELEOP_MASTER = False
+    # 标准装配固定包含 Alicia 主手；是否跟随由遥操作开关决定。
+    HAS_TELEOP_MASTER = True
 
     # 关节软限位（弧度，逐关节 [min, max]）——RM65-BI 官方 URDF
     # （rm_Lifting_robot_65B_jaw_description/urdf/rm65.urdf.xacro）。execute 目标与每拍透传值
@@ -113,6 +114,17 @@ class SingleRmMobileRobot(BaseRobot):
         )
         config.setdefault("init_gripper", [1.0])  # 1 = 张开
         super().__init__(config)
+        teleop = config.get("teleop", {})
+        if not isinstance(teleop, dict):
+            raise ValueError("robot.teleop must be a mapping")
+        if "master" in teleop:
+            raise ValueError("robot.teleop.master is removed; Alicia is required, configure robot.ports.master")
+        allow_absolute = teleop.get("allow_absolute", False)
+        if not isinstance(allow_absolute, bool):
+            raise ValueError("robot.teleop.allow_absolute must be boolean")
+        self._allow_absolute_teleop = allow_absolute
+        self._master_input = AliciaJointInput()
+        self._master_gripper = None
         # 关节软限位：配置覆盖（robot.joint_limits_rad，可按现场收窄）或类常量（厂商 URDF）
         raw_limits = config.get("joint_limits_rad")
         limits = np.asarray(raw_limits if raw_limits is not None else self.JOINT_LIMITS_RAD, dtype=np.float64).reshape(
@@ -152,6 +164,9 @@ class SingleRmMobileRobot(BaseRobot):
             )
         }
         self.sensors: dict = {name: RealsenseSensor(name) for name in self.IMAGE_NAMES}
+        from robot.controller.alicia_teach_controller import AliciaTeachController
+
+        self.controllers["master"] = AliciaTeachController("master")
 
         config = self.robot_config.get("base", {})
         if not isinstance(config, dict) or set(config) - {"max_linear_m_s", "max_angular_rad_s", "command_timeout_s"}:
@@ -209,6 +224,8 @@ class SingleRmMobileRobot(BaseRobot):
 
     def _connect_devices(self):
         """连接 RM 协议通道与腕部 D435；底盘看门狗由 connect 启动。"""
+        self._master_input.reset()
+        self.controllers["master"].connect(port=self.ports["master"], collect_frequency_hz=30.0)
         self._controller.connect()
         debug_print(self.name, "Setup rm controller done", "INFO")
         for name in self.IMAGE_NAMES:
@@ -232,16 +249,40 @@ class SingleRmMobileRobot(BaseRobot):
         self.ready = False
         self._disconnect_components(("controllers", self.controllers), ("sensors", self.sensors))
 
-    # ---- 遥操作（本机型无主手：一律拒答）----------------------------------------
+    # ---- Alicia 主手（只提供输入；映射仍归 BaseRobot）---------------------
     def enable_teleop(self, mode=None, follow_space=None, follow_axes=None):
-        """本机型无主手：遥操作一律拒答。
+        """默认选择 delta；absolute 需要显式配置放行。
 
         ``ValueError`` → env 命令环记 rejected、原因回传前端；**不能返回 False**——那会被
         记成 applied，UI 显示遥操作已开而从臂目标纹丝不动。
         """
-        if not self.HAS_TELEOP_MASTER:
-            raise ValueError(f"{self.name}: teleop unavailable (no master controller configured)")
-        return super().enable_teleop(mode, follow_space=follow_space, follow_axes=follow_axes)
+        requested = self.TELEOP_MODE_DELTA if mode is None else mode
+        if requested == self.TELEOP_MODE_ABSOLUTE and not self._allow_absolute_teleop:
+            raise ValueError("absolute teleop requires calibrated mapping and robot.teleop.allow_absolute=true")
+        self.resolve_teleop_follow(follow_space, follow_axes)
+        if requested not in self.TELEOP_MODES:
+            raise ValueError("invalid teleop mode")
+        self.safe_stop()
+        return super().enable_teleop(requested, follow_space=follow_space, follow_axes=follow_axes)
+
+    def disable_teleop(self):
+        super().disable_teleop()
+        if hasattr(self, "_master_input"):
+            self._master_input.reset()
+            self._master_gripper = None
+
+    def _get_teleop_target(self):
+        # The controller reads joint + gripper under one lock and verifies producer freshness.
+        sample = self.controllers["master"].read_sample(max_age_s=0.3)
+        gripper = float(sample["gripper"])
+        if not np.isfinite(gripper) or not 0 <= gripper <= 1:
+            raise RuntimeError("invalid Alicia master gripper")
+        joint = self._master_input.update(sample["joint"])
+        self._master_gripper = None if joint is None else np.asarray([gripper])
+        return joint
+
+    def _get_teleop_gripper(self):
+        return self._master_gripper
 
     def get_observation_frame(self, name: str) -> dict:
         """读取相机本拍帧——彩色恒有，深度仅在开启时有（同一次 ``get_information()`` 同拍同源）。"""

@@ -63,7 +63,7 @@ class FakeController:
 def robot():
     r = SingleRmMobileRobot(
         {
-            "ports": {"arm": "localhost:8080", "udp": "8089", "chassis": "localhost:31001"},
+            "ports": {"arm": "localhost:8080", "udp": "8089", "chassis": "localhost:31001", "master": "/dev/ttyUSB0"},
             "cameras": {"cam_wrist": "fake"},
         }
     )
