@@ -33,6 +33,8 @@
 **协议（与 RPent ``rpent/utils/rpc/http_rpc.py`` 对称）**
 
 - 单端点 ``POST /call``，请求体 ``{"method", "args", "kwargs", "session_id"}``；
+- 握手：``env.get_env_meta`` 声明 ``protocol = {name: motrix-edge-rpent, major: 1, minor: 0}``
+  与六项 ``capabilities``；写命令带 ``command_id``，回执带终态 ``command_status``；
 - 响应**始终 HTTP 200**：``{"ok": true, "result": ...}`` / ``{"ok": false, "error", "traceback"}``
   （本服务额外带 ``kind`` 便于分类：``lease`` / ``state`` / ``argument`` / ``unsupported`` /
   ``unknown_method`` / ``internal``）；
@@ -54,6 +56,7 @@
 | ``env.set_gripper``                               | ``adapter.rollout(joint)``（基座取关节段目标，其余维不变） |
 | ``env.recover_joint_posture``                     | 关节回 home（``HOME["joint"]``）+ 保持夹爪 |
 | ``env.step`` / ``env.chunk_step``                 | 逐帧 ``adapter.rollout(...)``（按控制频率节奏） |
+| ``env.get_command_result``                        | ``command_id`` 终态回执（幂等缓存 / 对账）      |
 | ``env.get_task_language``                         | 推理会话的 prompt（无会话 → ``None``）       |
 
 **租约**：观测方法与写方法须持有 Edge 级活跃租约（与 ``/v1/commands`` / ``/v1/preview`` 同规则）。

@@ -491,6 +491,15 @@ def test_healthz_and_self_description_are_lease_free():
     assert "env.set_joint_positions" in service.methods
     meta = service.call("env.get_env_meta")
     assert meta["explicit_reset_only"] is True  # RPent dual_franka client 的硬要求
+    assert meta["protocol"] == {"name": "motrix-edge-rpent", "major": 1, "minor": 0}
+    assert set(meta["capabilities"]) == {
+        "command.idempotency",
+        "command.reconciliation",
+        "control.lease",
+        "motion.arrival_receipt",
+        "observation.atomic",
+        "reset.explicit",
+    }
     assert meta["action_dim"] == 14 and meta["arms"] == ["left", "right"]
     assert meta["agent_observation"]["inline_cameras"] == ["cam_head"]  # 进模型上下文的相机
     assert meta["pose_convention"] == "xyz_rpy" and meta["gripper_range"] == [0.0, 1.0]
@@ -541,6 +550,12 @@ def test_observation_returns_states_and_ndarray_frames(env):
     assert np.allclose(obs["states"], rpent_state())  # RPent 的 wrapped_state_vector（每臂 7）
     # ``qpos`` = 状态向量（每臂「关节 6 + 夹爪 1」）——与 RPent 布局同构
     assert np.allclose(obs["qpos"], rpent_state()) and obs["arms"] == ["left", "right"]
+    assert isinstance(obs["observation_id"], str) and obs["observation_id"]
+    assert isinstance(obs["captured_at_s"], float)
+    assert isinstance(obs["robot_state"], dict) and np.allclose(
+        obs["robot_state"]["wrapped_state_vector"], rpent_state()
+    )
+    assert isinstance(obs["camera_meta"], dict) and obs["camera_meta"]["cameras"] == {"cam_head": [640, 480]}
     frames = obs["raw_camera_frames"]
     assert obs["images"] == ["cam_head"] and set(frames) == {"cam_head"}
     frame = frames["cam_head"]
@@ -777,6 +792,40 @@ def test_set_gripper_only_changes_gripper(env, monkeypatch):
     service.call("env.set_gripper", kwargs={"open": True, "settle": False})
     action, layout = adapter.rollout_calls[-1]
     assert layout == "gripper" and list(action) == [1.0, 1.0] and calls[-1] == ["left", "right"]
+
+
+def test_command_id_receipt_is_idempotent_and_reconcilable(env):
+    """RPent 写命令的 command_id：回执必须带回终态；同 id 重放不重复下发。"""
+    service, _node, adapter, *_ = env
+    kwargs = {"arm": "right", "open": False, "settle": False, "command_id": "cmd-1"}
+    result = service.call("env.set_gripper", kwargs=kwargs)
+    assert result["command_id"] == "cmd-1" and result["command_status"] == "completed"
+    calls = len(adapter.rollout_calls)
+
+    replay = service.call("env.set_gripper", kwargs=kwargs)
+    assert replay == result and len(adapter.rollout_calls) == calls
+
+    reconciled = service.call("env.get_command_result", kwargs={"command_id": "cmd-1"})
+    assert reconciled["command_id"] == "cmd-1" and reconciled["command_status"] == "completed"
+    unknown = service.call("env.get_command_result", kwargs={"command_id": "cmd-missing"})
+    assert unknown["command_status"] == "unknown"
+
+
+def test_command_result_marks_unknown_when_dispatch_outcome_is_unclear(env, monkeypatch):
+    """下发抛错时不能伪装成成功：对账回 ``unknown``，让 RPent 停止并人工确认。"""
+    service, _node, adapter, *_ = env
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("robot transport failed")
+
+    monkeypatch.setattr(adapter, "rollout", boom)
+    with pytest.raises(RpentError):
+        service.call(
+            "env.set_gripper",
+            kwargs={"arm": "right", "open": False, "settle": False, "command_id": "cmd-unknown"},
+        )
+    result = service.call("env.get_command_result", kwargs={"command_id": "cmd-unknown"})
+    assert result["command_status"] == "unknown"
 
 
 def test_set_gripper_accepts_openness_in_unit_range(env):

@@ -67,6 +67,22 @@ http://<edge>:8000` 后，agent 的 `translate_tool` / `rotate_tool` / `set_grip
 | 错误      | facade 抛异常 → `ok=false` 信封；未知方法 → `unknown RPC method: 'x'`                                                                 |
 | meta 校验 | client 侧可选严格比对 `env.get_env_meta`（`BaseEnvClient` 断言相等；`dual_franka` 只要求 `explicit_reset_only=True`）                 |
 
+**RPent 协议 v1 握手**：`env.get_env_meta` 额外声明
+
+```json
+"protocol": {"name": "motrix-edge-rpent", "major": 1, "minor": 0},
+"capabilities": [
+  "command.idempotency", "command.reconciliation", "control.lease",
+  "motion.arrival_receipt", "observation.atomic", "reset.explicit"
+]
+```
+
+写命令的 `command_id` 由 RPent 生成并在回执中原样返回；终态 `command_status ∈ {completed,
+rejected, cancelled, unknown}`。传输失败后 RPent 调 `env.get_command_result` 对账，Edge 的
+`command_id → 终态` 缓存保证不重放已执行的动作。`env.get_observation` 返回原子信封：
+`observation_id` / `captured_at_s` / `states` / `robot_state` / `camera_meta` /
+`raw_camera_frames`。
+
 本 facade 暴露的 `env.*` 词表（RPent 侧机器人包按此调用；旧 RPC 名已移除，不再同时注册）：
 
 | 方法                                          | 语义                                         |
@@ -83,6 +99,7 @@ http://<edge>:8000` 后，agent 的 `translate_tool` / `rotate_tool` / `set_grip
 | `env.set_gripper`                             | 夹爪开合（`open: bool` 或 `[0, 1]`）         |
 | `env.recover_joint_posture`                   | 关节复位（可保持已夹持物体）                 |
 | `env.chunk_step` / `env.step`                 | 执行动作块 / 单步                            |
+| `env.get_command_result`                      | 按 `command_id` 对账写命令终态（幂等缓存）   |
 | `env.get_task_language`                       | 任务语言描述                                 |
 
 > 规范方法名即上述工具词表；旧 RPC 名（`move_delta` / `move_delta_abs` / `rotate_delta` /

@@ -21,8 +21,10 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any
 
@@ -119,6 +121,19 @@ LOOK_AT_KEEPS = (KEEP_TARGET, KEEP_MEASURED)
 #: ``look_at`` 转角超过它就在回执里标 ``large_rotation``（负载 / 线缆风险；不拒绝执行）。
 LARGE_ROTATION_DEG = 60.0
 
+# ---- RPent 协议 v1 握手（与 RPent ``robots/motrix_edge/env_client.py`` 对齐）----
+RPENT_PROTOCOL = {"name": "motrix-edge-rpent", "major": 1, "minor": 0}
+# 六项都是**已实现**的语义，不是占位声明：写命令的 command_id 幂等/对账、Edge 租约、
+# 到位回执、原子观测信封、显式复位。缺一项 RPent 会拒绝连接。
+RPENT_CAPABILITIES = (
+    "command.idempotency",
+    "command.reconciliation",
+    "control.lease",
+    "motion.arrival_receipt",
+    "observation.atomic",
+    "reset.explicit",
+)
+
 #: ``get_object_position`` 多帧稳健估计的代码兜底；部署可在 ``server.rpent.object_position`` 覆盖。
 OBJECT_POSITION_SAMPLES = 5
 OBJECT_POSITION_MIN_SAMPLES = 3
@@ -214,7 +229,13 @@ class RpentService:
             "env.recover_joint_posture": self._recover_joint_posture,
             "env.step": self._step,
             "env.chunk_step": self._chunk_step,
+            "env.get_command_result": self._get_command_result,
         }
+        # command_id → 终态回执：网络超时后 RPent 用 ``env.get_command_result`` 对账；
+        # 同一 command_id 重放直接返回缓存，绝不重复动物理动作。
+        self._command_results: OrderedDict[str, dict] = OrderedDict()
+        self._command_lock = threading.Lock()
+        self._command_result_limit = 256
 
     # ---- 入口 ---------------------------------------------------------------
 
@@ -236,6 +257,14 @@ class RpentService:
         if method not in self.LEASE_FREE_METHODS:
             self._require_lease()
         params = dict(kwargs or {})
+        command_id = None
+        if method != "env.get_command_result":
+            raw_command_id = params.pop("command_id", None)
+            if raw_command_id is not None:
+                command_id = str(raw_command_id)
+                cached = self._cached_command(command_id)
+                if cached is not None:
+                    return dict(cached)
         config = self._settle_config.with_override(params.get("settle"))
         receipt_token = _motion_receipt.set(None)
         config_token = _motion_config.set(config)
@@ -243,20 +272,91 @@ class RpentService:
         seq_token = _sample_seq.set(0)
         try:
             try:
-                result = handler(*tuple(args or ()), **params)
-            except _MotionIncomplete as exc:
-                result = {"ok": False, **unreached(str(exc))}
-            if method == "env.set_gripper" and isinstance(result, dict):
-                result.setdefault("grasp_status", "unknown")
-            receipt = _motion_receipt.get()
-            if receipt is not None and isinstance(result, dict):
-                result.update(receipt)
+                try:
+                    result = handler(*tuple(args or ()), **params)
+                except _MotionIncomplete as exc:
+                    result = {"ok": False, **unreached(str(exc))}
+                if method == "env.set_gripper" and isinstance(result, dict):
+                    result.setdefault("grasp_status", "unknown")
+                receipt = _motion_receipt.get()
+                if receipt is not None and isinstance(result, dict):
+                    result.update(receipt)
+            except RpentError as exc:
+                if command_id is None:
+                    raise
+                self._remember_command(command_id, self._failed_command_receipt(command_id, str(exc), exc.kind))
+                raise
+            except Exception:
+                if command_id is None:
+                    raise
+                self._remember_command(command_id, {"ok": False, "command_id": command_id, "command_status": "unknown"})
+                raise
+            if command_id is not None:
+                result = self._finalize_command(command_id, result)
+                if isinstance(result, dict) and result.get("ok") is False:
+                    # 外层信封必须走 ok=false，RPent 才会调用 ``env.get_command_result`` 对账；
+                    # 终态已缓存，对账拿到 rejected / unknown，不会被误当成成功。
+                    raise RpentError(
+                        str(result.get("error") or result.get("reason") or "command failed"),
+                        kind=str(result.get("kind") or "state"),
+                    )
             return result
         finally:
             _motion_receipt.reset(receipt_token)
             _motion_config.reset(config_token)
             _frame_baseline.reset(baseline_token)
             _sample_seq.reset(seq_token)
+
+    # ---- command_id 回执 / 对账 ---------------------------------------------
+
+    def _get_command_result(self, command_id: str | None = None) -> dict:
+        """``env.get_command_result``：按 command_id 查已落地的终态回执（对账用）。
+
+        未见过 / 仍在执行 → ``command_status: "unknown"``：RPent 会转 ``CommandOutcomeUnknown``，
+        要求人工确认机器人状态，而不是重发一次可能已经执行的动作。
+        """
+        name = str(command_id or "").strip()
+        if not name:
+            raise RpentError("get_command_result: command_id is required", kind="argument")
+        cached = self._cached_command(name)
+        if cached is None:
+            return {"ok": False, "command_id": name, "command_status": "unknown"}
+        return dict(cached)
+
+    def _cached_command(self, command_id: str) -> dict | None:
+        with self._command_lock:
+            cached = self._command_results.get(command_id)
+            return dict(cached) if cached is not None else None
+
+    def _remember_command(self, command_id: str, receipt: dict) -> None:
+        with self._command_lock:
+            self._command_results[command_id] = dict(receipt)
+            self._command_results.move_to_end(command_id)
+            while len(self._command_results) > self._command_result_limit:
+                self._command_results.popitem(last=False)
+
+    def _finalize_command(self, command_id: str, result: Any) -> dict:
+        """给写命令结果补上 ``command_id`` / 终态 ``command_status``，并写入对账缓存。"""
+        receipt = dict(result) if isinstance(result, dict) else {"ok": False}
+        receipt["command_id"] = command_id
+        receipt["command_status"] = self._terminal_status(receipt)
+        self._remember_command(command_id, receipt)
+        return receipt
+
+    def _failed_command_receipt(self, command_id: str, error: str, kind: str) -> dict:
+        receipt = {"ok": False, "error": error, "kind": kind, "command_status": "rejected"}
+        receipt["command_id"] = command_id
+        return receipt
+
+    @staticmethod
+    def _terminal_status(result: dict) -> str:
+        """写命令的终态：只有明确拒绝才 rejected；可能已到机器人但未确认 → unknown。"""
+        execution = result.get("execution_status")
+        if execution == "unconfirmed":
+            return "unknown"
+        if execution == "rejected" or result.get("ok") is False:
+            return "rejected"
+        return "completed"
 
     # ---- 租约 ---------------------------------------------------------------
 
@@ -350,6 +450,8 @@ class RpentService:
         qpos_stride = self._qpos_stride(ActionSpace.JOINT)
         meta = {
             "ok": True,
+            "protocol": dict(RPENT_PROTOCOL),
+            "capabilities": list(RPENT_CAPABILITIES),
             "edge": {"adapter_name": view.adapter_name, "adapter_type": view.adapter_type, "node_state": view.state},
             "explicit_reset_only": True,
             # RPent 侧一帧动作 = 一条 **qpos**（每臂「值 + 夹爪」：joint / pose 各 6 + 夹爪 1）
@@ -545,6 +647,8 @@ class RpentService:
         # RPent 的 ``states`` = ``wrapped_state_vector`` = 实测 qpos（每臂「值 + 夹爪」交错）
         states = self._state_vector(frame)
         payload: dict = {
+            "observation_id": uuid.uuid4().hex,
+            "captured_at_s": time.time(),
             "states": states,  # RPent：agent 侧 wrapped_state_vector
             "qpos": qpos,
             "gripper": gripper,  # 夹爪（状态向量每臂块的末位，扁平每臂 1 维——展示 / 工具用）
@@ -552,6 +656,15 @@ class RpentService:
             "arms": self._view.arms,
             "action": as_float_array(frame.get(KEY_ACTION)),
             "image_source": source,
+            "robot_state": {
+                "qpos": qpos,
+                "pose": pose,
+                "arms": self._view.arms,
+                "gripper": self._gripper_values(frame),
+                "wrapped_state_vector": states,
+                **self._arm_state_blocks(frame),
+            },
+            "camera_meta": self._camera_payload(),
         }
         if with_images:
             frames = self._camera_frames(frame)
