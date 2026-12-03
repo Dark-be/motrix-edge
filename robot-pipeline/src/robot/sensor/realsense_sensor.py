@@ -142,16 +142,21 @@ class RealsenseSensor(Sensor):
             active = self.pipeline.get_active_profile()
             stream = active.get_stream(rs.stream.color).as_video_stream_profile()
             intr = stream.get_intrinsics()
-            self.color_intrinsics = {
-                "fx": float(intr.fx),
-                "fy": float(intr.fy),
-                "cx": float(intr.cx),
-                "cy": float(intr.cy),
-            }
+            self.color_intrinsics = self._intrinsics_payload(intr)
             if self.enable_depth:
                 self.depth_scale = float(active.get_device().first_depth_sensor().get_depth_scale())
         except (RuntimeError, AttributeError, TypeError, ValueError) as exc:  # 元数据拿不到 → 深度 / 坐标功能关闭
             debug_print(self.name, f"camera intrinsics unavailable: {exc}", "WARNING")
+
+    @staticmethod
+    def _intrinsics_payload(intr) -> dict:
+        """RealSense 彩色内参 → Edge 契约键（主点用 ppx/ppy，不是 OpenCV 的 cx/cy）。"""
+        return {
+            "fx": float(intr.fx),
+            "fy": float(intr.fy),
+            "cx": float(intr.ppx),
+            "cy": float(intr.ppy),
+        }
 
     def camera_information(self) -> dict:
         """相机静态元数据（键名与 edge adapter 契约一致，见 ``http_contract``）。
