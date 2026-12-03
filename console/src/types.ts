@@ -108,10 +108,11 @@ export interface HealthResponse {
 }
 
 // ==== /v1/adapters ====
-/** 动作空间（值语义的区分）：joint = 关节角 / pose = 末端位姿（绝对）/
- * pose_delta = 末端位姿**增量**（机器人侧叠加在关节段目标上）/ gripper = 夹爪 */
+/** 动作空间（值语义的区分）：joint = 关节角（绝对）/ joint_delta = 关节角**增量** /
+ * pose = 末端位姿（绝对）/ pose_delta = 末端位姿**增量** / gripper = 夹爪 */
 export const ActionSpace = {
     JOINT: "joint",
+    JOINT_DELTA: "joint_delta",
     POSE: "pose",
     POSE_DELTA: "pose_delta",
     GRIPPER: "gripper",
@@ -122,9 +123,9 @@ export interface AdapterCapabilities {
     robot_model_id: string;
     robot_model_version: string;
     action_dim: number;
-    /** 各动作空间的值维度（joint / pose / pose_delta / gripper → 维数） */
+    /** 各动作空间的值维度（joint / joint_delta / pose / pose_delta / gripper → 维数） */
     action_dims: Record<string, number>;
-    /** 支持的动作空间（joint / pose / pose_delta / gripper）：Console 据此开放对应直控 */
+    /** 支持的动作空间（joint / joint_delta / pose / pose_delta / gripper） */
     action_spaces: string[];
     observation_keys: string[];
     image_names: string[];

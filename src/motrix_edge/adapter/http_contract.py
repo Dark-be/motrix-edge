@@ -106,6 +106,31 @@ FIELD_META = "meta"  # capture sync：采集元信息（dict，保存数据时�
 FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列、丢帧与错误诊断
 
 # ---- 响应 body 字段 ----
+# ---- 相机静态元数据（``GET /v1/cameras``：深度 / 坐标查询用）-----------------
+FIELD_CAMERAS = "cameras"  # cameras：相机元数据列表
+FIELD_FRAMES = "frames"  # cameras：标定外参产物原样（单点形状见 motrix_edge.geometry.FrameSet）
+FIELD_WIDTH = "width"  # cameras：彩色图宽（像素）
+FIELD_HEIGHT = "height"  # cameras：彩色图高（像素）
+FIELD_INTRINSICS = "intrinsics"  # cameras：**彩色内参**（对齐后深度与彩图共用像素网格）
+FIELD_FX = "fx"  # intrinsics：x 方向焦距（像素）
+FIELD_FY = "fy"  # intrinsics：y 方向焦距（像素）
+FIELD_CX = "cx"  # intrinsics：主点 x（像素）
+FIELD_CY = "cy"  # intrinsics：主点 y（像素）
+FIELD_DEPTH = "depth"  # cameras：深度能力段（null = 无深度）
+FIELD_DEPTH_SCALE = "scale"  # cameras.depth：深度原始值 → 米的比例
+FIELD_ALIGNED_TO_COLOR = "aligned_to_color"  # cameras.depth：深度是否已对齐彩图
+FIELD_MOUNT = "mount"  # cameras：安装方式（fixed = 外参常数 / wrist = 随臂动）
+FIELD_ARM = "arm"  # cameras：腕相机所属臂（fixed → null）
+INTRINSICS_KEYS = (FIELD_FX, FIELD_FY, FIELD_CX, FIELD_CY)  # 内参字段顺序（单点）
+VALUE_MOUNT_FIXED = "fixed"
+VALUE_MOUNT_WRIST = "wrist"
+
+# ---- 深度查询回执（``GET /v1/depth``）----------------------------------------
+FIELD_FRAME = "frame"  # 坐标所在帧名（world）
+FIELD_WORLD = "world"  # 统一 world 帧的物理别名（= 左臂基座）
+FIELD_XYZ_CAMERA = "xyz_camera"  # 相机光学系坐标（米）
+FIELD_XYZ_WORLD = "xyz_world"  # 统一 world 帧坐标（米）
+
 FIELD_STATUS = "status"  # 指令是否被接受（accepted）
 FIELD_OK = "ok"  # health：是否健康
 FIELD_DETAIL = "detail"  # health：详情
@@ -157,16 +182,30 @@ __all__ = [
     "FIELD_ACTION_DIM",
     "FIELD_ACTION_DIMS",
     "FIELD_ACTION_LAYOUTS",
+    "FIELD_ALIGNED_TO_COLOR",
+    "FIELD_ARM",
     "FIELD_ARMS",
+    "FIELD_CAMERAS",
     "FIELD_CAPABILITIES",
     "FIELD_CONTROL_HZ",
     "FIELD_CONTROLLERS",
+    "FIELD_CX",
+    "FIELD_CY",
     "FIELD_DATA_DIR",
-    "FIELD_HEAD_SKIP",
-    "FIELD_LAYOUT",
+    "FIELD_DEPTH",
+    "FIELD_DEPTH_SCALE",
     "FIELD_DETAIL",
     "FIELD_ENDPOINT",
+    "FIELD_FRAME",
+    "FIELD_FRAMES",
+    "FIELD_FX",
+    "FIELD_FY",
+    "FIELD_HEAD_SKIP",
+    "FIELD_HEIGHT",
+    "FIELD_INTRINSICS",
+    "FIELD_LAYOUT",
     "FIELD_MEASURED_HZ",
+    "FIELD_MOUNT",
     "FIELD_META",
     "FIELD_NAME",
     "FIELD_OBSERVATION_KEYS",
@@ -187,6 +226,11 @@ __all__ = [
     "FIELD_TELEOP_MODE",
     "FIELD_TCP_OFFSET",
     "FIELD_TYPE",
+    "FIELD_WIDTH",
+    "FIELD_WORLD",
+    "FIELD_XYZ_CAMERA",
+    "FIELD_XYZ_WORLD",
+    "INTRINSICS_KEYS",
     "MOTION_REPLY_TIMEOUT",
     "PATH_CAPTURE_CANCEL",
     "PATH_CAPTURE_END",
@@ -205,6 +249,8 @@ __all__ = [
     "TELEOP_MODES",
     "VALUE_LAYOUT_JOINT_GRIPPER",
     "VALUE_LAYOUT_SEPARATOR",
+    "VALUE_MOUNT_FIXED",
+    "VALUE_MOUNT_WRIST",
     "VALUE_STATUS_ACCEPTED",
     "VALUE_TELEOP_MODE_ABSOLUTE",
     "VALUE_TELEOP_MODE_DELTA",

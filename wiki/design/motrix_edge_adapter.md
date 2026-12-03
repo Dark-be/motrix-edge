@@ -84,7 +84,7 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 | capture episode | `start_capture()` / `end_capture()` / `cancel_capture()` | 通知进程开始 / 结束 / 取消一轮采集；前两者保留兼容 no-op，CAPTURE 适配器必须显式实现 cancel，否则失败                                               |
 | rollout         | `rollout(action, layout=None, arms=None)`                | 推理闭环：按布局与可选臂作用域转发 action 并等待最终同步回执；遥操作中进程拒收 → 返回 `False`                                                       |
 | safe_stop       | `safe_stop()`                                            | 安全停止（幂等、失败安全）；**软停：停发指令 + 保持位姿，不断电**                                                                                   |
-| 生命周期辅助    | `reset()`                                                | 程序复位到 home（非阻塞）                                                                                                                           |
+| 生命周期辅助    | `reset()`                                                | 程序复位到 home；HTTP 机器人进程在控制线程应用目标后返回，仿真 adapter 只设目标                                                                     |
 
 ### 观测键契约（standard_obs 键名）
 

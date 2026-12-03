@@ -13,8 +13,12 @@ const TEMPLATES: Record<string, string> = {
     "env.look_at": '{\n  "arm": "left",\n  "target": [0.3, 0.1, 0.35],\n  "keep": "target",\n  "settle": false\n}',
     "env.move_to":
         '{\n  "arm": "left",\n  "target": [0.3, 0.1, 0.35],\n  "rpy": [0.0, 0.0, 0.0],\n  "settle": false\n}',
-    "env.move_delta": '{\n  "arm": "left",\n  "delta_xyz": [0.02, 0.0, 0.0],\n  "settle": false\n}',
-    "env.rotate_delta": '{\n  "arm": "left",\n  "delta_rpy": [0.0, 0.0, 0.05],\n  "settle": false\n}',
+    "env.translate_tool": '{\n  "arm": "left",\n  "delta_xyz": [0.02, 0.0, 0.0],\n  "settle": false\n}',
+    "env.translate_world": '{\n  "arm": "left",\n  "delta_xyz": [0.02, 0.0, 0.0],\n  "settle": false\n}',
+    "env.rotate_tool": '{\n  "arm": "left",\n  "delta_rpy": [0.0, 0.0, 0.05],\n  "settle": false\n}',
+    "env.rotate_world": '{\n  "arm": "left",\n  "delta_rpy": [0.0, 0.0, 0.05],\n  "settle": false\n}',
+    "env.set_joint_positions": '{\n  "arm": "left",\n  "target_joint": [0, 0, 0, 0, 0, 0],\n  "settle": false\n}',
+    "env.offset_joints": '{\n  "arm": "left",\n  "delta_joint": [0, 0, 0, 0, 0, 0],\n  "settle": false\n}',
     "env.set_gripper": '{\n  "arm": "right",\n  "open": true,\n  "settle": false\n}',
     "env.recover_joint_posture": '{\n  "settle": false\n}',
 };
@@ -39,7 +43,8 @@ function numOrNull(value: unknown): number | null {
 /** `env.get_object_position` 的失败分类 → 现场能看懂的一句话（只说能确定的那种）。 */
 function positionHint(kind: string | null): string | null {
     if (kind === "no_depth") return "该像素没有有效深度（深度原始值 0）——换一个点或换一台相机。";
-    if (kind === "uncalibrated") return "该相机没有可用外参（未标定 / 产物里没有它）——连相机系坐标也给不出。";
+    if (kind === "uncalibrated")
+        return "缺少相机元数据 / 外参（未标定、无深度比例或产物里没有该相机）——拿不到完整三维坐标。";
     if (kind === "no_pose")
         return "腕相机的 `world` 坐标需要**同一拍**的臂位姿（observations.pose）；这一拍没有——先让臂停稳再查。";
     return kind ? `不可用（${kind}）` : null;
@@ -53,7 +58,7 @@ function positionHint(kind: string | null): string | null {
  * 2. **像素 → 3D 坐标 + 指向**：归一化 `u` / `v` 调 `env.get_object_position`（与原生 `/v1/depth` 同源），
  *    拿到 `xyz_world` 后可一键 `env.look_at` 指向该点——`world` 点**不需要**人工换算（左臂基座系）。
  *
- * 参考系（与 edge 侧一致，别混）：`move_delta` / `rotate_delta` 的增量在**末端（工具）系**；
+ * 参考系（与 edge 侧一致，别混）：`translate_tool` / `rotate_tool` 的增量在**末端（工具）系**；
  * `move_to` / `look_at` / `get_object_position` 吃 / 吐 **`world`**（左臂基座）。写方法要 Edge 级租约。
  */
 export function RpentPanel({

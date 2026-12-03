@@ -390,7 +390,7 @@ export class EdgeApi {
      * 故这里不抛错，把信封交给调用方渲染（与 RPent 客户端同一契约）。
      *
      * 租约：RPent 面读的是 **Edge 级租约状态**（控制台签发租约即满足），不走 `X-Lease-Id` 头；
-     * 写方法（`env.move_delta` / `rotate_delta` / `move_to` / `look_at` / `set_gripper` …）
+     * 写方法（`env.translate_tool` / `rotate_tool` / `move_to` / `look_at` / `set_gripper` …）
      * 没有活跃租约 → `ok=false` + `kind=lease`。超时给长预算：`settle` 判到位可能等到超时。
      */
     rpentCall(method: string, kwargs: Record<string, unknown> = {}): Promise<RpentEnvelope> {
@@ -411,7 +411,7 @@ export class EdgeApi {
     }
 
     // ---- 机器人控制命令（capability 的便捷封装；语义见 command/naming.py）----
-    /** 直接下发一条动作（`robot execute <qpos> [layout]`；layout = joint / pose / pose_delta / gripper）。 */
+    /** 直接下发一条动作（`robot execute <qpos> [layout]`；layout = joint / joint_delta / pose / pose_delta / gripper）。 */
     robotExecute(qpos: number[], layout?: string): Promise<CommandResponse> {
         return this.command("robot/execute", layout ? { qpos, layout } : { qpos });
     }

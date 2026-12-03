@@ -647,7 +647,7 @@ class InferSession(BaseSession):
 
     def run(self):
         """阻塞式推理主循环：等待就绪 → 显式 infer connect → 等待 infer rollout 步进闭环。"""
-        # 复位（reset() 非阻塞设 home 目标；RTC 块队列 / 步号归零）
+        # 复位（reset() 设 home 目标；HTTP 适配器返回时控制线程已应用；RTC 块队列 / 步号归零）
         self.adapter.reset()
         self.policy.reset()
         self.rtc.reset()

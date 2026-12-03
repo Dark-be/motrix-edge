@@ -1,5 +1,26 @@
 # RPent 对接契约（RPC facade 与命名约定）
 
+## 当前运行时迁移契约
+
+RPent 方法沿用归档 dev 的工具／world 坐标语义，底层使用当前 `layout` / `arms` 契约。
+执行向量 `action` 不等于目标；RPent 的关节目标读取独立的运动快照，不重定义采集动作语义。
+
+当前运行时的运动命令是**同步**的：`adapter.rollout` 只在控制线程提交目标后返回，遥操作接管返回
+`false`，其它失败直接抛错。因此 facade 不再维护命令 ID / 实例 ID / 执行修订号，也不存在
+「HTTP 已接收、控制线程未执行」的中间态；不恢复旧版超时后继续执行的队列行为。
+下发被拒 / 失败 → `ok=false` + `reached: null`，**绝不重试**增量命令。
+
+到位判定只用**下发之后新发布**的观测帧：`FrameManager` 的帧版本只增不减，冻结 / 缓存帧拿不到
+新版本即判 `stale_observation`，不会把同一帧重复当成多个样本。每条运动回执带本地生成的
+`command_id`（日志 / 排障）与 `execution_status`（`applied` / `rejected` / `unconfirmed`）。
+
+关节增量（`env.offset_joints`）直接以 `layout="joint_delta"` 下发：增量在机器人提交 guard 内叠加在
+**当前关节段目标**上（基准归机器人，不存在 Edge 读改写窗口）；回执的 `target` 取自下发后的新鲜
+观测，仅用于核对落地与检测第三方改动。
+
+深度位置查询依赖 `GET /v1/cameras` 的彩色内参 / 深度比例与标定外参（`frames`）；缺失时明确
+不可用，不猜测世界坐标。
+
 > **状态**：`POST /call` facade、`GET /v1/rpent` 自省、动作块布局转换、租约校验与 `settle`
 > 到位判定均已实现；服务复用现有命令总线和 adapter 动作布局，不改变采集与推理主链路。
 > socket 传输和真机任务联调记录仍属于后续阶段。
@@ -21,7 +42,7 @@ primitives 的**语义**（到位判定 / 受阻 / 钳制）单点在
 ## 目标与成功标准
 
 -   RPent 的 `dual_franka` 一类真实机器人可以**把 edge 当 env 后端**：`--env-endpoint
-http://<edge>:8000` 后，agent 的 `move_delta` / `rotate_delta` / `set_gripper` /
+http://<edge>:8000` 后，agent 的 `translate_tool` / `rotate_tool` / `set_gripper` /
     `recover_joint_posture` / `chunk_step` / `get_observation` 全部由 edge 承接；
 -   同一套命名让 edge 对外面的**自描述**成立：一个 scope 词表同时表达「CLI 命令词」
     「HTTP capability」「RPC 方法名」，不出现三套同义字符串；
@@ -46,19 +67,27 @@ http://<edge>:8000` 后，agent 的 `move_delta` / `rotate_delta` / `set_gripper
 | 错误      | facade 抛异常 → `ok=false` 信封；未知方法 → `unknown RPC method: 'x'`                                                                 |
 | meta 校验 | client 侧可选严格比对 `env.get_env_meta`（`BaseEnvClient` 断言相等；`dual_franka` 只要求 `explicit_reset_only=True`）                 |
 
-`env.*` 方法集（`env_facade_base` 基础 + franka 系扩展）：
+本 facade 暴露的 `env.*` 词表（RPent 侧机器人包按此调用；旧 RPC 名已移除，不再同时注册）：
 
-| 方法                                          | 语义                                     |
-| --------------------------------------------- | ---------------------------------------- |
-| `env.get_env_meta`                            | 启动自描述（能力 / 维度 / 相机）         |
-| `env.get_observation` / `env.get_robot_state` | 当前观测（含 `states`）/ 机器人状态      |
-| `env.get_camera_meta`                         | 相机名与规格                             |
-| `env.reset`                                   | 复位（dual-Franka 要求**显式复位**语义） |
-| `env.move_delta` / `env.rotate_delta`         | 相对位移 / 相对姿态（笛卡尔增量）        |
-| `env.set_gripper`                             | 夹爪开合（`open: bool`）                 |
-| `env.recover_joint_posture`                   | 关节复位（可保持已夹持物体）             |
-| `env.chunk_step` / `env.step`                 | 执行动作块 / 单步                        |
-| `env.get_task_language` / `env.render_camera` | 任务语言描述 / 取相机帧                  |
+| 方法                                          | 语义                                         |
+| --------------------------------------------- | -------------------------------------------- |
+| `env.get_env_meta`                            | 启动自描述（能力 / 维度 / 相机）             |
+| `env.get_observation` / `env.get_robot_state` | 当前观测（含 `states`）/ 机器人状态          |
+| `env.get_camera_meta`                         | 相机名与规格                                 |
+| `env.reset_home`                              | 复位（dual-Franka 要求**显式复位**语义）     |
+| `env.translate_tool` / `env.rotate_tool`      | 末端语义轴下的相对位移 / 相对姿态            |
+| `env.translate_world` / `env.rotate_world`    | `world` 轴相对平移 / 保持作用点的 world 旋转 |
+| `env.set_joint_positions`                     | 绝对关节角目标（只修改所选臂）               |
+| `env.offset_joints`                           | 逐关节增量（目标为基准，不动夹爪）           |
+| `env.move_to` / `env.look_at`                 | `world` 绝对末端位姿 / 指向 world 点         |
+| `env.set_gripper`                             | 夹爪开合（`open: bool` 或 `[0, 1]`）         |
+| `env.recover_joint_posture`                   | 关节复位（可保持已夹持物体）                 |
+| `env.chunk_step` / `env.step`                 | 执行动作块 / 单步                            |
+| `env.get_task_language`                       | 任务语言描述                                 |
+
+> 规范方法名即上述工具词表；旧 RPC 名（`move_delta` / `move_delta_abs` / `rotate_delta` /
+> `move_joint_abs` / `move_joint_delta` / `move_abs` / `reset`）与 `session.*` **不再注册**，
+> 避免同一语义出现两套入口。
 
 模型侧另有一套 `vla.predict(obs, options) -> actions`（`BaseVLAFacade` 注册、`BaseVLAClient`
 调用），语义 = 「给定观测出一段动作块」——**不属于本文的对接范围**（见下节）。
@@ -75,7 +104,7 @@ flowchart LR
     end
     R["机器人进程（伺服 / 求解 / 限速）"]
 
-    AG -->|"env.get_observation / move_delta / set_gripper …"| CALL
+    AG -->|"env.get_observation / translate_tool / set_gripper …"| CALL
     CALL -->|"读写转发"| NAT
     CALL -->|"目标（joint / pose / pose_delta）"| AD --> R
     R -->|"qpos / pose / action / 图像"| AD
@@ -92,23 +121,22 @@ flowchart LR
 
 ## 方法映射（实现随本特性 MR 合入）
 
-| RPent 方法                            | edge 承接                                                                                         | 备注                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `healthz`                             | 存活探针（免租约）                                                                                | RPent 连接前轮询                                                                                               |
-| `session.register` / `session.close`  | 确认收到（no-op）                                                                                 | 隔离载体是 Edge 级租约                                                                                         |
-| `env.get_env_meta`                    | adapter 能力自描述（免租约）                                                                      | 含 `explicit_reset_only` / `inline_cameras`                                                                    |
-| `env.get_camera_meta`                 | 相机清单 + 观测缓存尺寸（免租约）                                                                 | 帧按相机名直出，无别名映射                                                                                     |
-| `env.get_observation`                 | `node.frame_manager` 观测帧（JPEG → uint8 RGB ndarray）                                           | 带 `states`（同帧 qpos）                                                                                       |
-| `env.get_robot_state`                 | qpos / pose / 每臂夹爪 + `wrapped_state_vector`                                                   | —                                                                                                              |
-| `env.reset`                           | 命令通道 `robot/reset`（含租约与回执）                                                            | 不隐式复位                                                                                                     |
-| `env.move_delta` / `env.rotate_delta` | `adapter.rollout(..., layout="pose_delta", arms=[arm])`                                           | 增量交给机器人叠加在**关节段目标**上                                                                           |
-| `env.set_gripper`                     | `adapter.rollout(..., layout="gripper", arms=[arm])`                                              | 只改指定臂夹爪位，其余目标保持                                                                                 |
-| `env.recover_joint_posture`           | `adapter.rollout(..., layout="joint", arms=[arm])`：该臂 `HOME["joint"]`                          | **已对齐**（无 `HOME["joint"]` 声明才退回 `adapter.reset()` 并标 `fallback`，见「与 RPent 客户端的形态对齐」） |
-| `env.step`                            | 单帧 `adapter.rollout(...)` → gym 5 元组                                                          | 遥操作中拒拍 → `ok=false`                                                                                      |
-| `env.chunk_step`                      | 逐帧 `adapter.rollout(...)`（频率由 `server.rpent.step_hz` 定，null = 机器人上报的 `control_hz`） | 回 `observation` / `terminated` / `truncated`                                                                  |
-| `env.get_task_language`               | 推理会话的 `prompt`                                                                               | 无会话 → `null`                                                                                                |
-| `vla.predict`                         | **不由 edge 提供**（决策）                                                                        | VLA 由 RPent 侧自跑（见「与 VLA 的边界」）                                                                     |
-| `shutdown`                            | **不注册**                                                                                        | edge 生命周期归 node / Console                                                                                 |
+| RPent 方法                               | edge 承接                                                                                         | 备注                                                                                                           |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `healthz`                                | 存活探针（免租约）                                                                                | RPent 连接前轮询                                                                                               |
+| `env.get_env_meta`                       | adapter 能力自描述（免租约）                                                                      | 含 `explicit_reset_only` / `inline_cameras`                                                                    |
+| `env.get_camera_meta`                    | 相机清单 + 观测缓存尺寸（免租约）                                                                 | 帧按相机名直出，无别名映射                                                                                     |
+| `env.get_observation`                    | `node.frame_manager` 观测帧（JPEG → uint8 RGB ndarray）                                           | 带 `states`（同帧 qpos）                                                                                       |
+| `env.get_robot_state`                    | qpos / pose / 每臂夹爪 + `wrapped_state_vector`                                                   | —                                                                                                              |
+| `env.reset_home`                         | `adapter.reset()`（HTTP 200 = 控制线程已应用 home 目标）                                          | 不隐式复位                                                                                                     |
+| `env.translate_tool` / `env.rotate_tool` | `adapter.rollout(..., layout="pose_delta", arms=[arm])`                                           | 增量交给机器人叠加在**关节段目标**上                                                                           |
+| `env.set_gripper`                        | `adapter.rollout(..., layout="gripper", arms=[arm])`                                              | 只改指定臂夹爪位，其余目标保持                                                                                 |
+| `env.recover_joint_posture`              | `adapter.rollout(..., layout="joint", arms=[arm])`：该臂 `HOME["joint"]`                          | **已对齐**（无 `HOME["joint"]` 声明才退回 `adapter.reset()` 并标 `fallback`，见「与 RPent 客户端的形态对齐」） |
+| `env.step`                               | 单帧 `adapter.rollout(...)` → gym 5 元组                                                          | 遥操作中拒拍 → `ok=false`                                                                                      |
+| `env.chunk_step`                         | 逐帧 `adapter.rollout(...)`（频率由 `server.rpent.step_hz` 定，null = 机器人上报的 `control_hz`） | 回 `observation` / `terminated` / `truncated`                                                                  |
+| `env.get_task_language`                  | 推理会话的 `prompt`                                                                               | 无会话 → `null`                                                                                                |
+| `vla.predict`                            | **不由 edge 提供**（决策）                                                                        | VLA 由 RPent 侧自跑（见「与 VLA 的边界」）                                                                     |
+| `shutdown`                               | **不注册**                                                                                        | edge 生命周期归 node / Console                                                                                 |
 
 ### 与 VLA / 策略的边界
 
@@ -137,7 +165,7 @@ RPent 的 `dual_franka` client 要求 `env.get_observation` 返回里带 `states
 edge 的契约是 `layout` + 可选 `arms`；能力面用 `action_dims` / `action_layouts` 自描述。值段与
 `gripper` 段彼此独立，可按需组合成 `joint+gripper` 等布局。两条路径：
 
--   **原语路径**：`move_delta` / `rotate_delta` 只需 **xyz / rpy 标量** → edge 只下发 `pose_delta`
+-   **原语路径**：`translate_tool` / `rotate_tool` 只需 **xyz / rpy 标量** → edge 只下发 `pose_delta`
     增量（**基准归机器人**，见下「增量原语的基准与到位判定」）；`set_gripper` 下发
     `layout="gripper", arms=[arm]`，只改指定臂夹爪。三者都显式携带布局，无歧义；
 -   **`step` / `chunk_step` 路径**：默认要求块的布局与缺省 `action_dim` 一致（不一致 → `ok=false`，
@@ -221,7 +249,7 @@ robots/motrix_edge/
 | `RobotSpec(is_real_robot=…, supports_exploration=…, dashboard=…)`                                               | `is_real_robot=False`（`True` 会强制 TTY 并拒 `--dashboard` / `--interactive`，无 TTY 的无人值守 run 直接起不来）；`supports_exploration=False`；`dashboard=None`       |
 | 观测图分辨率由 edge 决定（RPent 不缩放，原样落盘 + 内联前 4 路）                                                | edge 默认给**原图**（`server.rpent.image_source: native`）；降级开关在 RPent 侧（`--no-images`）                                                                        |
 | `pyproject.toml` extra + lazy import                                                                            | 新增 `motrix-edge = [...]` extra：未装依赖时 `rpent --help` 与机器人发现仍可用                                                                                          |
-| `prompt_bundle`：一份 prompt 服务所有 planner                                                                   | 照搬：工具在 prompt 里用**裸名**（`move_delta`）；只在某处提一次 Claude Code / Codex 显示成 `mcp__rpent__<name>`                                                        |
+| `prompt_bundle`：一份 prompt 服务所有 planner                                                                   | 照搬：工具在 prompt 里用**裸名**（`translate_tool`）；只在某处提一次 Claude Code / Codex 显示成 `mcp__rpent__<name>`                                                    |
 | `tasks.py` 任务集 + VLA 条件文本                                                                                | 我们自己写；先放一个 smoke 任务（见下）                                                                                                                                 |
 
 ### 工具集（建议与 edge 原语一一对应）
@@ -231,11 +259,11 @@ robots/motrix_edge/
 
 | 工具名                                 | 调用的 edge 方法                                     | 回执里必须读的字段                                                             |
 | -------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `move_delta`                           | `env.move_delta`（`arm?` + `delta_xyz`）             | **`reached`** / `final_err` / `elapsed_s` / `stalled` / `timeout`              |
-| `rotate_delta`                         | `env.rotate_delta`（`arm?` + `delta_rpy`）           | 同上                                                                           |
+| `translate_tool`                       | `env.translate_tool`（`arm?` + `delta_xyz`）         | **`reached`** / `final_err` / `elapsed_s` / `stalled` / `timeout`              |
+| `rotate_tool`                          | `env.rotate_tool`（`arm?` + `delta_rpy`）            | 同上                                                                           |
 | `open_gripper` / `close_gripper`       | `env.set_gripper(arm?, open)`                        | `reached` / `final_err` / `stalled`（见下）                                    |
 | `recover_joint_posture`                | `env.recover_joint_posture(reason)`                  | `reached` / `gripper_preserved`（true = 关节回 home + 保持夹爪开合）           |
-| `reset_home`                           | `env.reset`                                          | `states`（机器人回 home，**夹爪也回 home**；不恢复桌面场景，被夹持物可能掉落） |
+| `reset_home`                           | `env.reset_home`                                     | `states`（机器人回 home，**夹爪也回 home**；不恢复桌面场景，被夹持物可能掉落） |
 | `get_robot_state`（可选，`@readonly`） | `env.get_robot_state`                                | `pose`（rpy）/ `left_arm` / `right_arm`（含 quat `tcp_pose`）                  |
 | `view_env_state` / `view_camera_meta`  | **不打 edge**（读本步落盘 PNG / `camera_meta.json`） | 本地 artifact                                                                  |
 
@@ -243,14 +271,14 @@ robots/motrix_edge/
 `back_project` / `segment`（依赖 RPent 本地标定，我们没提供内参/外参）、`request_operator_verdict`（探索模式）。
 
 **位姿能力是前置条件**（真机 dual piper 曾踩过）：适配器**没声明 `pose_delta` 空间**时
-（也就没有 `observations/pose_target`）——`move_delta` / `rotate_delta` 会
+（也就没有 `observations/pose_target`）——`translate_tool` / `rotate_tool` 会
 `ok=false kind=unsupported`、`settle` 回 `reached: null`，故 agent 启动就该拦。机器人侧需实现：
 `POSE = 12`（每臂 6 维 `xyz+rpy`、米/弧度）+ `get_observation_pose(joints=None)`（输入为不含夹爪的
 纯关节段，并与位姿解算使用**同一套运动学**，详见
 [robot-pipeline 笛卡尔动作契约](./robot_pipeline_cartesian.md)）+
 `get_target_pose()`
-（= `FK(关节段目标)`：增量基准与上位判到位的参考）+ `POSE_FRAME`（与位姿下发同系，piper 为
-`flange`）。
+（= `FK(关节段目标)`：增量基准与上位判到位的参考）+ `POSE_FRAME`（与位姿下发同系；piper 默认
+开启 `robot.tcp`，实际 `pose_frame` / 逐臂 `tcp_offset` 由 discover 上报，edge 不再写死 `flange`）。
 
 **增量原语的基准与到位判定**（MIT 力矩控制下的硬要求）：
 
@@ -282,6 +310,16 @@ robots/motrix_edge/
    `settle=False` 只用于明确的**流式场景**（`chunk_step` 路径），工具 description 里必须写清「不保证到达」。
    `chunk_step` 本身不参与 settle。
 
+**夹爪的到位判定与两条例外**（否则每次夹取都白等一个停滞窗口）：
+
+-   `env.set_gripper` 的容差是 `gripper_tol`（归一化开合度，缺省 0.05）；夹住物体时实测停在物体宽度、
+    **永远进不了容差** → 由 `gripper_blocked_s`（缺省 0.1s，开合度误差停在 `grasp_gap` 以上且不再变化）
+    早退为 `reached: false` + `stalled: true` + `gripper_blocked: true`，回执里的 `grasp_status`
+    才是「夹住」的判据（不是 `reached`）；
+-   夹爪**不参与 dwell**（`gripper_dwell_s`，缺省 0）：夹爪目标零阶保持、到达即静止，dwell 没有保护作用；
+-   只有**本次确实改了夹爪目标**的原语才把开合度纳入到位判定（`reset_home` 会比对复位前后的夹爪目标；
+    `recover_joint_posture` 保持夹爪原目标，不参与）。夹着物体做归位不再因为「夹爪没张开」而判未到位。
+
 **相机名的 artifact 约束**（RPent 的 `EnvState._validate_name`）：`raw_camera_frames` 的 key 会被
 直接当成 PNG 基名，故相机名不能含 `.` 或 `/`；`agent_observation.inline_cameras` 必须与落盘基名完全
 一致（不能带 `.png` 或路径），否则 `dump_state` 找不到图。
@@ -307,7 +345,7 @@ P/D、`t_ff = 0`（**无重力前馈**）→ **存在稳态误差**，「设定�
 
 **夹爪的 `stalled` 是「接触/夹住」不是失败**：`close_gripper` 撞到物体时关节到不了目标值 →
 edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成功的证据，`dump_state` 随后
-落盘的图会看到夹住。故夹爪工具应把 `stalled` 当「已接触」，不要与 `move_delta` 的受阻同等对待；
+落盘的图会看到夹住。故夹爪工具应把 `stalled` 当「已接触」，不要与 `translate_tool` 的受阻同等对待；
 若想要「不阻塞、只看观测」，逐次传 `settle=False`（回 `reached: null`）或放宽 `rot_tol`。
 
 ### 实际取值（edge 认到的机器）
@@ -318,7 +356,7 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
 | 臂       | `left` / `right`（物理顺序；RPent 眼里每臂 7 = 值 6 + 夹爪 1，由桥接层拼 / 拆）                                                                                          |
 | 动作空间 | `joint`（每臂 6 关节角，缺省）/ `pose`（每臂 `xyz + rpy`，绝对）/ `pose_delta`（每臂 `xyz + rpy` 增量，**基准归机器人**）/ `gripper`（每臂 1）——RPent 每臂 7 = 值 + 夹爪 |
 | 夹爪     | `[0, 1]`（0 = 闭合，1 = 张开）                                                                                                                                           |
-| 末端位姿 | `observations/pose` = 每臂 `xyz + rpy`（米 / 弧度）+ `pose_frame`（如 `flange`）；每臂块另给 quat `tcp_pose`                                                             |
+| 末端位姿 | `observations/pose` = 每臂 `xyz + rpy`（米 / 弧度）+ `pose_frame`（`flange` / `tcp`，由 discover 上报）；每臂块另给 quat `tcp_pose`                                      |
 | 任务语言 | `env.get_task_language` 读推理会话 prompt；真机任务文本建议由 `tasks.py` 自己给（RPent 侧未调用它）                                                                      |
 
 ### 启动顺序（P1-3）
@@ -329,7 +367,7 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
 3) 起 RPent 侧（--robot motrix_edge --env-endpoint http://<edge>:8000）
 ```
 
--   RPent 的 eval client 连接时会立刻 `env.reset`（走命令通道、**要租约**）→ 没有活跃租约时
+-   RPent 的 eval client 连接时会立刻 `env.reset_home`（走命令通道、**要租约**）→ 没有活跃租约时
     启动即 `ok=false kind=lease`；`env.get_env_meta` 的 `lease` 段（`lease_id` / `source` /
     `satisfied` / `required` / `state` / `expires_at` / `expires_in_s` / `reason`）让 agent
     在连之前就能自检。**`satisfied` 的语义是「租约现在可用」（能过 `require`）**，不只是
@@ -343,8 +381,8 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
 ### Smoke 任务（先跑这一条，再谈长程任务）
 
 `healthz` → `env.get_env_meta`（核对相机/臂/action_dim）→ `env.get_camera_meta`（核对
-`agent_observation.inline_cameras`）→ `env.reset` → `env.get_robot_state` →
-小幅 `move_delta`（±1–2 cm，看 `reached` 与 `final_err`）→ `view_env_state`（确认 PNG artifact
+`agent_observation.inline_cameras`）→ `env.reset_home` → `env.get_robot_state` →
+小幅 `translate_tool`（±1–2 cm，看 `reached` 与 `final_err`）→ `view_env_state`（确认 PNG artifact
 与内联图都对）→ `set_gripper` → `recover_joint_posture`（确认夹爪保持）。
 
 ## 命名约定（`<scope>/<verb>`）
@@ -384,7 +422,7 @@ edge 回 `reached: false` + `stalled: true`（~1s 内）——这正是抓取成
 
 ## 安全、并发与租约
 
--   **参数钳制**：facade 不做「转发器」——`move_delta` 的位移量、`set_gripper` 的值域、
+-   **参数钳制**：facade 不做「转发器」——`translate_tool` 的位移量、`set_gripper` 的值域、
     工作空间盒全部走 primitives 的校验器（越界 **400 / `ok=false`**，不静默截断）；
 -   **单飞**：同一时刻至多一个写操作（primitives 已有的 409 语义在 RPC 面转成 `ok=false`）；
 -   **急停最高优先**：`robot/estop` 仍走 critical 旁路；facade 的在飞操作转 `aborted`；

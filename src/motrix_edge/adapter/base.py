@@ -263,7 +263,7 @@ class RobotAdapter(ABC):
     # 是否同时发布目标位姿（FK(关节段目标)）；只提供实测 FK 的机器人保持 False。
     HAS_POSE_TARGET: bool = False
     # ``pose`` 值所在的坐标系（如 "flange" / "tcp" / "fk"）：下发的位姿目标与读到的位姿
-    # **必须同系**，否则 ``move_delta`` 这类「当前位姿 + 增量」会偏一个常量。
+    # **必须同系**，否则 ``translate_tool`` 这类「当前位姿 + 增量」会偏一个常量。
     POSE_FRAME: str = "unknown"
     # 启用的臂（物理顺序，如 ("left", "right")；空 = 无臂概念，不做臂裁剪）
     ARM_NAMES: tuple[str, ...] = ()
@@ -614,6 +614,35 @@ class RobotAdapter(ABC):
             return per_arm
         return per_arm * len(self.enabled_arms)
 
+    # ---- 相机静态元数据 / 标定外参（深度与世界坐标查询用；可关）----------------
+    def camera_infos(self) -> dict[str, dict]:
+        """相机静态元数据（尺寸 / **彩色内参** / 深度比例 / 安装方式）；不可用 → ``{}``。
+
+        静态数据（不随帧变），真实适配器惰性查询并缓存；缺省实现表示进程未上报。深度查询在
+        缺失时只丢米制 / 坐标字段，图像观测照常。
+        """
+        return {}
+
+    def frame_set(self):
+        """统一坐标系外参产物（:class:`motrix_edge.geometry.FrameSet`）；未标定 → ``None``。"""
+        return None
+
+    def pose_by_arm(self, vector) -> dict[str, np.ndarray]:
+        """位姿向量（``observations/pose``，启用臂 × 每臂 ``xyz + rpy``）→ **按臂名**的 6 维块。
+
+        形状对不上（无臂概念 / 维数不符 / 空）→ 空 dict，**不猜布局**——调用方（腕相机外参合成）
+        据此跳过坐标换算。顺序与 ``enabled_arms`` 对齐（布局的单一事实来源在适配器）。
+        """
+        per_arm = self.effective_pose_dim_per_arm()
+        arms = [str(arm) for arm in (self.enabled_arms or [])]
+        if per_arm < 6 or not arms or vector is None:
+            return {}
+        values = np.asarray(vector, dtype=np.float64).reshape(-1)
+        if values.size != per_arm * len(arms):
+            return {}
+        blocks = values.reshape(len(arms), per_arm)
+        return {arm: blocks[index, :6].copy() for index, arm in enumerate(arms)}
+
     # ---- observe（读取最新观测缓存，被预览 / policy 推理消费）------------------
     @abstractmethod
     def observe(self) -> dict | None:
@@ -756,5 +785,5 @@ class RobotAdapter(ABC):
 
     # ---- 生命周期辅助 ----------------------------------------------------------
     def reset(self) -> None:
-        """程序复位到 home（非阻塞）：设置 home 目标，由后续 observe()/rollout() 推进。"""
+        """程序复位到 home：设置 home 目标；HTTP 路径在控制线程应用目标后返回。"""
         pass

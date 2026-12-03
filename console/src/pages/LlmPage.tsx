@@ -40,35 +40,66 @@ const OPERATION_CATALOG: Record<string, Omit<Operation, "method">> = {
         readOnly: true,
         defaultArgs: "{}",
     },
-    "env.reset": {
+    "env.reset_home": {
         label: "复位机器人",
         description: "恢复机器人安全姿态，属于受控写操作。",
         readOnly: false,
         defaultArgs: "{}",
     },
-    "env.move_delta": {
-        label: "相对移动",
-        description: "按 RPent 定义的增量移动机械臂。",
+    "env.translate_tool": {
+        label: "末端相对移动",
+        description: "沿末端语义轴（前 / 左 / 上）平移机械臂。",
         readOnly: false,
-        defaultArgs: '{\n  "delta": []\n}',
+        defaultArgs: '{\n  "arm": "left",\n  "delta_xyz": [0.02, 0.0, 0.0],\n  "settle": false\n}',
+    },
+    "env.translate_world": {
+        label: "世界坐标平移",
+        description: "沿固定 world 轴平移机械臂。",
+        readOnly: false,
+        defaultArgs: '{\n  "arm": "left",\n  "delta_xyz": [0.02, 0.0, 0.0],\n  "settle": false\n}',
+    },
+    "env.rotate_tool": {
+        label: "末端相对旋转",
+        description: "绕末端语义轴旋转机械臂。",
+        readOnly: false,
+        defaultArgs: '{\n  "arm": "left",\n  "delta_rpy": [0.0, 0.0, 0.05],\n  "settle": false\n}',
+    },
+    "env.rotate_world": {
+        label: "世界坐标旋转",
+        description: "绕 world 轴旋转机械臂（保持作用点位置）。",
+        readOnly: false,
+        defaultArgs: '{\n  "arm": "left",\n  "delta_rpy": [0.0, 0.0, 0.05],\n  "settle": false\n}',
+    },
+    "env.set_joint_positions": {
+        label: "关节绝对目标",
+        description: "设置所选臂的绝对关节角。",
+        readOnly: false,
+        defaultArgs: '{\n  "arm": "left",\n  "target_joint": [0, 0, 0, 0, 0, 0],\n  "settle": false\n}',
+    },
+    "env.offset_joints": {
+        label: "关节增量",
+        description: "在机器人当前关节目标上叠加增量。",
+        readOnly: false,
+        defaultArgs: '{\n  "arm": "left",\n  "delta_joint": [0, 0, 0, 0, 0, 0],\n  "settle": false\n}',
     },
     "env.move_to": {
         label: "移动到目标",
-        description: "移动到给定的 TCP / 法兰目标位姿。",
+        description: "移动到给定的 world 绝对末端位姿。",
         readOnly: false,
-        defaultArgs: '{\n  "pose": []\n}',
+        defaultArgs:
+            '{\n  "arm": "left",\n  "target": [0.3, 0.1, 0.35],\n  "rpy": [0.0, 0.0, 0.0],\n  "settle": false\n}',
     },
     "env.look_at": {
         label: "看向目标",
-        description: "让指定机械臂末端朝向目标点。",
+        description: "让指定机械臂末端朝向 world 目标点。",
         readOnly: false,
-        defaultArgs: '{\n  "target": []\n}',
+        defaultArgs: '{\n  "arm": "left",\n  "target": [0.3, 0.1, 0.35],\n  "keep": "target",\n  "settle": false\n}',
     },
     "env.set_gripper": {
         label: "设置夹爪",
         description: "设置指定机械臂夹爪开合值。",
         readOnly: false,
-        defaultArgs: '{\n  "value": 0\n}',
+        defaultArgs: '{\n  "arm": "right",\n  "open": true,\n  "settle": false\n}',
     },
 };
 
@@ -202,7 +233,7 @@ export function LlmPage() {
                 (op.method + op.label + op.description).toLowerCase().includes(lower) ||
                 (lower.includes("状态") && op.method === "env.get_robot_state") ||
                 (lower.includes("观测") && op.method === "env.get_observation") ||
-                (lower.includes("复位") && op.method === "env.reset")
+                (lower.includes("复位") && op.method === "env.reset_home")
         );
         setMessages((old) => [
             ...old,

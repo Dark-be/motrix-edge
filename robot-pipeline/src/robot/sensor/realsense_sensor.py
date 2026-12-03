@@ -51,6 +51,9 @@ class RealsenseSensor(Sensor):
         self.pipeline = None
         self.config = None
         self.align = None
+        self.color_size = None
+        self.color_intrinsics: dict = {}
+        self.depth_scale: float | None = None
 
     def connect(
         self,
@@ -133,6 +136,41 @@ class RealsenseSensor(Sensor):
         except RuntimeError as e:
             raise RuntimeError(f"Error starting camera: {str(e)}")
         self.align = rs.align(rs.stream.color) if self.align_depth else None
+
+        self.color_size = tuple(color_size)
+        try:
+            active = self.pipeline.get_active_profile()
+            stream = active.get_stream(rs.stream.color).as_video_stream_profile()
+            intr = stream.get_intrinsics()
+            self.color_intrinsics = {
+                "fx": float(intr.fx),
+                "fy": float(intr.fy),
+                "cx": float(intr.cx),
+                "cy": float(intr.cy),
+            }
+            if self.enable_depth:
+                self.depth_scale = float(active.get_device().first_depth_sensor().get_depth_scale())
+        except (RuntimeError, AttributeError, TypeError, ValueError) as exc:  # 元数据拿不到 → 深度 / 坐标功能关闭
+            debug_print(self.name, f"camera intrinsics unavailable: {exc}", "WARNING")
+
+    def camera_information(self) -> dict:
+        """相机静态元数据（键名与 edge adapter 契约一致，见 ``http_contract``）。
+
+        ``intrinsics`` = **彩色内参**（深度开启且对齐后，深度图与彩色图共用同一像素网格，
+        故它就是反投影用的那套内参）；``depth`` 段（无深度时为 None）含
+        ``scale``（原始值 → 米）与 ``aligned_to_color``。
+        """
+        size = self.color_size or (0, 0)
+        info: dict = {
+            "name": self.name,
+            "width": int(size[0]),
+            "height": int(size[1]),
+            "intrinsics": dict(self.color_intrinsics or {}),
+            "depth": None,
+        }
+        if self.enable_depth and self.depth_scale is not None:
+            info["depth"] = {"scale": float(self.depth_scale), "aligned_to_color": self.align is not None}
+        return info
 
     @staticmethod
     def _frame_time(frame, fallback_ns):

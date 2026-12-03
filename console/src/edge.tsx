@@ -36,7 +36,7 @@ export interface LogEntry {
 export interface ChunkTrajectory {
     /** 逐步动作向量（形状同一次 `infer rollout` 的 `actions`） */
     actions: number[][];
-    /** 每步动作的语义：joint / pose / pose_delta / gripper（`+` 分隔的段序列） */
+    /** 每步动作的语义：joint / joint_delta / pose / pose_delta / gripper（`+` 分隔的段序列） */
     layout: string;
     /** 采集时的 RTC 步号（视口底部标签用） */
     step: number | null;
