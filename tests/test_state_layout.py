@@ -579,6 +579,20 @@ def test_rollout_layout_block_order_follows_arms_and_warns_when_clipping_gripper
     assert any("gripper target clipped" in str(args) for args in warnings)
 
 
+def test_joint_delta_adds_to_joint_target_and_preserves_gripper(dual_piper):
+    """``joint_delta``：叠加在机器人当前关节目标上（基准归机器人），夹爪目标不变。"""
+    robot = _robot(dual_piper)
+    robot.target_action = np.concatenate([np.full(12, 0.2), np.array([0.5, 0.6])])
+
+    assert robot.rollout(
+        np.full(12, 0.1),
+        layout="joint_delta",
+        commit_guard=_commit_now,
+    )
+    assert robot.target_action[:12].tolist() == pytest.approx([0.3] * 12)
+    assert robot.target_action[12:].tolist() == pytest.approx([0.5, 0.6])
+
+
 def test_robot_arm_scope_preserves_declared_case(dual_piper):
     """robot 与 Edge 一样按广播臂名精确匹配，只 trim 请求值，不 lower。"""
     robot = _robot(dual_piper)
@@ -884,7 +898,13 @@ def test_cartesian_layouts_are_advertised_for_dual_piper(dual_piper):
     layouts = dual_piper.DualPiperRobot.action_layouts()
 
     assert {"pose", "pose_delta", "pose+gripper", "gripper+pose_delta"} <= set(layouts)
-    assert dual_piper.DualPiperRobot.action_dims() == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
+    assert dual_piper.DualPiperRobot.action_dims() == {
+        "joint": 12,
+        "joint_delta": 12,
+        "pose": 12,
+        "pose_delta": 12,
+        "gripper": 2,
+    }
 
 
 def test_dual_piper_scoped_pose_uses_static_solver_and_preserves_other_arm(dual_piper, monkeypatch):

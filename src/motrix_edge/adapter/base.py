@@ -77,9 +77,10 @@ Action = Sequence[float] | np.ndarray
 class ActionSpace(str, Enum):
     """动作空间（flat 动作向量的语义）——策略声明、adapter 校验、机器人进程最终解释。
 
-    四个空间**各自只表达一件事**，值都按 ``ARM_NAMES`` 逐臂展开（每臂等长）：
+    各空间**各自只表达一件事**，值都按 ``ARM_NAMES`` 逐臂展开（每臂等长）：
 
     - ``JOINT``（缺省）：每臂 6 关节角，**绝对目标**；
+    - ``JOINT_DELTA``：每臂 6 关节角**增量**，叠加在机器人当前关节段目标上；
     - ``POSE``：每臂 ``xyz + rpy`` 末端位姿**绝对目标**；由机器人侧求解器转成关节目标后执行
       （运动学归机器人侧，edge 不解释机器人结构）；
     - ``POSE_DELTA``：每臂 ``xyz + rpy`` 位姿**增量**；机器人侧叠加在**当前关节段目标**的正解
@@ -89,6 +90,7 @@ class ActionSpace(str, Enum):
     """
 
     JOINT = "joint"
+    JOINT_DELTA = "joint_delta"
     POSE = "pose"
     POSE_DELTA = "pose_delta"
     GRIPPER = "gripper"
@@ -97,6 +99,7 @@ class ActionSpace(str, Enum):
 # 与机器人侧（``BaseRobot.ACTION_SPACE_*``）同名同值的字符串别名：共享内存 / 机器进程
 # 契约层（不依赖枚举实例的场合）直接用字符串常量。
 ACTION_SPACE_JOINT = ActionSpace.JOINT.value
+ACTION_SPACE_JOINT_DELTA = ActionSpace.JOINT_DELTA.value
 ACTION_SPACE_POSE = ActionSpace.POSE.value
 ACTION_SPACE_POSE_DELTA = ActionSpace.POSE_DELTA.value
 ACTION_SPACE_GRIPPER = ActionSpace.GRIPPER.value

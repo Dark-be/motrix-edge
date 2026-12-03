@@ -58,6 +58,7 @@ class SinglePiperRobot(BaseRobot):
     POSE = 6
     ACTION_SPACES = (
         BaseRobot.ACTION_SPACE_JOINT,
+        BaseRobot.ACTION_SPACE_JOINT_DELTA,
         BaseRobot.ACTION_SPACE_POSE,
         BaseRobot.ACTION_SPACE_POSE_DELTA,
         BaseRobot.ACTION_SPACE_GRIPPER,

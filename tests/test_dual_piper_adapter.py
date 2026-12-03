@@ -107,8 +107,8 @@ def test_identity_and_capabilities():
 
     assert (adapter.name, adapter.type) == ("Piper", "dual_piper")
     assert caps.action_dim == 14  # 兼容字段 = 缺省 joint+gripper 布局
-    assert caps.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
-    assert caps.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert caps.action_dims == {"joint": 12, "joint_delta": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
+    assert caps.action_spaces == ["joint", "joint_delta", "pose", "pose_delta", "gripper"]
     assert caps.pose_frame == "flange"
     # 观测键 = observe() 实际产出的键（状态向量 qpos + 实际执行向量 action + 位姿），相机键在后
     assert caps.observation_keys[:3] == [KEY_QPOS, KEY_ACTION, KEY_POSE]
@@ -619,13 +619,13 @@ def test_pose_frame_declares_flange():
 
 
 def test_pose_layout_is_advertised_and_forwarded():
-    """四个空间都已接入：宣称 joint / pose / pose_delta / gripper，且 rollout / execute 的 body 带 ``layout``。
+    """五个空间都已接入：宣称 joint / joint_delta / pose / pose_delta / gripper，且 body 带 ``layout``。
 
-    joint / pose / pose_delta 扁平维度相同，漏传就是静默误解释。
+    joint / joint_delta / pose / pose_delta 扁平维度相同，漏传就是静默误解释。
     """
     http = _FakeHttp()
     adapter = _adapter(http)
-    assert adapter.capabilities.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert adapter.capabilities.action_spaces == ["joint", "joint_delta", "pose", "pose_delta", "gripper"]
     assert adapter.normalize_action_space("pose") is ActionSpace.POSE
 
     action = np.arange(12, dtype=np.float64)
@@ -640,6 +640,22 @@ def test_pose_layout_is_advertised_and_forwarded():
         (
             PATH_EXECUTE,
             {FIELD_ACTION: action.tolist(), FIELD_LAYOUT: "pose", FIELD_ARMS: ["left", "right"]},
+        ),
+    ]
+
+
+def test_joint_delta_layout_is_forwarded_without_home_expansion():
+    """``joint_delta`` 是关节段的非法向增量：按请求 arm 作用域原样转发，不按 HOME 展开。"""
+    http = _FakeHttp()
+    adapter = _adapter(http)
+    action = np.arange(6, dtype=np.float64)
+
+    adapter.rollout(action, layout="joint_delta", arms=["right"])
+
+    assert http.posts == [
+        (
+            PATH_ROLLOUT,
+            {FIELD_ACTION: action.tolist(), FIELD_LAYOUT: "joint_delta", FIELD_ARMS: ["right"]},
         ),
     ]
 

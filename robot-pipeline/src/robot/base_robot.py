@@ -136,6 +136,7 @@ class BaseRobot:
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
     ACTION_SPACE_JOINT = "joint"
+    ACTION_SPACE_JOINT_DELTA = "joint_delta"
     ACTION_SPACE_POSE = "pose"
     ACTION_SPACE_POSE_DELTA = "pose_delta"
     ACTION_SPACE_GRIPPER = "gripper"
@@ -318,6 +319,7 @@ class BaseRobot:
             )
         supported_spaces = {
             self.ACTION_SPACE_JOINT,
+            self.ACTION_SPACE_JOINT_DELTA,
             self.ACTION_SPACE_POSE,
             self.ACTION_SPACE_POSE_DELTA,
             self.ACTION_SPACE_GRIPPER,
@@ -500,6 +502,7 @@ class BaseRobot:
         arms = cls.state_arm_count()
         dims = {
             cls.ACTION_SPACE_JOINT: cls.JOINT // arms,
+            cls.ACTION_SPACE_JOINT_DELTA: cls.JOINT // arms,
             cls.ACTION_SPACE_POSE: cls.POSE_DIM_PER_ARM,
             cls.ACTION_SPACE_POSE_DELTA: cls.POSE_DIM_PER_ARM,
             cls.ACTION_SPACE_GRIPPER: cls.GRIPPER // arms,
@@ -780,15 +783,23 @@ class BaseRobot:
         value_kind = next((kind for kind in offsets if kind != self.ACTION_SPACE_GRIPPER), None)
         if value_kind is not None:
             offset, dim = offsets[value_kind]
-            if value_kind == self.ACTION_SPACE_JOINT:
+            delta = value_kind == self.ACTION_SPACE_JOINT_DELTA
+            if value_kind in (self.ACTION_SPACE_JOINT, self.ACTION_SPACE_JOINT_DELTA):
                 full = target[: self.JOINT].copy()
             else:
                 full = np.zeros(self.POSE, dtype=np.float64)
             for row, arm in enumerate(plan.scope):
                 index = names.index(arm)
-                full[index * dim : (index + 1) * dim] = plan.blocks[row, offset : offset + dim]
-            seed = None if value_kind == self.ACTION_SPACE_JOINT else target[: self.JOINT]
-            solved = self._prepare_target(full, value_kind, scope=plan.scope, seed=seed)
+                span = slice(index * dim, (index + 1) * dim)
+                if delta:
+                    full[span] += plan.blocks[row, offset : offset + dim]
+                else:
+                    full[span] = plan.blocks[row, offset : offset + dim]
+            if delta:
+                solved = full
+            else:
+                seed = None if value_kind == self.ACTION_SPACE_JOINT else target[: self.JOINT]
+                solved = self._prepare_target(full, value_kind, scope=plan.scope, seed=seed)
             for arm in plan.scope:
                 index = names.index(arm)
                 span = slice(index * per_arm, (index + 1) * per_arm)

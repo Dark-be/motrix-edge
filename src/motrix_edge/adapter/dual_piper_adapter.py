@@ -33,12 +33,14 @@ from motrix_edge.adapter.http_shm_adapter import HttpShmAdapter
 # ---- 双臂布局（各动作空间按臂等长展开；物理顺序 = DUAL_ARM_NAMES）----
 # 双臂机型共享同一组段维度（各机型再用 ACTION_SPACES 裁剪实际能力）：
 #   joint      → 每臂 6 关节角      → 双臂 12
+#   joint_delta → 每臂 6 关节角增量   → 双臂 12（基准 = 机器人当前关节段目标）
 #   pose       → 每臂 xyz + rpy     → 双臂 12
 #   pose_delta → 每臂 xyz + rpy 增量 → 双臂 12（与 pose 同形，语义不同）
 #   gripper    → 每臂 1 夹爪        → 双臂 2
 DUAL_ARM_NAMES = ("left", "right")
 DUAL_ARM_ACTION_DIM_PER_ARM = {
     ActionSpace.JOINT.value: 6,
+    ActionSpace.JOINT_DELTA.value: 6,
     ActionSpace.POSE.value: 6,
     ActionSpace.POSE_DELTA.value: 6,
     ActionSpace.GRIPPER.value: 1,
@@ -68,7 +70,13 @@ class DualPiperAdapter(HttpShmAdapter):
     # 解算成关节目标（IK，失败回 422 且不改目标），再走 MIT 关节通路——**不经 move_p**，不引入
     # 第二套运动模式；``pose_delta`` 的基准是**关节段目标**的正解位姿（不是实测位姿，见
     # wiki/design/robot_pipeline_cartesian.md「位姿增量」）。
-    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
+    ACTION_SPACES = (
+        ActionSpace.JOINT,
+        ActionSpace.JOINT_DELTA,
+        ActionSpace.POSE,
+        ActionSpace.POSE_DELTA,
+        ActionSpace.GRIPPER,
+    )
     DEFAULT_LAYOUT = VALUE_LAYOUT_JOINT_GRIPPER
     POSE_DIM_PER_ARM = 6
     HAS_POSE_TARGET = True

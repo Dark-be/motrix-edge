@@ -123,7 +123,7 @@ def _robot_name(robot) -> str:
 
 
 def _robot_action_dims(robot) -> dict[str, int]:
-    """各**已声明**动作段的维度（joint / pose / pose_delta / gripper）。"""
+    """各**已声明**动作段的维度（joint / joint_delta / pose / pose_delta / gripper）。"""
     action_dims = getattr(robot, "action_dims", None)
     if callable(action_dims):
         return {str(key): int(value) for key, value in action_dims().items()}
@@ -244,7 +244,7 @@ class ActionRequest(BaseModel):
         default=None,
         description=(
             "下发布局：每臂块内的段序列，段名用 '+' 连接、书写顺序即块内顺序，"
-            "如 joint / pose / pose_delta / gripper / pose+gripper"
+            "如 joint / joint_delta / pose / pose_delta / gripper / pose+gripper"
             "（缺省 joint+gripper，兼容公开交错动作向量）"
         ),
     )

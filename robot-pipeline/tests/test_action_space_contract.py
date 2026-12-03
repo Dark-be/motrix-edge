@@ -14,6 +14,7 @@
 
 """Robot HTTP 动作布局与遥操作模式契约。"""
 
+import numpy as np
 from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from server.contract_server import create_app
@@ -216,3 +217,44 @@ def test_capture_status_exposes_recorder_diagnostics():
         "head_skip": None,
         "recording": {"phase": "recording", "dropped": {}},
     }
+
+
+class _DeltaRobot(BaseRobot):
+    """两关节单臂：用于验证 ``joint_delta`` 叠加在内部目标上（不改夹爪、不走进位姿求解）。"""
+
+    NAME = "delta"
+    SHM_NAME = "unused_joint_delta_contract"
+    ADAPTER_TYPE = "delta_robot"
+    ROBOT_MODEL_ID = "delta"
+    ROBOT_MODEL_VERSION = "1"
+    ARM_NAMES = ("arm",)
+    ARM_CONTROLLERS = {"arm": "arm"}
+    JOINTS_PER_ARM = 2
+    JOINT = 2
+    GRIPPER = 1
+    POSE = 0
+    ACTION_SPACES = (BaseRobot.ACTION_SPACE_JOINT, BaseRobot.ACTION_SPACE_JOINT_DELTA, BaseRobot.ACTION_SPACE_GRIPPER)
+
+    def get_observation_joint(self):
+        return np.array([0.2, 0.3])
+
+    def get_observation_gripper(self):
+        return np.array([0.5])
+
+    def get_observation_images(self):
+        return {}
+
+
+def test_joint_delta_layout_accumulates_on_committed_target():
+    """``joint_delta`` 是增量：叠加在当前目标上，夹爪段不受影响。"""
+    robot = _DeltaRobot({"init_joint": [0.2, 0.3], "init_gripper": [0.5]})
+    committed = []
+
+    def commit_guard(commit):
+        committed.append(True)
+        commit()
+
+    robot.apply_layout(np.array([0.1, -0.2]), layout="joint_delta", commit_guard=commit_guard)
+
+    assert committed
+    np.testing.assert_allclose(robot.target_action, [0.3, 0.1, 0.5])

@@ -179,10 +179,10 @@ ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`�
     -   `GRIPPER_DEADZONE`：`DualPiperRobot` 的夹爪死区私有约定（当前为 0.2）
     -   `IMAGE_NAMES` / `IMAGES`：相机名与分辨率
     -   `SHM_NAME`：观测共享内存名
-    -   `ACTION_SPACES`：支持的动作空间（四个：`joint` / `pose` / `pose_delta` / `gripper`；缺省
-        `joint` + `gripper`）——控制器能解算 `pose` 时才声明它；位姿动作需实现 `_prepare_target()`，
-        `pose_delta` 还依赖 `get_target_pose()`。robot server 据此校验下发 layout；Edge adapter 的
-        公共能力声明由其自身已接入的契约决定
+    -   `ACTION_SPACES`：支持的动作空间（`joint` / `joint_delta` / `pose` / `pose_delta` / `gripper`；
+        缺省 `joint` + `gripper`）——控制器能解算 `pose` 时才声明它；位姿动作需实现 `_prepare_target()`，
+        `pose_delta` 还依赖 `get_target_pose()`；`joint_delta` 直接叠加关节段目标，无需额外钩子。
+        robot server 据此校验下发 layout；Edge adapter 的公共能力声明由其自身已接入的契约决定
     -   `CAPABILITIES`：能力声明（capture / execute / streaming）
     -   身份常量：`NAME`（展示名缺省值，配置 `robot.name` 可覆盖）/ `ADAPTER_TYPE` /
         `ROBOT_MODEL_ID` / `ROBOT_MODEL_VERSION`

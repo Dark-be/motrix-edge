@@ -29,7 +29,13 @@ class SinglePiperAdapter(DualPiperAdapter):
 
     ARM_NAMES = ("right",)
     DEFAULT_ENABLED_ARMS = ARM_NAMES
-    ACTION_SPACES = (ActionSpace.JOINT, ActionSpace.POSE, ActionSpace.POSE_DELTA, ActionSpace.GRIPPER)
+    ACTION_SPACES = (
+        ActionSpace.JOINT,
+        ActionSpace.JOINT_DELTA,
+        ActionSpace.POSE,
+        ActionSpace.POSE_DELTA,
+        ActionSpace.GRIPPER,
+    )
     HOME = {
         ActionSpace.JOINT.value: [0.0] * 6,
         ActionSpace.GRIPPER.value: [1.0],

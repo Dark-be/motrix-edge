@@ -119,7 +119,7 @@ FIELD_SUPPORTED_ADAPTERS = "supported_adapters"  # robot：声明支持的 adapt
 FIELD_ROBOT_MODEL_ID = "robot_model_id"  # connect / robot：机器人型号
 FIELD_ROBOT_MODEL_VERSION = "robot_model_version"  # robot：机器人型号版本
 FIELD_ACTION_DIM = "action_dim"  # robot：公开组合动作向量维度（兼容字段，如双臂 14）
-FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 joint/pose/pose_delta=12, gripper=2）
+FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 joint/joint_delta/pose/pose_delta=12, gripper=2）
 FIELD_OBSERVATION_KEYS = "observation_keys"  # robot：观测键布局（含 observations/images/<cam>）
 FIELD_CONTROLLERS = "controllers"  # robot：控制器列表
 FIELD_SENSORS = "sensors"  # robot：传感器列表

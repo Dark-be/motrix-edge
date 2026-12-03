@@ -408,8 +408,8 @@ def test_dual_alicia_adapter_shares_piper_cartesian_capabilities(monkeypatch):
     adapter = get_adapter(make_discovered(name="Dual Alicia Piper", type="dual_alicia_piper"))
 
     caps = adapter.capabilities
-    assert caps.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
-    assert caps.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
+    assert caps.action_spaces == ["joint", "joint_delta", "pose", "pose_delta", "gripper"]
+    assert caps.action_dims == {"joint": 12, "joint_delta": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
     assert KEY_POSE in caps.observation_keys
     assert adapter.pose_dim == 12
     assert KEY_POSE in adapter.observe()
@@ -464,11 +464,13 @@ def test_single_piper_adapter_matches_robot_contract():
     assert adapter.ARM_NAMES == ("right",)
     assert adapter.enabled_arms == ["right"]
     assert adapter.action_dim == 7
-    assert adapter.capabilities.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert adapter.capabilities.action_spaces == ["joint", "joint_delta", "pose", "pose_delta", "gripper"]
     assert adapter.capabilities.pose_dim == 6
     assert adapter.capabilities.pose_frame == "flange"
     assert adapter.images == ["cam_head", "cam_right_wrist"]
-    assert {"joint+gripper", "pose+gripper", "pose_delta+gripper"} <= set(adapter.action_layouts())
+    assert {"joint+gripper", "joint_delta+gripper", "pose+gripper", "pose_delta+gripper"} <= set(
+        adapter.action_layouts()
+    )
 
 
 def test_get_single_piper_adapter_from_entry_point():
