@@ -221,6 +221,8 @@ class DiscoveredRobot:
     endpoint: str | None = None  # 进程自报的 SDK HTTP 指令地址（None = 用 adapter 类常量）
     shm_name: str | None = None  # 进程自报的观测共享内存名（None = 用 adapter 类常量）
     observation_keys: list[str] | None = None  # 进程本次实际发布布局；None = 旧进程未声明
+    pose_frame: str | None = None  # 进程上报的位姿系（flange / tcp）；None = 旧进程未声明
+    tcp_offset: dict[str, list[float]] | None = None  # TCP 在法兰系下的平移（米，逐臂）；None = 非 TCP
 
 
 class RobotAdapter(ABC):

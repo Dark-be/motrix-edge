@@ -51,9 +51,11 @@ from .http_contract import (
     FIELD_ENDPOINT,
     FIELD_NAME,
     FIELD_OBSERVATION_KEYS,
+    FIELD_POSE_FRAME,
     FIELD_ROBOT,
     FIELD_RUNNING,
     FIELD_SHM_NAME,
+    FIELD_TCP_OFFSET,
     FIELD_TYPE,
     PATH_DISCOVER,
 )
@@ -142,6 +144,8 @@ def _robot_from_mapping(robot: dict) -> DiscoveredRobot:
             if isinstance(robot.get(FIELD_OBSERVATION_KEYS), list)
             else None
         ),
+        pose_frame=str(robot[FIELD_POSE_FRAME]) if robot.get(FIELD_POSE_FRAME) else None,
+        tcp_offset=dict(robot[FIELD_TCP_OFFSET]) if isinstance(robot.get(FIELD_TCP_OFFSET), dict) else None,
     )
 
 
@@ -183,6 +187,10 @@ def get_adapter(
     )
     if discovered.observation_keys is not None:
         adapter_kwargs["observation_keys"] = discovered.observation_keys
+    if discovered.pose_frame is not None:
+        adapter_kwargs["pose_frame"] = discovered.pose_frame
+    if discovered.tcp_offset is not None:
+        adapter_kwargs["tcp_offset"] = discovered.tcp_offset
     adapter = adapter_cls(**adapter_kwargs)
     if required_capability is not None and not adapter.capabilities.supports(required_capability):
         raise ValueError(

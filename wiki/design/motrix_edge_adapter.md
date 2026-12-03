@@ -5,7 +5,8 @@
 `adapter/` 是**机器人硬件抽象层（HAL）**：核心（session / server / CLI）只依赖 `RobotAdapter`
 接口与 **entry point 发现**；具体机器人由外部 SDK / 包实现本接口并注册。适配器是**薄客户端**：
 身份与连接参数来自机器人进程 discover（`name` / `type` / `endpoint` / `shm_name`），能力
-（动作维度 / 相机 / capabilities）由 adapter **类级常量**定义——连接参数类常量退化为缺省值，
+（动作维度 / 相机 / capabilities）由 adapter **类级常量**定义——连接参数、位姿系与 TCP 偏移
+以 discover 上报优先、类常量退化为缺省值，
 指令经 HTTP 转发进程、观测经共享内存读取（SDK 自维护硬件与连接）。
 
 ## 目标与原则
@@ -74,7 +75,7 @@ adapter discover 绑定时应用（`_probe_adapter` → `apply_adapter_config`�
 | --------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | discover/health | `health()`                                               | 健康检查；实时 `GET /v1/health`，缓存 `running`，频率、遥操作与逐流诊断字段见 `http_contract.py`                                                    |
 |                 | `release()`                                              | 释放本地资源（惰性 HTTP 客户端 / 共享内存读者）                                                                                                     |
-| capabilities    | `capabilities`（属性）                                   | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 能力 dict                                                                                        |
+| capabilities    | `capabilities`（属性）                                   | 声明能力：动作维度 / 支持的动作空间 / 观测键布局 / 位姿系（`pose_frame`） / 能力 dict                                                               |
 | observe         | `observe()`                                              | 读取**最新观测缓存**（键集见下方观测键契约）；**不推进 / 不影响运行**                                                                               |
 | execute         | `execute(action, layout=None, arms=None)`                | 按布局与可选臂作用域下发 raw 动作并等待机器人进程发布最终同步回执；成功表示目标已提交                                                               |
 | teleop          | `set_teleop(enabled, mode=None)`                         | 遥操作 / **人工接管**（`mode=delta` 为锚点增量）；支持者记录 `teleop_enabled` / `teleop_mode` 供 server 状态上报，不支持者默认 no-op 且保持 `False` |

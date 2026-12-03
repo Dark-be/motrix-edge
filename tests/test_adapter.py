@@ -169,6 +169,32 @@ def test_discover_adapter_uses_reported_connection_params(monkeypatch):
     assert adapter.shm_name == "reported_obs"
 
 
+def test_discover_tcp_status_overrides_pose_frame_and_offsets():
+    """位姿系与 TCP 偏移以机器人上报为准：Edge 不再把 tcp 位姿误当 flange。"""
+    adapter = get_adapter(
+        make_discovered(
+            type="dual_piper",
+            pose_frame="tcp",
+            tcp_offset={"left": [0.0, 0.0, 0.13], "right": [0.0, 0.0, 0.08]},
+        )
+    )
+
+    assert adapter.pose_frame == "tcp"
+    assert adapter.capabilities.pose_frame == "tcp"
+    offsets = adapter.tcp_offset_by_arm()
+    np.testing.assert_allclose(offsets["left"], [0.0, 0.0, 0.13])
+    np.testing.assert_allclose(offsets["right"], [0.0, 0.0, 0.08])
+
+
+def test_old_process_without_tcp_status_keeps_adapter_pose_frame():
+    """旧机器人进程不带 pose_frame / tcp_offset：回退 adapter 类常量，不猜 TCP。"""
+    adapter = get_adapter(make_discovered(type="dual_piper"))
+
+    assert adapter.pose_frame == "flange"
+    assert adapter.capabilities.pose_frame == "flange"
+    assert adapter.tcp_offset_by_arm() == {}
+
+
 def test_discover_adapter_uses_runtime_depth_publication_layout(monkeypatch):
     robot = dict(
         _ROBOT_DICT,

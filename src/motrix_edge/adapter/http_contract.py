@@ -118,6 +118,8 @@ FIELD_TYPE = "type"  # robot：adapter 类型（entry point 名，用于实例�
 FIELD_SUPPORTED_ADAPTERS = "supported_adapters"  # robot：声明支持的 adapter 类型
 FIELD_ROBOT_MODEL_ID = "robot_model_id"  # connect / robot：机器人型号
 FIELD_ROBOT_MODEL_VERSION = "robot_model_version"  # robot：机器人型号版本
+FIELD_POSE_FRAME = "pose_frame"  # robot：位姿动作 / 观测的原点坐标系（flange / tcp）
+FIELD_TCP_OFFSET = "tcp_offset"  # robot：TCP 在法兰系下的平移（米，逐臂）；非 TCP → null
 FIELD_ACTION_DIM = "action_dim"  # robot：公开组合动作向量维度（兼容字段，如双臂 14）
 FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 joint/joint_delta/pose/pose_delta=12, gripper=2）
 FIELD_OBSERVATION_KEYS = "observation_keys"  # robot：观测键布局（含 observations/images/<cam>）
@@ -169,6 +171,7 @@ __all__ = [
     "FIELD_NAME",
     "FIELD_OBSERVATION_KEYS",
     "FIELD_OK",
+    "FIELD_POSE_FRAME",
     "FIELD_RECORDING",
     "FIELD_ROBOT",
     "FIELD_ROBOT_MODEL_ID",
@@ -182,6 +185,7 @@ __all__ = [
     "FIELD_SUPPORTED_ADAPTERS",
     "FIELD_TELEOP_ENABLED",
     "FIELD_TELEOP_MODE",
+    "FIELD_TCP_OFFSET",
     "FIELD_TYPE",
     "MOTION_REPLY_TIMEOUT",
     "PATH_CAPTURE_CANCEL",

@@ -19,7 +19,14 @@ from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from server.contract_server import create_app
 
-from motrix_edge.adapter.http_contract import PATH_CAPTURE_CANCEL, PATH_CAPTURE_END, PATH_CAPTURE_STATUS, TELEOP_MODES
+from motrix_edge.adapter.http_contract import (
+    FIELD_POSE_FRAME,
+    FIELD_TCP_OFFSET,
+    PATH_CAPTURE_CANCEL,
+    PATH_CAPTURE_END,
+    PATH_CAPTURE_STATUS,
+    TELEOP_MODES,
+)
 
 
 class _Robot(BaseRobot):
@@ -47,6 +54,21 @@ class _Robot(BaseRobot):
     def action_dim(cls):
         """Keep the historical combined-width override signature used by deployed subclasses."""
         return cls.state_vector_dim()
+
+
+class _TcpRobot(_Robot):
+    """同一个最小机器人，但启用 ``robot.tcp``：discover 必须上报帧名与逐臂偏移。"""
+
+    def __init__(self):
+        BaseRobot.__init__(
+            self,
+            {
+                "init_joint": [0.0],
+                "init_gripper": [1.0],
+                "tcp": {"enabled": True, "offset": [0.0, 0.0, 0.13]},
+            },
+        )
+        self.ready = True
 
 
 class _Env:
@@ -90,6 +112,19 @@ class _Env:
 
     def robot_execute(self, action, *, layout=None, arms=None):
         self.executes.append((action, layout, arms))
+
+
+def test_discover_reports_tcp_pose_frame_and_offsets():
+    """位姿读 / 写同系：discover 同时上报 pose_frame 与逐臂 tcp_offset，Edge 不再猜 flange。"""
+    env = _Env()
+    env.robot = _TcpRobot()
+    with TestClient(create_app(env)) as client:
+        response = client.post("/v1/discover")
+
+    assert response.status_code == 200
+    robot = response.json()["robot"]
+    assert robot[FIELD_POSE_FRAME] == "tcp"
+    assert robot[FIELD_TCP_OFFSET] == {"arm": [0.0, 0.0, 0.13]}
 
 
 def test_teleop_modes_match_edge_contract():

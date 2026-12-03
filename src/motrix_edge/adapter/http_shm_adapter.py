@@ -111,6 +111,8 @@ class HttpShmAdapter(RobotAdapter):
         endpoint: str | None = None,
         shm_name: str | None = None,
         observation_keys: list[str] | None = None,
+        pose_frame: str | None = None,
+        tcp_offset: dict[str, list[float]] | None = None,
     ):
         """中间件实例：身份与连接参数由 discover 赋予，缺省回退类常量。
 
@@ -119,6 +121,8 @@ class HttpShmAdapter(RobotAdapter):
           内存名）——discover 成功即可直接指令下发，不必与类常量保持一致；缺省（无
           discover，如进程内测试）回退类常量 ``SDK_URL`` / ``SHM_NAME``。
         - ``type`` 由类常量 ``ADAPTER_TYPE`` 确定（entry point 类型，用于实例化）。
+        - ``pose_frame`` / ``tcp_offset``：进程上报的位姿系与 TCP 偏移（读 / 写同系）；
+          旧进程未上报 → ``None``，回退类常量 ``POSE_FRAME``（未知时不做腕相机换算）。
         - 能力（动作维度 / 相机布局）由类级常量定义；运行时经 ``configure()`` 应用 Edge
           配置（启用臂 / 相机）。
         """
@@ -129,6 +133,15 @@ class HttpShmAdapter(RobotAdapter):
         self.robot_model_id = self.ROBOT_MODEL_ID
         self.robot_model_version = self.ROBOT_MODEL_VERSION
         self._capabilities = dict(self.CAPABILITIES)
+        self._pose_frame = str(pose_frame).strip() if pose_frame else None
+        self._tcp_offsets = self._normalize_tcp_offsets(tcp_offset)
+        unknown_arms = set(self._tcp_offsets) - set(self.ARM_NAMES)
+        if unknown_arms:
+            raise ValueError(f"discover tcp_offset has unknown arms {sorted(unknown_arms)}")
+        if self._pose_frame == "tcp" and not self._tcp_offsets:
+            raise ValueError("discover reported pose_frame='tcp' without a usable tcp_offset")
+        if self._tcp_offsets and self._pose_frame != "tcp":
+            raise ValueError(f"discover reported tcp_offset under pose_frame={self._pose_frame!r}")
         published_depths = list(self.DEPTH_CAMERAS) if observation_keys is None else depth_names_of(observation_keys)
         unknown_depths = [name for name in published_depths if name not in self.DEPTH_CAMERAS]
         if unknown_depths:
@@ -196,6 +209,30 @@ class HttpShmAdapter(RobotAdapter):
             self._http = None
         debug_print(self.name, f"{type(self).__name__} released.", "INFO")
 
+    @property
+    def pose_frame(self) -> str:
+        """位姿读 / 写共用的原点坐标系：机器人 discover 上报优先，旧进程回退类常量。"""
+        return self._pose_frame or self.POSE_FRAME
+
+    def tcp_offset_by_arm(self) -> dict[str, np.ndarray]:
+        """TCP 在法兰系下的平移（米，逐臂）；非 TCP / 旧进程未上报 → ``{}``。"""
+        return {arm: values.copy() for arm, values in self._tcp_offsets.items()}
+
+    @staticmethod
+    def _normalize_tcp_offsets(raw: dict[str, list[float]] | None) -> dict[str, np.ndarray]:
+        """校验 discover 的 ``tcp_offset``：逐臂 3 个有限数；形状不对直接拒绝（不猜）。"""
+        if raw is None:
+            return {}
+        if not isinstance(raw, dict):
+            raise ValueError("discover tcp_offset must be a per-arm mapping")
+        offsets = {}
+        for arm, value in raw.items():
+            array = np.asarray(value, dtype=np.float64).reshape(-1)
+            if array.shape != (3,) or not np.all(np.isfinite(array)):
+                raise ValueError(f"discover tcp_offset[{arm!r}] must be 3 finite meters")
+            offsets[str(arm)] = array
+        return offsets
+
     # ---- capabilities ----------------------------------------------------------
     @property
     def capabilities(self) -> RobotCapabilities:
@@ -215,7 +252,7 @@ class HttpShmAdapter(RobotAdapter):
             action_dims=dict(self.action_dims),
             action_spaces=[space.value for space in self.ACTION_SPACES],
             pose_dim=self.pose_dim,
-            pose_frame=self.POSE_FRAME,
+            pose_frame=self.pose_frame,
             observation_keys=obs_keys,
             capabilities=dict(self._capabilities),
         )

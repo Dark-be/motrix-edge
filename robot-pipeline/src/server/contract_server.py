@@ -75,6 +75,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_NAME,
     FIELD_OBSERVATION_KEYS,
     FIELD_OK,
+    FIELD_POSE_FRAME,
     FIELD_RECORDING,
     FIELD_ROBOT,
     FIELD_ROBOT_MODEL_ID,
@@ -85,6 +86,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_STATUS,
     FIELD_STREAMS,
     FIELD_SUPPORTED_ADAPTERS,
+    FIELD_TCP_OFFSET,
     FIELD_TELEOP_ENABLED,
     FIELD_TELEOP_FOLLOW_AXES,
     FIELD_TELEOP_FOLLOW_SPACE,
@@ -425,6 +427,7 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
         """
         endpoint = f"http://{request.headers.get('host') or f'{host}:{port}'}"
         name = _robot_name(robot)
+        tcp_status = robot.tcp_status() if callable(getattr(robot, "tcp_status", None)) else {}
         return {
             FIELD_STATUS: VALUE_STATUS_ACCEPTED,
             FIELD_ROBOT: {
@@ -435,6 +438,9 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
                 FIELD_SUPPORTED_ADAPTERS: [robot.ADAPTER_TYPE],
                 FIELD_ROBOT_MODEL_ID: robot.ROBOT_MODEL_ID,
                 FIELD_ROBOT_MODEL_VERSION: robot.ROBOT_MODEL_VERSION,
+                # 位姿读 / 写共用的原点与 TCP 偏移：Edge 据此换算腕相机外参，不能再猜 flange
+                FIELD_POSE_FRAME: str(tcp_status.get("pose_frame") or ""),
+                FIELD_TCP_OFFSET: tcp_status.get("tcp_offset"),
                 FIELD_ACTION_DIM: int(robot.action_dim()),
                 FIELD_ACTION_DIMS: _robot_action_dims(robot),
                 FIELD_ACTION_LAYOUTS: _robot_action_layouts(robot),
