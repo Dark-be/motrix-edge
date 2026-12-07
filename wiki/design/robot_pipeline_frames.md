@@ -96,16 +96,17 @@
 
 | 字段         | 内容                                                                 |
 | ------------ | -------------------------------------------------------------------- |
-| `xyz_camera` | 该像素在**相机光学系**下的 `[x, y, z]`（米）；无外参 / 无深度 → null |
+| `xyz_camera` | 该像素在**相机光学系**下的 `[x, y, z]`（米）；缺内参 / 无深度 → null |
 | `xyz_world`  | 同一点在 `world` 下的 `[x, y, z]`（米）；无外参 / 无深度 → null      |
 | `frame`      | `xyz_world` 的帧名（`"world"`）；不可用 → null                       |
 | `world`      | `world` 帧的**别名**（`"left_base"`）；不可用 → null                 |
+| `calibrated` | 该相机是否有可用外参产物（区分「未标定」与「缺同拍位姿」）           |
 
 -   反投影（内参来自同一相机的彩色内参，深度已对齐到彩色图）：
 
     $$X_{cam} = \Big[\tfrac{u_{px}-c_x}{f_x}\,z,\ \tfrac{v_{px}-c_y}{f_y}\,z,\ z\Big]$$
 
--   无外参时**不报错**：`xyz_*` 为 `null`，`depth_m` 照常给——深度查询本身不依赖外参。
+-   无外参时**不报错**：`xyz_world` 为 `null`（`calibrated: false`），`xyz_camera` / `depth_m` 照常给——深度查询本身不依赖外参。
 -   腕相机用**当前最新帧**的 `observations/pose` 合成（与深度同源同一帧缓存）；缺位姿 → `xyz_world`
     为 null、`xyz_camera` 照常给。
 

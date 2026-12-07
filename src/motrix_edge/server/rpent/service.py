@@ -44,7 +44,18 @@ from motrix_edge.adapter.base import (
 from motrix_edge.adapter.http_contract import VALUE_LAYOUT_SEPARATOR
 from motrix_edge.command import SOURCE_RPENT, CommandError
 from motrix_edge.geometry import (
+    IDENTITY,
+    ROLL_FREE,
+    WORLD_ALIAS,
+    WORLD_ARM,
     EgoAxes,
+    FrameError,
+    base_delta_from_ego,
+    chart_increment,
+    invert_transform,
+    pointing_rpy,
+    transform_points,
+    turned_deg,
 )
 from motrix_edge.lease import LeaseError, LeaseManager, LeaseState
 from motrix_edge.utils.data_handler import debug_print
@@ -56,6 +67,7 @@ from .coerce import (
     gripper_openness,
     seconds_until,
     space_value,
+    split_arm_and_vector,
     wrap_angles,
 )
 from .errors import RpentError
@@ -207,8 +219,14 @@ class RpentService:
             "env.reset_home": self._reset,
             "env.capture_episode_start": self._capture_episode_start,
             "env.capture_episode_end": self._capture_episode_end,
+            "env.translate_tool": self._move_delta,
+            "env.translate_world": self._move_delta_abs,
             "env.offset_joints": self._move_joint_delta,
             "env.set_joint_positions": self._move_joint_abs,
+            "env.rotate_tool": self._rotate_delta,
+            "env.rotate_world": self._rotate_world,
+            "env.move_to": self._move_to,
+            "env.look_at": self._look_at,
             "env.set_gripper": self._set_gripper,
             "env.recover_joint_posture": self._recover_joint_posture,
             "env.step": self._step,
@@ -481,6 +499,13 @@ class RpentService:
             "call_endpoint": "/call",
             # 末端（工具）系的轴命名（``space`` 已删：增量**只**有末端系语义）/ ``look_at`` 的指向轴
             # 都是**装配事实**，由本字段自描述（RPent 侧不要写死），现场可改 ``server.rpent.ego_axes``。
+            "ego_axes": self._ego_axes.as_dict(),
+            "delta_frame": DELTA_FRAME,
+            "delta_axes": ["forward", "left", "up"],
+            "translate_tool": {"input_frame": "tool", "delta_axes": ["forward", "left", "up"], "unit": "m"},
+            "translate_world": {"input_frame": "world", "delta_axes": ["x", "y", "z"], "unit": "m"},
+            "rotate_tool": {"input_frame": "tool", "delta_axes": ["forward", "left", "up"], "unit": "rad"},
+            "rotate_world": {"input_frame": "world", "delta_axes": ["x", "y", "z"], "unit": "rad"},
             "set_joint_positions": {
                 "unit": "rad",
                 "joint_dim_per_arm": view.value_dim(ActionSpace.JOINT),
@@ -492,6 +517,17 @@ class RpentService:
                 "base": "target",
                 "action_space": ActionSpace.JOINT_DELTA.value,
                 "supported": view.supports(ActionSpace.JOINT_DELTA),
+            },
+            "move_to": {"input_frame": "world"},
+            "look_at": {
+                "pointing_axis": self._ego_axes.forward,
+                "roll": ROLL_FREE,
+                "keeps": list(LOOK_AT_KEEPS),
+                "large_rotation_deg": LARGE_ROTATION_DEG,
+                "input_frame": "world",
+                # ``world`` 点会被换算到**该臂基座系**再算方向（见 ``_point_in_arm_base``）：
+                # 非 ``left`` 臂要有外参，否则报 ``uncalibrated``。
+                "world_arm": WORLD_ARM,
             },
             "capture_episode": {
                 "session_managed_by_caller": True,
@@ -911,6 +947,192 @@ class RpentService:
             parts.append(np.concatenate([np.asarray(arm_home, dtype=np.float32), [grip]]))
         return np.concatenate(parts).astype(np.float32), source
 
+    def _move_delta(
+        self,
+        *args,
+        arm: str | None = None,
+        delta_xyz: Any = None,
+        settle: Any = None,
+    ) -> dict:
+        """``env.translate_tool``：**沿末端语义轴**的相对位移 → 下发 ``pose_delta`` 增量。
+
+        ``delta_xyz``（米）的分量固定为 **``x = 向前 / y = 向左 / z = 向上``**（0 位时与基座系一致：
+        实测法兰 ``+z`` = 基座 ``+x``（前）、法兰 ``-x`` = 基座 ``+z``（上）），再由 ``ego_axes``
+        映射到法兰哪根轴——**不是**“直接拿法兰 xyz”（那在 0 位会变成往下走）。上位用当前**目标位姿**
+        的姿态换算到该臂基座系（``d_base = R_cur · d_tool``），叠加仍归机器人侧（见 ``_delta_tool_frame``）。
+        """
+        arm, delta = split_arm_and_vector(args, arm, delta_xyz, "delta_xyz", expected=3)
+        return self._delta_tool_frame(arm, delta, what="translate_tool", offset=0, settle=settle)
+
+    def _rotate_delta(
+        self,
+        *args,
+        arm: str | None = None,
+        delta_rpy: Any = None,
+        settle: Any = None,
+    ) -> dict:
+        """``env.rotate_tool``：**绕末端语义轴**的相对姿态（``delta_rpy`` 弧度）。
+
+        “左右转 / 上下转 / 自转” = 绕 **``z = 向上`` / ``y = 向左`` / ``x = 向前``** 三轴（0 位时与基座系
+        一致），由 ``ego_axes`` 映射到法兰轴后换基：``ΔR_flange = M · ΔR_semantic · Mᵀ``，再算
+        **chart 增量**下发。不下发 ``matrix_to_rpy(R · ΔR · Rᵀ)``：机器人把 rpy **逐分量相加**，
+        两者在目标 ``pitch`` 不为 0 时差得很多（``pitch=45°`` 绕轴转 20° 偏 10.7°）——见 ``chart_increment``。
+        """
+        arm, delta = split_arm_and_vector(args, arm, delta_rpy, "delta_rpy", expected=3)
+        return self._delta_tool_frame(arm, delta, what="rotate_tool", offset=3, settle=settle)
+
+    def _rotate_world(
+        self,
+        *args,
+        arm: str | None = None,
+        delta_rpy: Any = None,
+        settle: Any = None,
+    ) -> dict:
+        """绕固定 world 轴旋转，保持当前目标作用点位置（TCP / 法兰）。
+
+        world 旋转左乘当前朝向；下发的是换到各臂基座系后的 RPY chart 差，
+        由机器人叠加到目标。多轴输入按 Rz(dz) @ Ry(dy) @ Rx(dx) 组合。
+        """
+        arm, delta = split_arm_and_vector(args, arm, delta_rpy, "delta_rpy", expected=3)
+        if not np.all(np.isfinite(delta)):
+            raise RpentError("delta_rpy must contain finite angles", kind="argument")
+        adapter, arms = self._view.require_adapter_with_arms()
+        if not self._view.supports(ActionSpace.POSE_DELTA):
+            raise RpentError("rotate_world requires pose_delta capability", kind="unsupported")
+        indices = self._arm_indices(arm, arms)
+        stride = self._qpos_stride(ActionSpace.POSE)
+        snapshot = self._qpos(ActionSpace.POSE, frame=self._view.frame(), source=SOURCE_TARGET)
+        vector = np.zeros(stride * max(len(arms), 1), dtype=np.float32)
+        converted: list[np.ndarray] = []
+        rotation_world = rpy_to_matrix(delta)
+        for index in indices:
+            start = index * stride
+            rpy = None if snapshot is None else snapshot[start + 3 : start + 6]
+            if rpy is None or not np.all(np.isfinite(rpy)):
+                raise RpentError("rotate_world requires target orientation (observations/pose_target)", kind="state")
+            world_from_base = self._world_from_base(adapter, arms[index])[:3, :3]
+            composed = world_from_base.T @ rotation_world @ world_from_base @ rpy_to_matrix(rpy)
+            step = wrap_angles(matrix_to_rpy(composed) - rpy)
+            converted.append(step)
+            vector[start + 3 : start + 6] = step
+        return self._pose_delta(
+            arm,
+            delta,
+            what="rotate_world",
+            settle=settle,
+            vector=vector,
+            extra={
+                "delta_frame": "world",
+                "delta_axes": ["x", "y", "z"],
+                "converted_delta_base": converted,
+                "base_source": SOURCE_TARGET,
+            },
+        )
+
+    def _move_delta_abs(
+        self,
+        *args,
+        arm: str | None = None,
+        delta_xyz: Any = None,
+        settle: Any = None,
+    ) -> dict:
+        """``env.translate_world``：沿固定 ``world`` 坐标轴平移，姿态保持不变。
+
+        ``delta_xyz`` 是 ``world`` 帧中的位移向量（米），不是绝对目标点；绝对点由
+        :meth:`_move_to` 承担。逐臂只用 ``T_world_base`` 的旋转部分换基：
+        ``d_base = R_world_base.T @ d_world``，平移外参不参与向量换算。换算后仍下发
+        ``pose_delta``，由机器人在关节段目标上同拍叠加，避免把实测稳态误差写回目标。
+        """
+        arm, delta = split_arm_and_vector(args, arm, delta_xyz, "delta_xyz", expected=3)
+        adapter, arms = self._view.require_adapter_with_arms()
+        if not self._view.supports(ActionSpace.POSE_DELTA):
+            raise RpentError(
+                f"adapter does not support {ActionSpace.POSE_DELTA.value} actions; translate_world unavailable "
+                "(robot side must declare pose_delta: 增量叠加在关节段目标上)",
+                kind="unsupported",
+            )
+        indices = self._arm_indices(arm, arms)
+        stride = self._qpos_stride(ActionSpace.POSE_DELTA)
+        vector = np.zeros(stride * max(len(arms), 1), dtype=np.float32)
+        converted: list[np.ndarray] = []
+        delta_world = np.asarray(delta, dtype=np.float64).reshape(3)
+        for index in indices:
+            start = index * stride
+            name = str(arms[index]) if index < len(arms) else ""
+            world_from_base = self._world_from_base(adapter, name)
+            delta_base = world_from_base[:3, :3].T @ delta_world
+            converted.append(delta_base)
+            vector[start : start + 3] = delta_base.astype(np.float32)
+        return self._pose_delta(
+            arm,
+            delta,
+            what="translate_world",
+            settle=settle,
+            vector=vector,
+            extra={
+                "delta_frame": "world",
+                "delta_axes": ["x", "y", "z"],
+                "converted_delta_base": converted,
+                "base_source": SOURCE_TARGET,
+            },
+        )
+
+    def _delta_tool_frame(self, arm: str | None, delta: np.ndarray, *, what: str, offset: int, settle: Any) -> dict:
+        """语义系增量 → 基座系增量后下发（唯一的增量路径，不再有 ``space`` 开关）。
+
+        为什么换算必须在上位：机器人侧的 ``pose_delta`` 是**基座系**的 chart 相加
+        （基准 = ``FK(关节段目标)``），它不知道“沿末端哪根轴”。换算用**快照**
+        （``observations/pose_target`` 的姿态），窗口内被第三方（遥操作 / CLI / 别的会话）改了目标 →
+        既有的 ``base_changed`` 检查会标出来；快照本身就不可用 → 报 ``state``，不猜。
+
+        分量语义（``x/y/z`` = 前/左/上）先经 ``ego_axes.basis()`` 换到**法兰系**（0 位时这组轴与基座
+        系重合），再做“法兰系 → 基座系”：平移旋转矢量，旋转换基后取 chart 增量。
+        """
+        _adapter, arms = self._view.require_adapter_with_arms()
+        if not self._view.supports(ActionSpace.POSE_DELTA):
+            raise RpentError(
+                f"adapter does not support {ActionSpace.POSE_DELTA.value} actions; {what} unavailable "
+                "(robot side must declare pose_delta: 增量叠加在关节段目标上)",
+                kind="unsupported",
+            )
+        indices = self._arm_indices(arm, arms)
+        stride = self._qpos_stride(ActionSpace.POSE)
+        snapshot = self._qpos(ActionSpace.POSE, frame=self._view.frame(), source=SOURCE_TARGET)
+        vector = np.zeros(stride * max(len(arms), 1), dtype=np.float32)
+        converted: list[np.ndarray] = []
+        semantic = np.asarray(delta, dtype=np.float64).reshape(3)[:3]  # (forward, left, up)
+        basis = self._ego_axes.basis()  # 语义系 → 法兰系
+        for index in indices:
+            start = index * stride
+            rpy = None if snapshot is None else np.asarray(snapshot, dtype=np.float64)[start + 3 : start + 6]
+            if rpy is None or not np.all(np.isfinite(rpy)):
+                raise RpentError(
+                    f"{what}: 末端系增量需要当前**目标位姿**（observations/pose_target）的姿态做换算，"
+                    "但机器人没有发布它——先确认位姿观测",
+                    kind="state",
+                )
+            step = (
+                base_delta_from_ego(rpy, basis @ semantic)
+                if offset == 0
+                else chart_increment(rpy, basis @ rpy_to_matrix(semantic) @ basis.T)
+            )
+            converted.append(np.asarray(step, dtype=np.float64))
+            vector[start + offset : start + offset + 3] += np.asarray(step, dtype=np.float32)
+        return self._pose_delta(
+            arm,
+            delta,
+            what=what,
+            settle=settle,
+            vector=vector,
+            extra={
+                "delta_frame": DELTA_FRAME,
+                "delta_axes": ["forward", "left", "up"],  # delta_xyz / delta_rpy 的分量语义
+                "converted_delta_base": converted,
+                "ego_axes": self._ego_axes.as_dict(),
+                "base_source": SOURCE_TARGET,
+            },
+        )
+
     def _move_joint_abs(self, target_joint: Any = None, *, arm: str | None = None, settle: Any = None) -> dict:
         """设置所选臂的绝对关节目标；只下发关节段，不读取或覆盖其他臂与夹爪目标。"""
         adapter, arms = self._view.require_adapter_with_arms()
@@ -1026,6 +1248,90 @@ class RpentService:
         arrival = self._wait_joint_target(reference, slots, config)
         return {**reply, "target": reference, "target_source": "joint_target", **flags, **arrival}
 
+    def _move_to(
+        self,
+        *args,
+        target: Any = None,
+        arm: str | None = None,
+        rpy: Any = None,
+        settle: Any = None,
+    ) -> dict:
+        """``env.move_to``：把末端**移到 ``world`` 帧的给定点**（绝对目标，机器人侧 IK 解算）。
+
+        ``target`` = ``world``（= 左臂基座，米）下的 xyz；``rpy`` 可选（同样是 ``world`` 帧的末端
+        姿态，不给 = 保持当前目标姿态）。这是**绝对目标点**工具，也是它跟两类增量工具的分工：
+        ``translate_tool`` / ``rotate_tool`` 看末端语义轴，``translate_world`` 的增量看 ``world`` 固定轴，
+        ``move_to`` / ``look_at`` / ``get_object_position`` 的目标点则共用 ``world``，agent 不用换算。
+
+        内部按 ``T_world_base(arm)`` 换算到该臂基座系（与 ``look_at`` 同一套，见
+        ``_point_in_arm_base``）；非左臂未标定 → ``uncalibrated``，不拿错坐标系去动。
+        """
+        if args:  # 位置参数：(target) 或 (arm, target)
+            values = list(args)
+            if arm is None and values and isinstance(values[0], str):
+                arm = str(values.pop(0))
+            if target is None and values:
+                target = values.pop(0)
+        point = np.asarray(target, dtype=np.float64).reshape(-1)
+        if point.size < 3 or not np.all(np.isfinite(point[:3])):
+            raise RpentError(
+                f"move_to: target must be 3 finite numbers (world frame, meters), got {target!r}",
+                kind="argument",
+            )
+        point = point[:3]
+        rpy_world = None
+        if rpy is not None:
+            rpy_world = np.asarray(rpy, dtype=np.float64).reshape(-1)
+            if rpy_world.size < 3 or not np.all(np.isfinite(rpy_world[:3])):
+                raise RpentError(f"move_to: rpy must be 3 finite numbers (world frame), got {rpy!r}", kind="argument")
+            rpy_world = rpy_world[:3]
+        _adapter, arms = self._view.require_adapter_with_arms()
+        if self._view.value_dim(ActionSpace.POSE) <= 0:
+            raise RpentError(
+                "move_to 需要机器人提供末端位姿（observations/pose）：本机型没声明",
+                kind="unsupported",
+            )
+        frame = self._view.frame()
+        pose = self._qpos(ActionSpace.POSE, frame=frame, source=KEEP_TARGET)
+        base_source = "pose_target"
+        if pose is None:  # 目标位姿不可用 → 整条退实测（姿态基准与回执标注一致，不混源）
+            pose, base_source = self._qpos(ActionSpace.POSE, frame=frame, source=SOURCE_MEASURED), "pose"
+        if pose is None:
+            raise RpentError(
+                "move_to 需要当前末端位姿（pose_target / pose）——机器人没有发布它",
+                kind="state",
+            )
+        indices = self._arm_indices(arm, arms)
+        stride = self._qpos_stride(ActionSpace.POSE)
+        command = np.asarray(pose, dtype=np.float32).copy()
+        targets: list[list[float]] = []
+        for index in indices:
+            start = index * stride
+            name = str(arms[index]) if index < len(arms) else ""
+            point_base = self._point_in_arm_base(_adapter, name, point)
+            command[start : start + 3] = point_base.astype(np.float32)
+            if rpy_world is not None:
+                # ``world`` 下的姿态 → 该臂基座系：``R_base = R_base_world · R_world``。
+                T_world_base = self._world_from_base(_adapter, name)
+                command[start + 3 : start + 6] = matrix_to_rpy(
+                    T_world_base[:3, :3].T @ rpy_to_matrix(rpy_world)
+                ).astype(np.float32)
+            targets.append([round(float(value), 6) for value in point_base])
+        reply = {
+            "ok": True,
+            "arm": arm,
+            "action_space": ActionSpace.POSE.value,
+            "input_frame": "world",
+            "base_source": base_source,
+            "target_base": targets,  # 换算到各臂基座系后的点（与 indices 同序，便于现场核对）
+            "target": command,
+            "states": self._state_vector(frame),
+        }
+        if self._dry_run:
+            return {**reply, **self._dry_run_receipt()}
+        sent = self._push_qpos(command, ActionSpace.POSE, with_gripper=False)
+        return {**reply, "sent": sent, **self._settle_action(command, indices, ActionSpace.POSE, settle)}
+
     def _object_position_timeout(self) -> float:
         """多帧查询等待上限：显式配置优先，否则按 Edge 观测缓存刷新周期推导。"""
         if self._object_position_timeout_s is not None:
@@ -1042,6 +1348,134 @@ class RpentService:
             "outlier_m": self._object_position_outlier_m,
             "mad_scale": self._object_position_mad_scale,
         }
+
+    def _look_at(
+        self,
+        *args,
+        target: Any = None,
+        arm: str | None = None,
+        keep: str = KEEP_TARGET,
+        settle: Any = None,
+    ) -> dict:
+        """``env.look_at``：把末端工具轴指向 ``target``（``world`` 帧 / 米），**位置不变**。
+
+        工具轴 = ``ego_axes.forward``（缺省法兰 ``+z`` = 夹爪 / 探针伸出方向）；姿态取**无 roll**
+        的规范解（``roll ≡ 0``）：``z`` 轴指向给 ``pitch = acos(±u_z)``、``yaw = atan2(±u_y, ±u_x)``。
+        指向轴若被配成 ``y`` 轴，``roll = 0`` 时它恒在水平面内 → 只能指向与末端同高的点，此处
+        **直接报错**（``unsupported``），不悄悄给一个歪头解。
+
+        ``target`` 是 ``world`` 点，而末端 xyz 在各臂**自己的基座系**（``observations/pose`` = 该臂
+        ``FK(q)``）——故逐臂先按 ``T_world_base`` 换算到基座系再算方向（左臂恒等；右臂差一个基座
+        间距，直接用会指错数十度）。没有标定产物时：左臂照做（``world`` 的定义就是它），**其余臂报
+        ``uncalibrated``**——不拿一个错方向去转姿态。回执 ``target_base`` 给出换算后的点供核对。
+
+        ``keep`` 决定「不变」的 xyz 取哪里：``target``（缺省）= 机器人侧**目标位姿**（不把 MIT 稳态
+        误差写进新目标，与写原语同一口径）；``measured`` = 实测位姿（让姿态绕「现在真实所在的位置」
+        转）。目标位姿不可用时**整条**退实测并在回执 ``base_source`` 标注，不混源。
+
+        下发的是**绝对** ``pose`` 目标（机器人侧 IK 解算），随后按 ``settle`` 判到位：位置不变、只改
+        姿态**也可能**解不出来（腕部奇异 / 超关节限位）→ 机器人侧拒绝 → ``ok=false`` /
+        ``reached=false``；此时正确做法是先 ``translate_tool`` 挪一点再 ``look_at``。
+        """
+        if args:  # 位置参数：(target) 或 (arm, target)
+            values = list(args)
+            if arm is None and values and isinstance(values[0], str):
+                arm = str(values.pop(0))
+            if target is None and values:
+                target = values.pop(0)
+        point = np.asarray(target, dtype=np.float64).reshape(-1)
+        if point.size < 3 or not np.all(np.isfinite(point[:3])):
+            raise RpentError(
+                f"look_at: target must be 3 finite numbers (world frame, meters), got {target!r}",
+                kind="argument",
+            )
+        point = point[:3]
+        source = str(keep or KEEP_TARGET).strip().lower()
+        if source not in LOOK_AT_KEEPS:
+            raise RpentError(f"look_at: keep must be one of {list(LOOK_AT_KEEPS)}, got {keep!r}", kind="argument")
+        _adapter, arms = self._view.require_adapter_with_arms()
+        if self._view.value_dim(ActionSpace.POSE) <= 0:
+            raise RpentError(
+                "look_at 需要机器人提供末端位姿（observations/pose）：本机型没声明",
+                kind="unsupported",
+            )
+        frame = self._view.frame()
+        # 回执里的 ``base_source`` 说明「不变的 xyz 取自哪里」——keep 已指定实测时不能被下面的
+        # 「目标不可用 → 退实测」分支盖掉，故这里就按 keep 定死。
+        base_source = "pose_target" if source == KEEP_TARGET else "pose"
+        pose = self._qpos(ActionSpace.POSE, frame=frame, source=source)
+        if pose is None and source == KEEP_TARGET:  # 目标位姿不可用 → 整条退实测并标注
+            pose, base_source = self._qpos(ActionSpace.POSE, frame=frame, source=SOURCE_MEASURED), "pose"
+        if pose is None:
+            raise RpentError(
+                "look_at 需要当前末端位姿（pose_target / pose）——机器人没有发布它",
+                kind="state",
+            )
+        indices = self._arm_indices(arm, arms)
+        stride = self._qpos_stride(ActionSpace.POSE)
+        snapshot = np.asarray(pose, dtype=np.float64)
+        command = np.asarray(pose, dtype=np.float32).copy()
+        turned: list[float] = []
+        directions: list[list[float]] = []
+        for index in indices:
+            start = index * stride
+            # ``target`` 是 **world** 点，而 ``snapshot[start:start+3]`` 是**该臂基座系**的 xyz——
+            # 两者不同系，必须先换算再相减（左臂恒等；右臂差一个基座间距，直接用会指错 40°+）。
+            name = str(arms[index]) if index < len(arms) else ""
+            point_base = self._point_in_arm_base(_adapter, name, point)
+            try:
+                rpy_new = pointing_rpy(self._ego_axes.forward, point_base - snapshot[start : start + 3])
+            except ValueError as exc:
+                raise RpentError(f"look_at: {exc}", kind="unsupported") from exc
+            turned.append(turned_deg(snapshot[start + 3 : start + 6], rpy_new))
+            directions.append([round(float(value), 6) for value in point_base])
+            command[start + 3 : start + 6] = rpy_new.astype(np.float32)
+        reply = {
+            "ok": True,
+            "arm": arm,
+            "action_space": ActionSpace.POSE.value,
+            "keep": source,
+            "base_source": base_source,
+            "input_frame": "world",
+            "target_base": directions,  # 换算到各臂基座系后的点（与 turned_deg 同序，便于现场核对）
+            "pointing_axis": self._ego_axes.forward,
+            "roll": ROLL_FREE,
+            "turned_deg": turned,
+            "large_rotation": bool(turned) and max(turned) > LARGE_ROTATION_DEG,
+            "target": command,
+            "states": self._state_vector(frame),
+        }
+        if self._dry_run:
+            return {**reply, **self._dry_run_receipt()}
+        sent = self._push_qpos(command, ActionSpace.POSE, with_gripper=False)
+        return {**reply, "sent": sent, **self._settle_action(command, indices, ActionSpace.POSE, settle)}
+
+    def _world_from_base(self, adapter, arm: str) -> np.ndarray:
+        """``T_world_base(arm)``：``world`` 点 / 姿态 ↔ 该臂基座系的唯一换算入口。
+
+        ``world`` 的定义就是左臂基座（``WORLD_ARM`` / ``WORLD_ALIAS``）——该臂**恒等**、不需要产物；
+        其余臂靠产物里的 ``T_world_base``。缺产物 / 该臂没声明锚定 → ``uncalibrated``：宁可拒绝，
+        也不拿一个差一个基座间距（这台约 642 mm）的坐标系去动。
+        """
+        frames = getattr(adapter, "frame_set", None)
+        if callable(frames):  # 真实适配器上是**方法**（``HttpShmAdapter.frame_set()``，惰性查询 + 缓存）；
+            frames = frames()  # 假件 / 未来实现可能直接给属性，故两者都要认
+        if frames is None:
+            if str(arm) == WORLD_ARM:
+                return IDENTITY.copy()
+            raise RpentError(
+                f"arm {arm!r} 需要 world 外参（{WORLD_ALIAS} 的 T_world_base）才能把 world 坐标换算到"
+                f"该臂基座系，但当前没有标定产物——先标定，或改用 arm={WORLD_ARM!r}",
+                kind="uncalibrated",
+            )
+        try:
+            return np.asarray(frames.world_from_base(str(arm)), dtype=np.float64)
+        except FrameError as exc:
+            raise RpentError(str(exc), kind="uncalibrated") from exc
+
+    def _point_in_arm_base(self, adapter, arm: str, point: np.ndarray) -> np.ndarray:
+        """``world`` 点 → **该臂基座系**（``look_at`` 的指向 / ``move_to`` 的位置都在臂自己的系里比）。"""
+        return transform_points(invert_transform(self._world_from_base(adapter, arm)), point)
 
     def _set_gripper(self, *args, arm: str | None = None, open: Any = True, settle: Any = None) -> dict:
         """Send selected grippers; classify a settled closing gap using the rig threshold."""
