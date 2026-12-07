@@ -168,6 +168,136 @@ class MotionSample:
     gripper_error: float | None = None
 
 
+@dataclass(frozen=True)
+class GroupMotionSample:
+    """One observation frame evaluated for every executor in an action group."""
+
+    motions: Mapping[str, tuple[ActionSpace, MotionSample]]
+    seq: int
+    age_s: float
+
+
+def wait_for_group_reached(
+    probe: Callable[[], GroupMotionSample | None],
+    *,
+    config: SettleConfig,
+    interrupted: Callable[[], bool] | None = None,
+) -> dict:
+    """Wait until every executor is within its own tolerance in the same fresh frames."""
+    started = time.monotonic()
+    deadline = started + config.timeout_s
+    best: dict[str, float] = {}
+    best_at = started
+    last: GroupMotionSample | None = None
+    last_seq = -1
+    last_fresh = started
+    stable_since = None
+    blocked: dict[str, tuple[float, float]] = {}
+    flags: dict[str, bool] = {}
+    reached = False
+
+    def within(space: ActionSpace, sample: MotionSample) -> bool:
+        return config.within(sample.errors[1], sample.errors[2], space) and (
+            sample.gripper_error is None or sample.gripper_error <= config.gripper_tol
+        )
+
+    while True:
+        if interrupted is not None and interrupted():
+            flags = {"interrupted": True}
+            break
+        group = probe()
+        now = time.monotonic()
+        if interrupted is not None and interrupted():
+            flags = {"interrupted": True}
+            break
+        usable = (
+            group is not None
+            and bool(group.motions)
+            and 0 <= group.age_s <= config.max_sample_age_s
+            and all(
+                sample.seq == group.seq
+                and all(value is None or math.isfinite(value) for value in (*sample.errors, sample.gripper_error))
+                for _space, sample in group.motions.values()
+            )
+        )
+        fresh = usable and group.seq > last_seq
+        if fresh:
+            if now - last_fresh > config.max_sample_age_s:
+                stable_since = None
+            last, last_seq, last_fresh = group, group.seq, now
+            all_within = all(within(space, sample) for space, sample in group.motions.values())
+            if all_within:
+                blocked.clear()
+                stable_since = now if stable_since is None else stable_since
+                dwell = max(
+                    config.gripper_dwell_s if space is ActionSpace.GRIPPER else config.dwell_s
+                    for space, _sample in group.motions.values()
+                )
+                if now <= deadline and now - stable_since >= dwell:
+                    reached = True
+                    break
+            else:
+                stable_since = None
+                for executor, (space, sample) in group.motions.items():
+                    gap = _blocked_gripper_error(sample, space, config)
+                    motion_ok = space is ActionSpace.GRIPPER or config.within(sample.errors[1], sample.errors[2], space)
+                    if gap is None or not motion_ok:
+                        blocked.pop(executor, None)
+                        continue
+                    previous, since = blocked.get(executor, (gap, now))
+                    if abs(gap - previous) > config.stall_eps:
+                        since = now
+                    blocked[executor] = (gap, since)
+                    if now - since >= config.gripper_blocked_s:
+                        flags = {"stalled": True, "gripper_blocked": True}
+                        break
+                if flags:
+                    break
+            for executor, (_space, sample) in group.motions.items():
+                current = max(sample.errors[0], sample.gripper_error or 0.0)
+                if current < best.get(executor, float("inf")) - config.stall_eps:
+                    best[executor] = current
+                    best_at = now
+        elif not usable or group.seq < last_seq:
+            stable_since = None
+        if now - last_fresh >= config.max_sample_age_s:
+            flags = {"stale_observation": True}
+            break
+        if now >= deadline:
+            flags = {"timeout": True}
+            break
+        if stable_since is None and fresh and now - best_at >= config.stall_s:
+            flags = {"stalled": True}
+            break
+        time.sleep(config.poll_s)
+
+    details = {}
+    if last is not None:
+        for executor, (space, sample) in last.motions.items():
+            main, pos, rot = sample.errors
+            details[executor] = {
+                "space": space.value,
+                "within_tolerance": within(space, sample),
+                "final_err": main,
+                "final_err_m": pos,
+                "final_err_rad": None if space is ActionSpace.GRIPPER else rot,
+                "final_err_opening": rot if space is ActionSpace.GRIPPER else sample.gripper_error,
+            }
+    return {
+        "reached": reached,
+        "executors": details,
+        "elapsed_s": round(time.monotonic() - started, 4),
+        "settle_timeout_s": float(config.timeout_s),
+        "settle_pos_tol": config.pos_tol,
+        "settle_rot_tol": config.rot_tol,
+        "settle_dwell_s": config.dwell_s,
+        "settle_joint_tol": config.joint_tol,
+        "settle_gripper_tol": config.gripper_tol,
+        "max_sample_age_s": config.max_sample_age_s,
+        **flags,
+    }
+
+
 def _blocked_gripper_error(sample: MotionSample, space: ActionSpace, config: SettleConfig) -> float | None:
     """本次到位判定里「夹爪侧」的开合度误差；没参与判定 / 已进容差 → ``None``。
 
@@ -182,7 +312,13 @@ def _blocked_gripper_error(sample: MotionSample, space: ActionSpace, config: Set
     return float(gap)
 
 
-def wait_for_reached(probe: Callable[[], MotionSample | None], *, space: ActionSpace, config: SettleConfig) -> dict:
+def wait_for_reached(
+    probe: Callable[[], MotionSample | None],
+    *,
+    space: ActionSpace,
+    config: SettleConfig,
+    interrupted: Callable[[], bool] | None = None,
+) -> dict:
     """Require fresh increasing samples to remain in tolerance throughout dwell.
 
     两条早退，都是为了不白等：
@@ -201,8 +337,14 @@ def wait_for_reached(probe: Callable[[], MotionSample | None], *, space: ActionS
     blocked_gap, blocked_since = None, None
     dwell = config.gripper_dwell_s if space is ActionSpace.GRIPPER else config.dwell_s
     while True:
+        if interrupted is not None and interrupted():
+            result = receipt(config, False, last, started, interrupted=True)
+            break
         sample = probe()
         now = time.monotonic()
+        if interrupted is not None and interrupted():
+            result = receipt(config, False, last, started, interrupted=True)
+            break
         usable = (
             sample is not None
             and 0 <= sample.age_s <= config.max_sample_age_s
@@ -257,4 +399,13 @@ def wait_for_reached(probe: Callable[[], MotionSample | None], *, space: ActionS
     return result
 
 
-__all__ = ["Errors", "MotionSample", "SettleConfig", "receipt", "unreached", "wait_for_reached"]
+__all__ = [
+    "Errors",
+    "GroupMotionSample",
+    "MotionSample",
+    "SettleConfig",
+    "receipt",
+    "unreached",
+    "wait_for_group_reached",
+    "wait_for_reached",
+]

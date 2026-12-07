@@ -61,6 +61,7 @@ KEY_QPOS_ERR = "observations/qpos_err"
 # 执行值时回退
 # ``KEY_QPOS`` 对应的状态向量）。
 KEY_ACTION = "action"
+KEY_JOINT_TARGET = "observations/joint_target"
 # 末端位姿（每臂 6 维：xyz + rpy，物理顺序同 ``ARM_NAMES``；单位米 / 弧度）——位姿原语的输入；
 # 机器人不提供位姿时该键不出现（``POSE = 0``）。
 KEY_POSE = "observations/pose"

@@ -37,6 +37,9 @@ Edge 配置（``adapter`` 段）裁剪——``configure()`` 只启用指定臂 /
 **米 / 弧度**；SDK 的整数标度由机器人进程换算。
 """
 
+import threading
+from collections.abc import Callable
+
 import cv2
 import httpx
 import numpy as np
@@ -45,6 +48,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     DEPTH_PREFIX,
     KEY_ACTION,
+    KEY_JOINT_TARGET,
     KEY_POSE,
     KEY_POSE_TARGET,
     KEY_QPOS,
@@ -156,6 +160,7 @@ class HttpShmAdapter(RobotAdapter):
         # 老进程不发布 observation_keys：读取仍沿用类级顺序兼容，但不能把未知运行时状态
         # 宣称为能力。新版进程显式上报后，capabilities 才暴露对应深度键。
         self._advertised_depth_names = [] if observation_keys is None else list(self._published_depth_names)
+        self._has_joint_target = observation_keys is not None and KEY_JOINT_TARGET in observation_keys
 
         # 中间件连接参数：进程自报优先，缺省回退类常量
         self.sdk_url = (endpoint or self.SDK_URL).rstrip("/")
@@ -166,6 +171,9 @@ class HttpShmAdapter(RobotAdapter):
         self._http: httpx.Client | None = None  # SDK HTTP 客户端（指令下行）
         self._shm: ObsShmReader | None = None  # 共享内存观测读者（观测上行）
         self._running = False  # 机器人进程最近一次确认是否运行（health 实时刷新）
+        self._motion_lock = threading.Lock()
+        self._motion_revision = 0
+        self._motion_caller = threading.local()
         self._frame_dropped = False  # 最近一次 observe() 是否因状态 / 动作校验失败整帧丢弃
         self._state_problem_logged: str | None = None
         self._pose_problem_logged: dict[str, str] = {}
@@ -247,6 +255,8 @@ class HttpShmAdapter(RobotAdapter):
     def capabilities(self) -> RobotCapabilities:
         # 状态键在前（qpos → action → 位姿），相机键在后。
         obs_keys = [KEY_QPOS, KEY_ACTION]
+        if self._has_joint_target:
+            obs_keys.append(KEY_JOINT_TARGET)
         if self.effective_pose_dim_per_arm() > 0:
             # 位姿观测与位姿动作能力独立：只要机器人发布 FK 就声明实测位姿。
             obs_keys.append(KEY_POSE)
@@ -299,11 +309,34 @@ class HttpShmAdapter(RobotAdapter):
         )
 
     # ---- 指令（经 HTTP 转发 SDK 进程）-------------------------------------------
+    @property
+    def motion_revision(self) -> int:
+        """本 Edge 实例成功提交的最新运动版本。"""
+        with self._motion_lock:
+            return self._motion_revision
+
+    def caller_motion_revision(self) -> int | None:
+        """当前调用线程最近一次成功提交的版本。"""
+        return getattr(self._motion_caller, "revision", None)
+
+    def _submit_motion(self, send: Callable[[], bool | None]) -> bool | None:
+        """只串行化提交，不阻塞后续命令等待到位。"""
+        with self._motion_lock:
+            result = send()
+            if result is not False:
+                self._motion_revision += 1
+                self._motion_caller.revision = self._motion_revision
+            return result
+
     def reset(self) -> None:
         """程序复位到 home（HTTP 200 = 控制线程已应用 home 目标）。"""
         self.reset_calls += 1
-        response = self._client().post(PATH_RESET)
-        response.raise_for_status()
+
+        def send():
+            response = self._client().post(PATH_RESET)
+            response.raise_for_status()
+
+        self._submit_motion(send)
 
     def execute(
         self,
@@ -320,16 +353,24 @@ class HttpShmAdapter(RobotAdapter):
         失败回 422。
         """
         target, name, body = self._action_request(action, "execute", layout, arms)
-        response = self._client().post(PATH_EXECUTE, json=body)
-        response.raise_for_status()
+
+        def send():
+            response = self._client().post(PATH_EXECUTE, json=body)
+            response.raise_for_status()
+
+        self._submit_motion(send)
         self.executed.append(target.tolist())  # 仅记录 SDK 已接受的动作，失败请求不能伪装成已执行
         debug_print(self.name, f"execute sent: {target.tolist()} layout={name}", "INFO")
 
     def execute_actions(self, actions) -> None:
         """校验 enabled_arms 后，把整组动作作为一个 HTTP 请求转发。"""
         normalized = self._normalize_action_group(actions, "execute")
-        response = self._client().post(PATH_EXECUTE, json={FIELD_ACTIONS: normalized})
-        response.raise_for_status()
+
+        def send():
+            response = self._client().post(PATH_EXECUTE, json={FIELD_ACTIONS: normalized})
+            response.raise_for_status()
+
+        self._submit_motion(send)
 
     def set_teleop(
         self,
@@ -353,8 +394,12 @@ class HttpShmAdapter(RobotAdapter):
             body[FIELD_TELEOP_FOLLOW_SPACE] = follow_space
         if next_enabled and follow_axes is not None:
             body[FIELD_TELEOP_FOLLOW_AXES] = list(follow_axes)
-        resp = self._client().post(PATH_TELEOP, json=body)
-        resp.raise_for_status()
+
+        def send():
+            resp = self._client().post(PATH_TELEOP, json=body)
+            resp.raise_for_status()
+
+        self._submit_motion(send)
         self.teleop_enabled = next_enabled
         self.teleop_mode = next_mode
         self.teleop_follow_space = follow_space if next_enabled else None
@@ -377,13 +422,13 @@ class HttpShmAdapter(RobotAdapter):
         """
         _target, _name, body = self._action_request(action, "rollout", layout, arms)
         self.rollout_calls += 1
-        return self._post_rollout(PATH_ROLLOUT, body)
+        return bool(self._submit_motion(lambda: self._post_rollout(PATH_ROLLOUT, body)))
 
     def rollout_actions(self, actions) -> bool:
         """校验 enabled_arms 后，把整组推理动作作为一个 HTTP 请求转发。"""
         normalized = self._normalize_action_group(actions, "rollout")
         self.rollout_calls += 1
-        return self._post_rollout(PATH_ROLLOUT, {FIELD_ACTIONS: normalized})
+        return bool(self._submit_motion(lambda: self._post_rollout(PATH_ROLLOUT, {FIELD_ACTIONS: normalized})))
 
     def _action_request(self, action: Action, operation: str, layout, arms) -> tuple[np.ndarray, str, dict]:
         """统一构造 execute / rollout 请求，避免两条入口的布局与作用域字段发生漂移。"""
@@ -422,7 +467,12 @@ class HttpShmAdapter(RobotAdapter):
         """
         self.safe_stop_calls += 1
         try:
-            self._client().post(PATH_SAFE_STOP)
+
+            def send():
+                response = self._client().post(PATH_SAFE_STOP)
+                response.raise_for_status()
+
+            self._submit_motion(send)
         except Exception as exc:  # noqa: BLE001 安全停止失败只记录，不覆盖原始故障
             debug_print(self.name, f"safe_stop failed: {exc}", "ERROR")
 
@@ -555,6 +605,18 @@ class HttpShmAdapter(RobotAdapter):
             # action = 进程侧本拍实际执行动作；与 qpos 分区并使用同一裁剪口径。
             KEY_ACTION: action,
         }
+        if self._has_joint_target and frame.get("joint_target") is not None:
+            try:
+                joint_target = np.asarray(
+                    self._select_arm_segments(frame["joint_target"], state_per_arm), dtype=np.float32
+                )
+            except ValueError as exc:
+                self._warn_bad_state(str(exc))
+                return None
+            if joint_target.shape != (expected_state_dim,) or not np.all(np.isfinite(joint_target)):
+                self._warn_bad_state("joint target has invalid dimensions or non-finite values")
+                return None
+            obs[KEY_JOINT_TARGET] = joint_target
         # 末端位姿（机器人提供时）：按启用臂挑选，与 qpos 同一裁剪口径
         pose_per_arm = self.effective_pose_dim_per_arm()
         pose = frame.get("pose")

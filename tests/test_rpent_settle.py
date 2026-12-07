@@ -66,6 +66,22 @@ def test_timeout_includes_dwell(clock):
     assert result["reached"] is False and result["timeout"] is True
 
 
+def test_new_command_interrupts_single_action_wait(clock):
+    checks = [0]
+
+    def interrupted():
+        checks[0] += 1
+        return checks[0] >= 3
+
+    result = wait_for_reached(
+        lambda: MotionSample((0.1, None, 0.1), 1, 0),
+        space=ActionSpace.JOINT,
+        config=SettleConfig(timeout_s=1, poll_s=0.05),
+        interrupted=interrupted,
+    )
+    assert result["reached"] is False and result["interrupted"] is True
+
+
 def test_joint_and_gripper_tolerances_are_independent():
     config = SettleConfig(rot_tol=0.5, joint_tol=0.02, gripper_tol=0.1)
     assert config.within(None, 0.08, ActionSpace.GRIPPER)

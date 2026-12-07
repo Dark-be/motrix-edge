@@ -169,6 +169,7 @@ class BaseRobot:
     KEY_POSE = "observations/pose"  # 实测末端位姿键（POSE > 0 时写入；每臂 xyz + rpy，**不交错**）
     KEY_POSE_TARGET = "observations/pose_target"  # 目标关节段的 FK（支持位姿动作时写入）
     KEY_ACTION = "action"  # 本拍实际执行向量键（每臂「关节 + 夹爪」；尚未执行时回退 qpos）
+    KEY_JOINT_TARGET = "observations/joint_target"  # 最终关节及夹爪目标，与 action 分开
     KEY_JOINT_VELOCITY = "observations/joint_velocity"
     KEY_TORQUE = "observations/torque"
     KEY_TAU_FF = "observations/tau_ff"
@@ -1398,9 +1399,14 @@ class BaseRobot:
         action = self.get_action()
         if action is None:
             action = qpos.copy()  # 尚无可信执行值时回退实测状态（保证观测含有效 action）
+        target = self._target_snapshot() if self.target_action is not None or self.action is not None else None
         state = {
             self.KEY_QPOS: qpos,
             self.KEY_ACTION: action,
+            self.KEY_JOINT_TARGET: self.interleave_state(
+                joints if target is None else target[: self.JOINT],
+                gripper if target is None else target[self.JOINT :],
+            ),
         }
         if sample_timestamp_ns is not None:
             state[KEY_TIMESTAMPS_NS] = {
@@ -1417,7 +1423,7 @@ class BaseRobot:
                     state[KEY_TIMESTAMPS_NS].update({key: sample_timestamp_ns for key in telemetry})
         if self.pose_target_dim() > 0:
             # 初始帧尚无目标/实际指令时，目标位姿回退本拍已采样关节，禁止再次读取硬件。
-            target_joints = joints if self.target_action is None and self.action is None else self._target_joints()
+            target_joints = joints if target is None else target[: self.JOINT]
             pose_target = self.get_target_pose(target_joints)
             if pose_target is None:
                 raise RuntimeError(f"{self.name}: target pose is unavailable")

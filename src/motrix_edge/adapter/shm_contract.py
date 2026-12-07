@@ -19,7 +19,7 @@
 [`http_contract`](./http_contract.py)（``robot-pipeline`` 契约服务为服务器 /
 ``test_adapter`` 客户端），不经过共享内存。
 
-布局（单个共享内存块，版本 **7**）：``header | qpos | action | pose | pose_target | images | depths``
+布局（单个共享内存块，版本 **8**）：``header | qpos | action | joint_target | pose | pose_target | images | depths``
 
 - ``header``：固定 numpy dtype（magic / 几何 / 动态状态），记录各数据区偏移。
 - ``qpos``：``float64[qpos_dim]`` **状态向量**——每臂「**值 + 夹爪**」交错（双臂 7 + 7 = 14、
@@ -27,6 +27,7 @@
   ``state_layout`` / ``state_dims``）。与动作空间无关（数采 / VLA 要的就是它）。
 - ``action``：``float64[action_dim]`` **本拍实际执行动作**（**同维同布局**：每臂「关节指令 +
   夹爪指令」；尚无可信执行值时回退 qpos）——与 qpos 分开传输。
+- ``joint_target``：``float64[joint_target_dim]`` 最终关节及夹爪目标，与逐拍 ``action`` 分开。
 - ``pose``：``float64[pose_dim]`` **实测末端位姿**（每臂 ``xyz + rpy``，单位米 / 弧度）——由机器人
   用与位姿目标同一套运动学正解得出（``pose_dim = 0`` = 本机不提供位姿，不占位姿区）。
 - ``pose_target``：``float64[pose_target_dim]`` **目标位姿** = ``FK(关节段目标)``——底层位姿目标，
@@ -68,6 +69,8 @@ OBS_SHM_HEADER = np.dtype(
         ("qpos_offset", "<i8"),
         ("action_dim", "<i8"),
         ("action_offset", "<i8"),
+        ("joint_target_dim", "<i8"),
+        ("joint_target_offset", "<i8"),
         ("pose_dim", "<i8"),
         ("pose_offset", "<i8"),
         ("pose_target_dim", "<i8"),
@@ -85,8 +88,8 @@ OBS_SHM_HEADER = np.dtype(
 )
 
 _OBS_SHM_MAGIC = 0x4D4F544F4E474F  # "MOTONGO"
-# 7：在 v6 后追加可选 depths 区；旧布局均已废弃，两端须同步升级并重启机器人进程。
-_OBS_SHM_VERSION = 7
+# 8：在 action 后增加最终关节目标；两端须同步升级并重启机器人进程。
+_OBS_SHM_VERSION = 8
 
 
 def _layout(
@@ -98,16 +101,19 @@ def _layout(
     pose_target_dim: int = 0,
     depth_count: int = 0,
     depth_size: tuple[int, int] | None = None,
+    joint_target_dim: int = 0,
 ) -> dict:
     """计算共享内存块布局（各数据区偏移 / 大小 / 总大小）；位姿维数为 0 时不占对应区。
 
-    区域顺序固定：``qpos | action | pose | pose_target | images | depths``。
+    区域顺序固定：``qpos | action | joint_target | pose | pose_target | images | depths``。
     """
     w, h = image_size
     if image_count < 0 or w <= 0 or h <= 0:
         raise ValueError("image count must be non-negative and image dimensions must be positive")
     if qpos_dim <= 0 or action_dim != qpos_dim:
         raise ValueError("qpos/action dimensions must be positive and equal")
+    if joint_target_dim not in (0, qpos_dim):
+        raise ValueError("joint target dimension must be zero or equal to qpos dimension")
     if pose_dim < 0 or pose_target_dim not in (0, pose_dim):
         raise ValueError("pose target dimension must be zero or equal to the measured pose dimension")
     depth_size = tuple(image_size if depth_size is None else depth_size)
@@ -120,7 +126,9 @@ def _layout(
     qpos_bytes = qpos_dim * np.dtype("<f8").itemsize
     action_offset = qpos_offset + qpos_bytes
     action_bytes = action_dim * np.dtype("<f8").itemsize
-    pose_offset = action_offset + action_bytes
+    joint_target_offset = action_offset + action_bytes
+    joint_target_bytes = joint_target_dim * np.dtype("<f8").itemsize
+    pose_offset = joint_target_offset + joint_target_bytes
     pose_bytes = pose_dim * np.dtype("<f8").itemsize
     pose_target_offset = pose_offset + pose_bytes
     pose_target_bytes = pose_target_dim * np.dtype("<f8").itemsize
@@ -132,6 +140,7 @@ def _layout(
         "header_size": header_size,
         "qpos_offset": qpos_offset,
         "action_offset": action_offset,
+        "joint_target_offset": joint_target_offset,
         "pose_offset": pose_offset,
         "pose_target_offset": pose_target_offset,
         "image_data_offset": image_data_offset,
@@ -145,8 +154,8 @@ def _layout(
 class ObsShmWriter:
     """共享内存观测写者（SDK 进程侧）：创建共享内存块并持续写入最新观测帧。
 
-    - ``create`` 时初始化 header 几何字段（含版本 = 7）；``write`` 每帧写
-      qpos（状态向量：每臂「值 + 夹爪」）+ action（同维同布局的实际执行向量）+ pose（实测位姿）+
+    - ``create`` 时初始化 header 几何字段（含版本 = 8）；``write`` 每帧写
+      qpos（状态向量）+ action（本拍实际执行向量）+ joint_target（最终目标）+ pose（实测位姿）+
       pose_target（目标位姿）+ raw RGB 图像。
     - ``close()`` 释放本进程句柄；``unlink()`` 删除共享内存（由 SDK 进程退出时调用）。
     """
@@ -162,6 +171,7 @@ class ObsShmWriter:
         pose_target_dim: int = 0,
         depth_count: int = 0,
         depth_size: tuple[int, int] | None = None,
+        joint_target_dim: int = 0,
     ):
         """``qpos_dim`` / ``action_dim`` = 状态向量维数（每臂「值 + 夹爪」× 臂数，双臂 14）；
         ``pose_dim`` 为 0 → 不占实测位姿区；``pose_target_dim`` 必须为 0 或等于 ``pose_dim``。"""
@@ -170,6 +180,7 @@ class ObsShmWriter:
         self.image_size = tuple(image_size)  # (width, height)
         self.qpos_dim = qpos_dim
         self.action_dim = action_dim
+        self.joint_target_dim = int(joint_target_dim)
         self.pose_dim = int(pose_dim)
         self.pose_target_dim = int(pose_target_dim)
         self.depth_count = int(depth_count)
@@ -183,6 +194,7 @@ class ObsShmWriter:
             self.pose_target_dim,
             self.depth_count,
             self.depth_size,
+            self.joint_target_dim,
         )
 
         self._shm = shared_memory.SharedMemory(name=name, create=True, size=self._layout["total_size"])
@@ -199,6 +211,8 @@ class ObsShmWriter:
         h["qpos_offset"] = self._layout["qpos_offset"]
         h["action_dim"] = action_dim
         h["action_offset"] = self._layout["action_offset"]
+        h["joint_target_dim"] = self.joint_target_dim
+        h["joint_target_offset"] = self._layout["joint_target_offset"]
         h["pose_dim"] = self.pose_dim
         h["pose_offset"] = self._layout["pose_offset"]
         h["pose_target_dim"] = self.pose_target_dim
@@ -215,6 +229,13 @@ class ObsShmWriter:
         self._qpos = np.ndarray((qpos_dim,), dtype="<f8", buffer=self._shm.buf, offset=self._layout["qpos_offset"])
         self._action = np.ndarray(
             (action_dim,), dtype="<f8", buffer=self._shm.buf, offset=self._layout["action_offset"]
+        )
+        self._joint_target = (
+            np.ndarray(
+                (self.joint_target_dim,), dtype="<f8", buffer=self._shm.buf, offset=self._layout["joint_target_offset"]
+            )
+            if self.joint_target_dim > 0
+            else None
         )
         self._pose = (
             np.ndarray((self.pose_dim,), dtype="<f8", buffer=self._shm.buf, offset=self._layout["pose_offset"])
@@ -253,6 +274,7 @@ class ObsShmWriter:
         pose: np.ndarray | None = None,
         pose_target: np.ndarray | None = None,
         depths: list[np.ndarray] | None = None,
+        joint_target: np.ndarray | None = None,
     ) -> None:
         """写入最新观测帧（qpos / action / pose / pose_target / images），最后更新 header 动态字段。
 
@@ -270,6 +292,11 @@ class ObsShmWriter:
             raise ValueError("qpos contains non-finite values")
         if not np.all(np.isfinite(action_values)):
             raise ValueError("action contains non-finite values")
+        joint_target_values = None if joint_target is None else np.asarray(joint_target, dtype="<f8")
+        if joint_target_values is not None and joint_target_values.shape != (self.joint_target_dim,):
+            raise ValueError(f"joint target shape {joint_target_values.shape} != ({self.joint_target_dim},)")
+        if joint_target_values is not None and not np.all(np.isfinite(joint_target_values)):
+            raise ValueError("joint target contains non-finite values")
         pose_values = None if pose is None else np.asarray(pose, dtype="<f8")
         if pose_values is not None and pose_values.shape != (self.pose_dim,):
             raise ValueError(f"pose shape {pose_values.shape} != ({self.pose_dim},)")
@@ -316,6 +343,8 @@ class ObsShmWriter:
         self._header["frame_seq"] = stable + 1
         self._qpos[:] = qpos_values
         self._action[:] = action_values
+        if self._joint_target is not None:
+            self._joint_target[:] = np.nan if joint_target_values is None else joint_target_values
         if self._pose is not None:
             self._pose[:] = np.nan if pose_values is None else pose_values
         if self._pose_target is not None:
@@ -403,6 +432,7 @@ class ObsShmReader:
             image_size = (int(header["image_width"]), int(header["image_height"]))  # (width, height)
             qpos_dim = int(header["qpos_dim"])
             action_dim = int(header["action_dim"])
+            joint_target_dim = int(header["joint_target_dim"])
             pose_dim = int(header["pose_dim"])
             pose_target_dim = int(header["pose_target_dim"])
             depth_count = int(header["depth_count"])
@@ -416,10 +446,12 @@ class ObsShmReader:
                 pose_target_dim,
                 depth_count,
                 depth_size,
+                joint_target_dim,
             )
             geometry = {
                 "qpos_offset": layout["qpos_offset"],
                 "action_offset": layout["action_offset"],
+                "joint_target_offset": layout["joint_target_offset"],
                 "pose_offset": layout["pose_offset"],
                 "pose_target_offset": layout["pose_target_offset"],
                 "image_data_offset": layout["image_data_offset"],
@@ -432,9 +464,14 @@ class ObsShmReader:
                 or any(int(header[field]) != expected for field, expected in geometry.items())
                 or layout["total_size"] != shm.size
             ):
-                raise ValueError("geometry does not match the fixed v7 layout")
+                raise ValueError("geometry does not match the fixed v8 layout")
             qpos = np.ndarray((qpos_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["qpos_offset"]))
             action = np.ndarray((action_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["action_offset"]))
+            joint_target = (
+                np.ndarray((joint_target_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["joint_target_offset"]))
+                if joint_target_dim > 0
+                else None
+            )
             pose = (
                 np.ndarray((pose_dim,), dtype="<f8", buffer=shm.buf, offset=int(header["pose_offset"]))
                 if pose_dim > 0
@@ -472,12 +509,14 @@ class ObsShmReader:
         self.image_size = image_size
         self.qpos_dim = qpos_dim
         self.action_dim = action_dim
+        self.joint_target_dim = joint_target_dim
         self.pose_dim = pose_dim
         self.pose_target_dim = pose_target_dim
         self.depth_count = depth_count
         self.depth_size = depth_size
         self._qpos = qpos
         self._action = action
+        self._joint_target = joint_target
         self._pose = pose
         self._pose_target = pose_target
         self._images = images
@@ -542,6 +581,7 @@ class ObsShmReader:
             return None  # 写者正在覆盖数据区；持续为奇数时由上面的陈旧检测触发重连
         qpos = self._qpos.copy()
         action = self._action.copy()
+        joint_target = self._joint_target.copy() if self._joint_target is not None else None
         pose = self._pose.copy() if self._pose is not None else None
         pose_target = self._pose_target.copy() if self._pose_target is not None else None
         images = [self._images[i].copy() for i in range(self.image_count)]
@@ -550,6 +590,8 @@ class ObsShmReader:
         if seq1 != seq0 or seq1 % 2 != 0:
             return None  # 撕裂帧（写入中途），丢弃
         frame = {"qpos": qpos, "action": action, "images": images}
+        if joint_target is not None:
+            frame["joint_target"] = joint_target
         if pose is not None:
             frame["pose"] = pose
         if pose_target is not None:

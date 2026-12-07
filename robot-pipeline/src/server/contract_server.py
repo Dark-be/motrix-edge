@@ -56,6 +56,7 @@ from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     DEPTH_PREFIX,
     KEY_ACTION,
+    KEY_JOINT_TARGET,
     KEY_POSE,
     KEY_POSE_TARGET,
     KEY_QPOS,
@@ -233,6 +234,8 @@ def _camera_payload(info: dict) -> dict:
 def _robot_observation_keys(robot) -> list[str]:
     """机器人实际发布的 standard_obs 键（discover 自描述与 SHM publisher 共用口径）。"""
     keys = [KEY_QPOS, KEY_ACTION]
+    if hasattr(robot, "KEY_JOINT_TARGET"):
+        keys.append(KEY_JOINT_TARGET)
     if _robot_pose_dim(robot) > 0:
         keys.append(KEY_POSE)
     if _robot_pose_target_dim(robot) > 0:
@@ -360,6 +363,8 @@ class _ShmPublisher:
             KEY_ACTION: obs.get(KEY_ACTION) if obs.get(KEY_ACTION) is not None else obs[KEY_QPOS].copy(),
             "seq": getattr(self.robot, "seq", 0),
         }
+        if obs.get(KEY_JOINT_TARGET) is not None:
+            standard[KEY_JOINT_TARGET] = obs[KEY_JOINT_TARGET]
         if obs.get(KEY_POSE) is not None:
             standard[KEY_POSE] = obs[KEY_POSE]  # 末端位姿（策略 / 预览的观测输入）
         if obs.get(KEY_POSE_TARGET) is not None:
@@ -377,6 +382,7 @@ class _ShmPublisher:
         self._writer.write(
             qpos=standard[KEY_QPOS],
             action=standard[KEY_ACTION],
+            joint_target=standard.get(KEY_JOINT_TARGET),
             pose=standard.get(KEY_POSE),
             pose_target=standard.get(KEY_POSE_TARGET),
             images=[standard[f"{CAMERA_PREFIX}{n}"] for n in image_names],
@@ -403,6 +409,7 @@ class _ShmPublisher:
                 image_size=image_size,
                 qpos_dim=qpos_dim,
                 action_dim=qpos_dim,
+                joint_target_dim=qpos_dim,
                 pose_dim=_robot_pose_dim(self.robot),
                 pose_target_dim=_robot_pose_target_dim(self.robot),
                 depth_count=len(depth_names),
