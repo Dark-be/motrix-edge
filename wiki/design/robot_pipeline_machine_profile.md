@@ -153,18 +153,20 @@ locale 下生效**：C locale 里 bash 的 `${var:i:1}` 按字节取值，硬剥
 [INFO][SERVER]   config    dual_piper.yml → <实际读到的文件：现场副本或包内示例>
 [INFO][SERVER]   machine   default（档案 <根>/config/robot/default.yml）   # 无档案 → 「按机型默认」
 [INFO][SERVER]   robot     dual_piper_robot（DualPiperRobot） | ports 4 路 | cameras 3 路
-[INFO][SERVER]   runtime   multirate | control=100Hz | state=100Hz | leader=30Hz | cameras=cam_head=30Hz, ...
+[INFO][SERVER]   runtime   multistream | control=100Hz | state=100Hz | leader=30Hz | cameras=cam_head=30Hz, ...
 [INFO][SERVER]   log       INFO（yml 的 INFO_LEVEL；不写 → 代码缺省 INFO）
 [INFO][SERVER]   collect   save_dir=<绝对路径> | image_format=jpeg（MCAP 落盘；配置值 jpeg）
 ```
 
 即 `config`（实际读到的文件）、`machine`（档案路径或「无档案 → 按机型默认」）、`robot`（类型 + 实现
-类 + 接线路数）、`runtime`（`compatibility` 或多频实际调度）、`log`（生效级别）、`collect`
+类 + 接线路数）、`runtime`（多流调度）、`log`（生效级别）、`collect`
 （**绝对**落盘目录，相对路径按启动时 cwd 解析）。
 `collect` 行里的 `image_format` 报的是**实际落盘编码**（`OUTPUT_IMAGE_FORMAT`，恒为 JPEG）：`collector.image_format`
 只是输入侧的兼容字段，写 `raw` 也照收、不影响输出，所以配置值只作为括号里的附加信息。
-选择这六项既覆盖配置/档案来源与数据去向，也让操作者直接确认兼容或多频调度是否实际生效；其中现场
+选择这六项既覆盖配置/档案来源与数据去向，也让操作者确认多流调度的实际频率；其中现场
 两个高频误判——「改了包内示例不生效」和「以为加载了档案」——看前两行即可判定。
+按[运行时文档](./robot_pipeline_runtime.md)使用自动相机 profile 时，启动清单显示 `cameras=auto (see /v1/health)`；逐路生效频率以运行后
+`/v1/health.streams.cameras` 为准。
 
 `scripts/start.sh` **不预演**档案行：它只把 `--machine` 原样交给 server，机器档案的归一、缺档语义与
 实际叠加结果都由上面这份清单报告（名字规则只在 `config` 与启动清单各一份，见「整体原则」第 2 条）。

@@ -95,7 +95,7 @@ class _FailingCameraSensor:
         raise OSError("camera offline")
 
 
-def _assert_compatibility_camera_error_preserves_name(robot):
+def _assert_direct_camera_error_preserves_name(robot):
     first_camera = robot.IMAGE_NAMES[0]
     robot.sensors = {first_camera: _FailingCameraSensor()}
 
@@ -106,17 +106,17 @@ def _assert_compatibility_camera_error_preserves_name(robot):
     assert isinstance(raised.value.cause, OSError)
 
 
-def test_dual_piper_compatibility_camera_error_preserves_name(piper_modules):
+def test_dual_piper_direct_camera_error_preserves_name(piper_modules):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
 
-    _assert_compatibility_camera_error_preserves_name(robot)
+    _assert_direct_camera_error_preserves_name(robot)
 
 
-def test_dual_alicia_compatibility_camera_error_preserves_name(dual_alicia_module):
+def test_dual_alicia_direct_camera_error_preserves_name(dual_alicia_module):
     robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
 
-    _assert_compatibility_camera_error_preserves_name(robot)
+    _assert_direct_camera_error_preserves_name(robot)
 
 
 class _MitRobot:
@@ -799,18 +799,18 @@ def test_dual_piper_resolves_and_forwards_per_arm_mit_profiles(piper_modules):
     assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "default"
 
 
-def test_dual_piper_camera_pixel_format_preserves_compatibility_mode(piper_modules):
+def test_dual_piper_camera_pixel_format_for_direct_and_env_use(piper_modules):
     _, robot_module = piper_modules
     config = _dual_piper_config(robot_module, {"profile": "default"})
 
-    compatibility_robot = robot_module.DualPiperRobot(config)
-    compatibility_robot.controllers = {name: _RecordingConnect() for name in compatibility_robot.controllers}
-    compatibility_robot.sensors = {name: _RecordingConnect() for name in compatibility_robot.IMAGE_NAMES}
-    compatibility_robot.connect()
+    direct_robot = robot_module.DualPiperRobot(config)
+    direct_robot.controllers = {name: _RecordingConnect() for name in direct_robot.controllers}
+    direct_robot.sensors = {name: _RecordingConnect() for name in direct_robot.IMAGE_NAMES}
+    direct_robot.connect()
 
     assert all(
         sensor.calls[0]["pixel_format"] == robot_module.RealsenseSensor.PIXEL_FORMAT_JPG
-        for sensor in compatibility_robot.sensors.values()
+        for sensor in direct_robot.sensors.values()
     )
 
     multirate_robot = robot_module.DualPiperRobot(config)
@@ -871,7 +871,6 @@ def test_dual_piper_single_camera_uses_realsense_pixel_format_constant(piper_mod
     )
     robot.sensors = {"head": sensor}
     monkeypatch.setattr(robot_module.RealsenseSensor, "PIXEL_FORMAT_JPG", "realsense-jpeg")
-    monkeypatch.setattr(robot_module.V4l2Sensor, "PIXEL_FORMAT_JPG", "v4l2-jpeg")
     decoded = np.zeros((1, 1, 3), dtype=np.uint8)
     monkeypatch.setattr(robot_module.cv2, "imdecode", lambda color, mode: decoded)
 
@@ -957,12 +956,65 @@ def test_dual_alicia_resolves_and_forwards_per_arm_mit_profiles(dual_alicia_modu
     assert robot.mit_profiles_by_arm["left"].name == "default"
     assert robot.mit_profiles_by_arm["right"].name == "compliant"
 
+    profile = {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30}
+    robot.configure_camera_profiles({name: profile for name in robot.IMAGE_NAMES})
     robot.controllers = {name: _RecordingConnect() for name in robot.controllers}
     robot.sensors = {name: _RecordingConnect() for name in robot.IMAGE_NAMES}
     robot.connect()
 
     assert robot.controllers["left_arm"].calls[0]["mit_profile"].name == "default"
     assert robot.controllers["right_arm"].calls[0]["mit_profile"].name == "compliant"
+    assert robot.sensors["cam_head"].calls[0] == {
+        "device": robot.camera_devices["cam_head"],
+        "pixel_format": "raw",
+        "color_size": (640, 480),
+        "color_fps": 30,
+    }
+    for name in ("cam_left_wrist", "cam_right_wrist"):
+        assert robot.sensors[name].calls[0] == {
+            "device": robot.camera_devices[name],
+            "pixel_format": "raw",
+            "width": 640,
+            "height": 480,
+            "fps": 30,
+        }
+
+
+@pytest.mark.parametrize("pixel_format", ["raw", "jpg"])
+def test_dual_alicia_single_camera_preserves_frame_time(dual_alicia_module, monkeypatch, pixel_format):
+    robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
+    source = np.array([[[1, 2, 3]]], dtype=np.uint8)
+    color = source if pixel_format == "raw" else b"jpeg"
+    robot.sensors = {
+        "cam_head": SimpleNamespace(
+            pixel_format=pixel_format,
+            get_information=lambda: {
+                "color": color,
+                "timestamp_ns": 789,
+                "timestamp_metadata": {"color": {"capture_start_ns": 800}},
+            },
+        )
+    }
+    if pixel_format == "jpg":
+        monkeypatch.setattr(dual_alicia_module.cv2, "imdecode", lambda *_args: source)
+
+    frame = robot.get_observation_frame("cam_head")
+
+    np.testing.assert_array_equal(frame["color"], source if pixel_format == "raw" else source[:, :, ::-1])
+    assert frame["timestamp_ns"] == 789
+    assert frame["timestamp_metadata"] == {"color": {"capture_start_ns": 800}}
+
+
+def test_dual_alicia_invalid_jpeg_reports_camera(dual_alicia_module, monkeypatch):
+    robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
+    robot.sensors = {"cam_head": SimpleNamespace(pixel_format="jpg", get_information=lambda: {"color": b"invalid"})}
+    monkeypatch.setattr(dual_alicia_module.cv2, "imdecode", lambda *_args: None)
+
+    with pytest.raises(CameraReadError, match="cam_head") as raised:
+        robot.get_observation_images()
+
+    assert isinstance(raised.value.cause, RuntimeError)
+    assert "JPEG 解码失败" in str(raised.value.cause)
 
 
 def test_piper_set_joint_rejects_unsupported_mode_without_sdk_call(piper_modules):

@@ -39,7 +39,7 @@
 
 - ``/v1/discover``：机器人进程**自描述探活**（不初始化）——声明身份、它支持被哪些
   adapter 类型操作（``supported_adapters``）及连接参数；edge 据此把 adapter 标记为可用。
-- ``/v1/health`` 的 ``streams`` 字段实时上报录制源调度：``enabled``（是否启用多频运行时）、``state_hz`` /
+- ``/v1/health`` 的 ``streams`` 字段实时上报录制源调度：``enabled``（统一运行时中恒为 true）、``state_hz`` /
   ``measured_state_hz`` / ``state_last_sample_age_s``（机械臂状态目标/实测/样本年龄）、
   ``leader_read_hz``、``observation_hz`` / ``measured_observation_hz`` /
   ``observation_last_sample_age_s``，以及逐相机 ``cameras.<name>`` 的 ``stream_hz``（硬件流配置）、

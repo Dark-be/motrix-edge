@@ -37,8 +37,20 @@ robot:
     params: gravity/piper_6dof.json # 缺省参数（随包那份；换机械臂类型、运动学模型或负载后必须重标）
 
 streams:
+  enabled: true
+  control_hz: 30
+  follower_state_hz: 30
+  leader_read_hz: 30
+  observation_hz: 10
   motor:
     enabled: true # joint velocity / measured torque / submitted tau_ff，仅录制
+  recording:
+    buffer_seconds: 1.0
+  cameras:
+    profiles:
+      cam_head: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_left_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
+      cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
 
 # 采集配置（env 在 capture start/end 之间把观测写成一条 episode）
 collector:

@@ -23,7 +23,7 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
 - **扁平动作**：公开兼容向量按臂交错为 ``[joint..., gripper]``；内部关节段和夹爪段分开保存。
   例：双臂内部为 ``JOINT = 12``、``GRIPPER = 2``，公开向量仍为 14 维。
 - **原始观测缓存**：``sample_state()`` 采样不含预览时间戳的运动状态；
-  ``build_observation()``（兼容录制使用 ``build_observation_pair()``）再组合图像；观测含
+  ``build_observation(frames)`` 再组合图像；观测含
   ``{observations/qpos, action, timestamp}``。支持位姿的机器人另含
   ``observations/pose``；
   支持位姿动作的机器人还含 ``observations/pose_target``——
@@ -34,8 +34,7 @@ motrix_edge.profile**——每个机器人的 obs/action 形态（动作维度 /
   robot server（contract_server）据此组装 standard_obs 并写入共享内存。
 - **多频运行时**：控制线程按低频主臂目标逐拍 ``step()`` 限速推进，并在同一 worker 的状态拍
   调用 ``sample_state_event()``；逐相机 worker 读取 raw RGB 与源头时间，观测线程用
-  ``build_observation(frames)`` 组合公开预览；录制由独立状态/相机事件生产。兼容模式仍由控制线程采样状态、
-  观测线程现场取整帧。
+  ``build_observation(frames)`` 组合最新缓存。运行时没有观测线程现场整帧取相机的回退路径。
 - **名字**：展示名取配置 ``robot.name``，缺省回退类常量 ``NAME``（机型默认名）——同型号多机在
   配置里命名区分（如 ``dual_piper_pc16``）。
 - **硬件接线只在配置里**：控制器端口 / 相机设备来自 ``robot.ports`` / ``robot.cameras``（键清单
@@ -85,7 +84,7 @@ CommitGuard = Callable[[Callable[[], None]], None]
 
 
 class CameraReadError(RuntimeError):
-    """A compatibility-mode camera read failed, preserving the source camera name."""
+    """A camera read failed, preserving the source camera name."""
 
     def __init__(self, camera_name: str, cause: Exception):
         self.camera_name = camera_name
@@ -137,7 +136,7 @@ class BaseRobot:
     ARM_CONTROLLERS: dict[str, str] = {}
     JOINTS_PER_ARM = 0
     IMAGE_NAMES: list[str] = []  # 相机名（observations/images/<name>）
-    INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
+    INDEPENDENT_CAMERA_READS = False  # 带相机的运行时要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     SHM_NAME = "robot_obs"  # 观测共享内存名（server 侧发布）
 
@@ -174,11 +173,6 @@ class BaseRobot:
 
     # ---- 状态向量（``observations/qpos`` / ``action``）的布局 ----
     # 状态 / 实际执行向量 = 每臂「**关节 + 夹爪**」交错展开（双臂 7 + 7 = 14、单臂 7）。
-
-    @classmethod
-    def state_observation(cls, observation: dict) -> dict:
-        """Return the non-image part of a complete observation for the state queue."""
-        return {key: value for key, value in observation.items() if not key.startswith(cls.CAMERA_PREFIX)}
 
     # ---- 遥操作模式（取值与 /v1/teleop 的 mode 同名；子类一般不用覆盖）----
     TELEOP_MODE_ABSOLUTE = "absolute"  # 主臂绝对位姿直连从臂 target（示教采集）
@@ -1110,7 +1104,7 @@ class BaseRobot:
                 return
             control_state = self._read_control_state()
         # 多频 env 只在 leader_read_hz 对应的控制拍读主臂；其余控制拍继续对缓存 target
-        # 做限速推进。直接调用 step() 与兼容调度保留逐拍刷新的既有行为。
+        # 做限速推进。直接调用 step() 仍保留逐拍刷新的既有行为。
         if self.teleop_enabled and refresh_teleop:
             self._refresh_teleop_target(control_state)
         if self.target_action is None:
@@ -1223,13 +1217,13 @@ class BaseRobot:
     def _sample_motion_state(self, sample_timestamp_ns: int | None = None) -> dict:
         """采样机械臂侧状态并缓存：状态、实际执行向量及可选实测 / 目标位姿。
 
-        由 env 状态采样路径调用（兼容与多频模式都在控制 worker）；seq 自增，供 server 上报。
+        由 env 状态采样路径在控制 worker 调用；seq 自增，供 server 上报。
         〚observations/qpos〛= **状态向量**（每臂「值 + 夹爪」交错：关节角 + 夹爪，与动作空间无关——
         数采 / VLA 要的就是它）；〚action〛= **本拍实际执行向量**（同维同布局：关节 + 夹爪，尚未
         执行时回退状态）；实测位姿由**同一拍关节角**正解，支持位姿动作时另发布目标关节段的
         正解（``observations/pose`` / ``observations/pose_target``；``POSE = 0`` 的机器人不提供）；
-        多流 ``sample_state_event()`` 在读取反馈前记录 ``timestamps_ns``；兼容模式的
-        ``sample_state()`` 不扩展逐流时间字段，帧级 ``KEY_TIMESTAMP`` 仍由观测线程打点。
+        ``sample_state_event()`` 在读取反馈前记录 ``timestamps_ns``；单线程调试用的
+        ``sample_state()`` 不扩展逐流时间字段。
         """
         joints = self.get_observation_joint()  # 纯关节反馈；qpos 只在契约边界拼装
         gripper = self.get_observation_gripper()  # 夹爪（每臂 1，分段排布）
@@ -1286,9 +1280,9 @@ class BaseRobot:
         return state
 
     def capture_images(self) -> dict:
-        """读取各相机帧并组装为契约键（``observations/images/<cam_name>``）——观测线程调用。
+        """批量读取各相机并组装为契约键，供单线程调试使用。
 
-        这是兼容模式的批量图像接口；多频 worker 使用逐相机 ``get_observation_frame()``。
+        运行时逐相机 worker 使用 ``get_observation_frame()``，不会调用本接口。
         """
         return {
             f"{self.CAMERA_PREFIX}{name}": image for name, image in zip(self.IMAGE_NAMES, self.get_observation_images())
@@ -1345,49 +1339,19 @@ class BaseRobot:
             raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
         self.camera_profiles = values
 
-    def _assemble_observation(
-        self, frames: dict[str, dict] | None, *, include_recording: bool
-    ) -> tuple[dict | None, dict | None]:
-        """从同一状态快照组装预览；兼容录制才额外组装完整观测。
-
-        首个机械臂快照尚未产生，或最近采样失败使共享缓存失效时 ``motion_state`` 为空，
-        此时返回 ``(None, None)``。公开观测剔除仅录制的电机遥测和逐流时间字段；
-        录制观测保留状态时间字段；逐相机源时间只在独立录制事件中传递。两者从同一份
-        状态快照组装并共用 ``KEY_TIMESTAMP``。
-        """
+    def build_observation(self, frames: dict[str, dict]) -> dict | None:
+        """从最新完整状态与相机缓存组装公开预览，不访问硬件。"""
+        images = {f"{self.CAMERA_PREFIX}{name}": frame["color"] for name, frame in frames.items()}
         with self._motion_lock:
-            if self.motion_state is None:
-                return None, None  # 无状态时不阻塞读取相机；控制线程下一拍采样成功后再重试
-        multirate = frames is not None
-        if multirate:
-            images = {f"{self.CAMERA_PREFIX}{name}": frame["color"] for name, frame in frames.items()}
-        else:
-            images = self.capture_images()
-        with self._motion_lock:
-            state = self.motion_state  # 相机读取期间允许健康控制拍刷新状态，始终拼最新完整快照
+            state = self.motion_state
             if state is None:
-                return None, None
-            # 先选定完整状态再打点：保证本帧所带状态已经在 timestamp 前发布，避免控制拍恰好
-            # 在「打点 → 读快照」之间完成而产生反向时间关系。二者置于同一临界区，控制线程
-            # 只能在本帧选定状态并打点之后再发布下一份快照。
-            timestamp = time.time()
+                return None
             public_state = {
                 key: value
                 for key, value in state.items()
                 if key not in self.RECORDING_ONLY_KEYS and key not in (KEY_TIMESTAMPS_NS, KEY_TIMESTAMP_METADATA)
             }
-            observation = {**public_state, **images, self.KEY_TIMESTAMP: timestamp}
-            recording = {**state, **images, self.KEY_TIMESTAMP: timestamp} if include_recording else None
-            return observation, recording
-
-    def build_observation_pair(self) -> tuple[dict | None, dict | None]:
-        """兼容录制模式的同拍公开观测与完整录制观测。"""
-        return self._assemble_observation(None, include_recording=True)
-
-    def build_observation(self, frames: dict[str, dict] | None = None) -> dict | None:
-        """返回不含仅录制信号的公开观测；多频模式不构造录制观测。"""
-        observation, _ = self._assemble_observation(frames, include_recording=False)
-        return observation
+            return {**public_state, **images, self.KEY_TIMESTAMP: time.time()}
 
     def get_observation(self) -> dict:
         """完整观测 = 现场采样机械臂状态 + 相机帧（**单线程调用**）。
@@ -1445,8 +1409,8 @@ class BaseRobot:
     def get_observation_images(self) -> list:
         """读取各相机 raw RGB 帧（list，顺序对齐 IMAGE_NAMES；子类实现）。
 
-        由 ``capture_images()`` 组装为 observations/images/<cam_name> 成员（观测线程调用）。
-        读取异常必须包装为 ``CameraReadError(name, cause)``，供兼容调度精确上报故障相机。
+        由 ``capture_images()`` 组装为 observations/images/<cam_name> 成员（仅供单线程脚本调用）。
+        读取异常必须包装为 ``CameraReadError(name, cause)``，供直接整帧读取精确上报故障相机。
         """
         raise NotImplementedError
 

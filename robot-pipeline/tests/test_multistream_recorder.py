@@ -144,8 +144,8 @@ def test_finish_drains_independent_streams_and_records_summary(tmp_path):
     recorder = MultiStreamRecorder(collector, capacities={"state": 4, "image:head": 4})
 
     recorder.start()
-    assert recorder.publish_state({"seq": 1})
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_state({"seq": 1}, admission=recorder.admission())
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
     recorder.set_meta({"operator": "tester"})
     summary = recorder.finish()
 
@@ -177,17 +177,17 @@ def test_empty_metadata_update_is_a_noop(tmp_path):
     assert ("meta", {}) not in collector.calls
 
 
-def test_generic_image_stream_drains_complete_image_observation(tmp_path):
+def test_named_image_stream_drains_image_observation(tmp_path):
     collector = Collector(tmp_path)
-    recorder = MultiStreamRecorder(collector, capacities={"state": 1, "image": 1})
-    observation = {"observations/images/head": b"head", "observations/images/wrist": b"wrist"}
+    recorder = MultiStreamRecorder(collector, capacities={"state": 1, "image:head": 1})
+    observation = {"observations/images/head": b"head"}
 
     recorder.start()
-    assert recorder.publish_image(observation)
+    assert recorder.publish_image(observation, name="head", admission=recorder.admission())
     summary = recorder.finish()
 
     assert ("image", observation) in collector.calls
-    assert summary["accepted"] == {"image": 1}
+    assert summary["accepted"] == {"image:head": 1}
 
 
 def test_full_stream_queue_drops_without_blocking_producer(tmp_path):
@@ -196,11 +196,11 @@ def test_full_stream_queue_drops_without_blocking_producer(tmp_path):
     recorder = MultiStreamRecorder(collector, capacities={"state": 2, "image:head": 2})
     recorder.start()
 
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
-    assert recorder.publish_state({"seq": 1})
-    assert recorder.publish_state({"seq": 2})
-    assert not recorder.publish_state({"seq": 3})
+    assert recorder.publish_state({"seq": 1}, admission=recorder.admission())
+    assert recorder.publish_state({"seq": 2}, admission=recorder.admission())
+    assert not recorder.publish_state({"seq": 3}, admission=recorder.admission())
 
     collector.block_state.set()
     summary = recorder.finish()
@@ -214,13 +214,13 @@ def test_active_and_source_drop_diagnostics_follow_episode_admission(tmp_path):
     recorder = MultiStreamRecorder(Collector(tmp_path), capacities={"state": 2})
 
     assert recorder.active is False
-    assert recorder.record_source_drop("state") is False
+    assert recorder.record_source_drop("state", admission=recorder.admission()) is False
 
     recorder.start()
     assert recorder.active is True
-    assert recorder.record_source_drop("state") is True
+    assert recorder.record_source_drop("state", admission=recorder.admission()) is True
     with pytest.raises(KeyError, match="unknown recording stream"):
-        recorder.record_source_drop("image:head")
+        recorder.record_source_drop("image:head", admission=recorder.admission())
     summary = recorder.finish()
 
     assert recorder.active is False
@@ -244,7 +244,9 @@ def test_publish_started_in_previous_episode_cannot_enter_next_episode(tmp_path,
     recorder.start()
     monkeypatch.setattr(recording_module.copy, "deepcopy", blocking_deepcopy)
     accepted = []
-    publish_thread = threading.Thread(target=lambda: accepted.append(recorder.publish_state({"seq": "previous"})))
+    publish_thread = threading.Thread(
+        target=lambda: accepted.append(recorder.publish_state({"seq": "previous"}, admission=recorder.admission()))
+    )
     publish_thread.start()
     assert copy_started.wait(1)
 
@@ -343,7 +345,8 @@ def test_capture_sync_preserves_business_and_custom_fields_in_status_and_json(tm
     recorder.start()
     assert recorder.try_set_meta({"task_name": "place"}) is True
     assert recorder.publish_state(
-        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0}
+        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0},
+        admission=recorder.admission(),
     )
     summary = recorder.finish()
     metadata = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
@@ -388,9 +391,9 @@ def test_cancel_discards_queued_events_and_calls_backend_cancel(tmp_path):
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 4, "image:head": 4})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
 
     result = []
     stop_thread = threading.Thread(target=lambda: result.append(recorder.cancel()))
@@ -413,7 +416,7 @@ def test_first_seal_intent_wins_when_cancel_and_finish_race(tmp_path):
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 2})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
 
     cancel_thread = threading.Thread(target=recorder.cancel)
@@ -435,7 +438,7 @@ def test_writer_failure_is_contained_and_reported(tmp_path):
     collector.fail_images = True
     recorder = MultiStreamRecorder(collector, capacities={"state": 4, "image:head": 4})
     recorder.start()
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
 
     summary = recorder.finish()
 
@@ -452,10 +455,10 @@ def test_writer_failure_closes_admission_before_slow_cleanup(tmp_path):
     collector.block_cancel = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 2, "image:head": 2})
     recorder.start()
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
     assert collector.cancel_started.wait(1)
 
-    assert recorder.publish_state({"seq": 1}) is False
+    assert recorder.publish_state({"seq": 1}, admission=recorder.admission()) is False
     status = recorder.status()
     assert status["phase"] == "failed"
     assert status["error"] == "OSError: disk failed"
@@ -471,7 +474,7 @@ def test_writer_failure_persists_queued_capture_metadata(tmp_path):
     recorder = MultiStreamRecorder(collector, capacities={"state": 2, "image:head": 2})
     recorder.start()
     recorder.set_meta({"operator": "next-episode"})
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
 
     assert _wait_until(lambda: recorder.status()["phase"] == "failed")
 
@@ -484,7 +487,7 @@ def test_metadata_after_seal_waits_for_writer_and_applies_to_next_episode(tmp_pa
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 2})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
 
     finish_thread = threading.Thread(target=recorder.finish)
@@ -506,7 +509,7 @@ def test_try_set_meta_does_not_wait_for_sealed_writer(tmp_path):
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 2})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
     recorder.finish(wait=False)
     assert _wait_until(lambda: recorder.settling)
@@ -527,7 +530,7 @@ def test_cancel_persists_queued_capture_metadata(tmp_path):
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 2})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
     recorder.set_meta({"task_name": "keep-for-next"})
 
@@ -639,7 +642,7 @@ def test_writer_failure_replays_latest_same_value_metadata_update(tmp_path):
     collector.fail_images = True
     recorder = MultiStreamRecorder(collector, capacities={"state": 1, "image:head": 1})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
     recorder.set_meta({"task_name": "A"})
     for _ in range(7):
@@ -648,7 +651,7 @@ def test_writer_failure_replays_latest_same_value_metadata_update(tmp_path):
 
     collector.block_state.set()
     assert collector.eighth_meta_started.wait(1)
-    assert recorder.publish_image({"camera": "head"}, name="head")
+    assert recorder.publish_image({"camera": "head"}, name="head", admission=recorder.admission())
     collector.release_eighth_meta.set()
     assert _wait_until(lambda: recorder.status()["phase"] == "failed")
 
@@ -696,7 +699,7 @@ def test_persisted_metadata_does_not_hide_newer_pending_value(tmp_path):
     collector.block_state = threading.Event()
     recorder = MultiStreamRecorder(collector, capacities={"state": 1})
     recorder.start()
-    assert recorder.publish_state({"seq": 0})
+    assert recorder.publish_state({"seq": 0}, admission=recorder.admission())
     assert collector.state_started.wait(1)
     recorder.set_meta({"task_name": "old"})
     recorder.set_meta({"task_name": "new"})
@@ -720,12 +723,12 @@ def test_each_camera_has_its_own_admission_capacity(tmp_path):
     )
     recorder.start()
 
-    assert recorder.publish_image({"camera": "head", "seq": 0}, name="head")
+    assert recorder.publish_image({"camera": "head", "seq": 0}, name="head", admission=recorder.admission())
     assert collector.image_started.wait(1)
-    assert recorder.publish_image({"camera": "head", "seq": 1}, name="head")
-    assert recorder.publish_image({"camera": "head", "seq": 2}, name="head")
-    assert not recorder.publish_image({"camera": "head", "seq": 3}, name="head")
-    assert recorder.publish_image({"camera": "wrist", "seq": 0}, name="wrist")
+    assert recorder.publish_image({"camera": "head", "seq": 1}, name="head", admission=recorder.admission())
+    assert recorder.publish_image({"camera": "head", "seq": 2}, name="head", admission=recorder.admission())
+    assert not recorder.publish_image({"camera": "head", "seq": 3}, name="head", admission=recorder.admission())
+    assert recorder.publish_image({"camera": "wrist", "seq": 0}, name="wrist", admission=recorder.admission())
 
     collector.block_images.set()
     summary = recorder.finish()
@@ -750,37 +753,19 @@ def test_qpos_and_action_are_admitted_as_one_state_event(tmp_path):
     payload = {"observations/qpos": [1.0], "action": [2.0]}
 
     recorder.start()
-    assert recorder.publish_state(payload)
+    assert recorder.publish_state(payload, admission=recorder.admission())
     summary = recorder.finish()
 
     assert ("state", payload) in collector.calls
     assert summary["accepted"] == {"state": 1}
 
 
-def test_legacy_collector_receives_one_complete_observation_per_frame(tmp_path):
-    collector = LegacyCollector(tmp_path)
-    recorder = MultiStreamRecorder(collector, capacities={"state": 2})
-    observation = {
-        "observations/qpos": [1.0],
-        "action": [2.0],
-        "observations/images/head": "frame",
-    }
-
-    recorder.start()
-    assert recorder.publish_state(observation)
-    recorder.finish()
-
-    collect_calls = [call for call in collector.calls if isinstance(call, tuple) and call[0] == "collect"]
-    assert collect_calls == [("collect", observation)]
+def test_recorder_rejects_legacy_collect_only_backend(tmp_path):
+    with pytest.raises(ValueError, match="both collect_state.*collect_images"):
+        MultiStreamRecorder(LegacyCollector(tmp_path), capacities={"state": 2})
 
 
-@pytest.mark.parametrize("capacities", [{"state": 2, "image": 2}, {"state": 2, "image:head": 2}])
-def test_legacy_collector_rejects_non_atomic_queue_topologies(tmp_path, capacities):
-    with pytest.raises(ValueError, match="one state queue"):
-        MultiStreamRecorder(LegacyCollector(tmp_path), capacities=capacities)
-
-
-@pytest.mark.parametrize("kind", ["meta", "image:", "images", "other"])
+@pytest.mark.parametrize("kind", ["meta", "image", "image:", "images", "other"])
 def test_recorder_rejects_unknown_capacity_streams(tmp_path, kind):
     with pytest.raises(ValueError, match="unknown recording stream"):
         MultiStreamRecorder(Collector(tmp_path), capacities={"state": 2, kind: 1})
@@ -805,21 +790,9 @@ def test_publish_rejects_unconfigured_image_stream(tmp_path):
     recorder.start()
 
     with pytest.raises(KeyError, match="image:wrist"):
-        recorder.publish_image({"camera": "wrist"}, name="wrist")
+        recorder.publish_image({"camera": "wrist"}, name="wrist", admission=recorder.admission())
 
     recorder.cancel()
-
-
-def test_legacy_state_only_collector_keeps_collect_fallback(tmp_path):
-    collector = LegacyCollector(tmp_path)
-    recorder = MultiStreamRecorder(collector, capacities={"state": 2})
-    observation = {"observations/qpos": [1.0], "action": [2.0]}
-
-    recorder.start()
-    assert recorder.publish_state(observation)
-    recorder.finish()
-
-    assert ("collect", observation) in collector.calls
 
 
 def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
@@ -860,11 +833,12 @@ def test_recorder_uses_the_production_mcap_backend_contract(tmp_path):
     }
 
     recorder.start()
-    assert recorder.publish_state(state)
+    assert recorder.publish_state(state, admission=recorder.admission())
     for name in camera_names:
         assert recorder.publish_image(
             {f"observations/images/{name}": np.zeros((480, 640, 3), dtype=np.uint8), "timestamp": 1.0},
             name=name,
+            admission=recorder.admission(),
         )
     summary = recorder.finish()
 
@@ -1357,7 +1331,7 @@ def test_meta_snapshot_tracks_writer_progress_and_completed_episode(tmp_path):
     recorder = MultiStreamRecorder(collector, capacities={"state": 2})
 
     recorder.start()
-    assert recorder.publish_state({"seq": 1})
+    assert recorder.publish_state({"seq": 1}, admission=recorder.admission())
     assert _wait_until(lambda: recorder.meta["frames"] == 1)
     recorder.finish()
 
@@ -1428,7 +1402,8 @@ def test_cancel_clears_discarded_episode_metadata(tmp_path):
 
     recorder.start()
     assert recorder.publish_state(
-        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0}
+        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0},
+        admission=recorder.admission(),
     )
     assert _wait_until(lambda: recorder.meta["frames"] == 1)
 
@@ -1546,7 +1521,9 @@ def test_recorder_cleanup_discards_partial_episode_when_footer_also_fails(tmp_pa
 
     monkeypatch.setattr(collector, "_image_to_jpeg", fail_encode)
     monkeypatch.setattr(collector._writer, "finish", fail_finish)
-    assert recorder.publish_image({"observations/images/head": np.zeros((8, 8, 3), dtype=np.uint8)}, name="head")
+    assert recorder.publish_image(
+        {"observations/images/head": np.zeros((8, 8, 3), dtype=np.uint8)}, name="head", admission=recorder.admission()
+    )
 
     summary = recorder.finish()
 
@@ -1567,7 +1544,8 @@ def test_metadata_write_failure_rolls_back_production_episode_files(tmp_path, mo
     monkeypatch.setattr(collector_module.os, "replace", fail_replace)
     recorder.start()
     assert recorder.publish_state(
-        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0}
+        {"observations/qpos": np.asarray([1.0]), "action": np.asarray([2.0]), "timestamp": 1.0},
+        admission=recorder.admission(),
     )
     summary = recorder.finish()
 

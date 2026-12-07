@@ -58,7 +58,7 @@ edge `adapter` 的真实承载端——robot server 对外提供统一 `/v1` 指
 edge 经 `RobotAdapter` 下发指令（`execute` / `rollout` / `safe_stop` / `reset` / 采集回合
 控制等）并读取观测。
 
--   **控制与采集运行时**：支持兼容调度与多频调度；控制、状态、逐相机读取、预览和异步落盘的
+-   **控制与采集运行时**：统一使用多流调度；控制、状态、逐相机读取、预览和异步落盘的
     当前线程边界与频率语义统一见 [robot-pipeline README](robot-pipeline/README.md)；
 -   **数据采集**：`collector`（act_mcap）把每轮 episode 流式写为 Foxglove MCAP + 同名
     JSON 元信息；

@@ -23,27 +23,24 @@ import threading
 import time
 
 START_TIMEOUT_SECONDS = 5.0
-_CURRENT_ADMISSION = object()
 
 
 class MultiStreamRecorder:
     """Own one collector behind a writer thread and backend lock; admit sensor events independently.
 
-    Producers never call the collector and never wait for disk writes. Split recording opens one
-    bounded state queue and independently bounded image queues; atomic compatibility recording uses
-    one state queue carrying complete observations. Both reject new events when sealed, drain
+    Producers never call the collector and never wait for disk writes. Recording opens one bounded
+    state queue and independently bounded image queues. They reject new events when sealed, drain
     accepted events on normal finish, and discard them on cancel. Episode data stays on the writer;
     metadata and cleanup without a live writer use the same backend lock. The wrapped collector
-    remains the schema/metadata single source. Multirate producers must pass an episode admission
-    token; omitting it uses the current episode and is reserved for the same-tick compatibility path.
+    remains the schema/metadata single source. Worker producers pass an episode admission token.
     """
 
-    def __init__(self, collector, capacities: dict[str, int], *, split_events: bool | None = None):
+    def __init__(self, collector, capacities: dict[str, int]):
         values = {str(kind): capacity for kind, capacity in capacities.items()}
         if "state" not in values:
             raise ValueError("recording capacities must define a state queue")
         for kind, capacity in values.items():
-            if kind not in {"state", "image"} and not (kind.startswith("image:") and kind.removeprefix("image:")):
+            if kind != "state" and not (kind.startswith("image:") and kind.removeprefix("image:")):
                 raise ValueError(f"unknown recording stream {kind!r}")
             if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity <= 0:
                 raise ValueError(f"recording capacity for {kind} must be a positive integer")
@@ -53,18 +50,8 @@ class MultiStreamRecorder:
             callable(getattr(self.collector, "collect_state", None)),
             callable(getattr(self.collector, "collect_images", None)),
         )
-        if any(split_methods) and not all(split_methods):
+        if not all(split_methods):
             raise ValueError("collector must implement both collect_state() and collect_images()")
-        if split_events is not None and not isinstance(split_events, bool):
-            raise TypeError("split_events must be a bool or None")
-        self._split_collector = all(split_methods) if split_events is None else split_events
-        if self._split_collector and not all(split_methods):
-            raise ValueError("split recording requires collect_state() and collect_images()")
-        if not self._split_collector:
-            if not callable(getattr(self.collector, "collect", None)):
-                raise ValueError("atomic recording requires collect()")
-            if set(values) != {"state"}:
-                raise ValueError("collect()-only collectors require one state queue carrying complete observations")
         self._lock = threading.Lock()
         # The collector is not thread-safe. Episode writes stay on the writer thread; this lock
         # also serializes status reads and metadata updates made outside an active episode.
@@ -111,7 +98,7 @@ class MultiStreamRecorder:
             return self._admission if self._admitting else None
 
     def _admits_locked(self, admission) -> bool:
-        return self._admitting and (admission is _CURRENT_ADMISSION or admission is self._admission)
+        return self._admitting and admission is self._admission
 
     def validate_meta(self, meta: dict) -> None:
         """Delegate capture-sync field ownership to the collector's schema authority."""
@@ -239,15 +226,15 @@ class MultiStreamRecorder:
     def _wait_until_ready(ready: threading.Event) -> bool:
         return ready.wait(START_TIMEOUT_SECONDS)
 
-    def publish_state(self, observation: dict, *, admission=_CURRENT_ADMISSION) -> bool:
+    def publish_state(self, observation: dict, *, admission) -> bool:
         return self._publish("state", observation, admission)
 
-    def publish_image(self, observation: dict, name: str | None = None, *, admission=_CURRENT_ADMISSION) -> bool:
+    def publish_image(self, observation: dict, name: str, *, admission) -> bool:
         """Publish one image event; ``name`` selects its queue, not fields from the payload."""
-        kind = "image" if name is None else f"image:{name}"
+        kind = f"image:{name}"
         return self._publish(kind, observation, admission)
 
-    def record_source_drop(self, kind: str, *, admission=_CURRENT_ADMISSION) -> bool:
+    def record_source_drop(self, kind: str, *, admission) -> bool:
         """Record one source-sampling loss while an episode is admitting events."""
         with self._lock:
             if not self._admits_locked(admission):
@@ -466,7 +453,7 @@ class MultiStreamRecorder:
 
     def _drain_once(self) -> bool:
         worked = False
-        order = ("state", *[kind for kind in self.capacities if kind.startswith("image")], "meta")
+        order = ("state", *[kind for kind in self.capacities if kind.startswith("image:")], "meta")
         for kind in order:
             events = self._queues.get(kind)
             if events is None:
@@ -478,13 +465,9 @@ class MultiStreamRecorder:
                     break
                 try:
                     if kind == "state":
-                        if self._split_collector:
-                            with self._backend_lock:
-                                self.collector.collect_state(payload)
-                        else:
-                            with self._backend_lock:
-                                self.collector.collect(payload)
-                    elif kind == "image" or kind.startswith("image:"):
+                        with self._backend_lock:
+                            self.collector.collect_state(payload)
+                    elif kind.startswith("image:"):
                         with self._backend_lock:
                             self.collector.collect_images(payload)
                     else:

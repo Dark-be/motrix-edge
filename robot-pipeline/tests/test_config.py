@@ -14,6 +14,7 @@
 
 """robot-pipeline 运行根目录与配置回退测试。"""
 
+import pytest
 from config import config_path, get_config_dir, get_log_dir, get_root_dir, load_config
 
 
@@ -60,3 +61,19 @@ def test_dual_piper_capture_profile_is_three_640x480_30hz_streams(monkeypatch, t
     assert config["streams"]["recording"] == {"buffer_seconds": 1.0}
     assert config["collector"]["jpeg_quality"] == 90
     assert config["robot"]["max_joint_speed_rad_s"] == 3.0
+
+
+def test_dual_alicia_piper_capture_keeps_motor_telemetry(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
+    assert load_config("dual_alicia_piper.yml")["streams"]["motor"] == {"enabled": True}
+
+
+@pytest.mark.parametrize("name", ["dual_alicia_piper.yml", "test_robot.yml"])
+def test_30hz_capture_config_keeps_10hz_preview(monkeypatch, tmp_path, name):
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
+    streams = load_config(name)["streams"]
+    assert (streams["control_hz"], streams["follower_state_hz"], streams["leader_read_hz"]) == (30, 30, 30)
+    assert streams["observation_hz"] == 10
+    profiles = streams["cameras"]["profiles"]
+    assert set(profiles) == {"cam_head", "cam_left_wrist", "cam_right_wrist"}
+    assert all(profile["read_hz"] == 30 for profile in profiles.values())

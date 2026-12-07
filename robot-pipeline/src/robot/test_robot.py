@@ -27,6 +27,7 @@
 import cv2
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
+from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS
 
 from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
 from robot.controller.test_arm_controller import TestArmController  # noqa: E402
@@ -55,6 +56,7 @@ class TestRobot(BaseRobot):
     POSE = 12
     # 虚拟 FK/IK 供离线契约测试复用，但 test_robot 不是 Piper，公开动作能力沿用基类的 joint / gripper。
     IMAGE_NAMES = ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+    INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     SHM_NAME = "test_robot_obs"
 
@@ -195,16 +197,26 @@ class TestRobot(BaseRobot):
         images = []
         for name in self.IMAGE_NAMES:
             try:
-                info = self.sensors[name].get_information()
-                color = info.get("color") if info else None
-                if color is None:
-                    raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} 无帧")
-                decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
-                if decoded is None:
-                    raise RuntimeError(f"TestRobot.get_observation_images: 相机 {name} JPEG 解码失败")
-                images.append(decoded[:, :, ::-1])  # BGR → RGB
+                images.append(self.get_observation_frame(name)["color"])
             except CameraReadError:
                 raise
-            except Exception as exc:  # noqa: BLE001 compatibility diagnostics require camera identity
+            except Exception as exc:  # noqa: BLE001 include the failed camera in direct observation errors
                 raise CameraReadError(name, exc) from exc
         return images
+
+    def get_observation_frame(self, name: str) -> dict:
+        """读取一台虚拟相机，并为逐流录制附带主机采样起点。"""
+        if name not in self.sensors:
+            raise KeyError(f"unknown camera {name!r}")
+        info = self.sensors[name].get_information()
+        color = info.get("color") if info else None
+        if color is None:
+            raise RuntimeError(f"TestRobot.get_observation_frame: 相机 {name} 无帧")
+        decoded = cv2.imdecode(color, cv2.IMREAD_COLOR)
+        if decoded is None:
+            raise RuntimeError(f"TestRobot.get_observation_frame: 相机 {name} JPEG 解码失败")
+        return {
+            "color": decoded[:, :, ::-1],
+            KEY_TIMESTAMP_NS: info[KEY_TIMESTAMP_NS],
+            KEY_TIMESTAMP_METADATA: info[KEY_TIMESTAMP_METADATA],
+        }

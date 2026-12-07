@@ -16,13 +16,13 @@
 
 职责（不处理 HTTP / 共享内存；可引用 Edge 共享契约常量，请求解析与响应映射归
 robot server / contract_server）：
-- **控制线程**（``HZ``）：多频模式按 ``leader_read_hz``、兼容模式逐拍刷新主臂目标，逐拍
+- **控制线程**（``HZ``）：按 ``leader_read_hz`` 刷新主臂目标，逐拍
   ``robot.step()`` 限速接近缓存目标，并在同一线程按 ``STATE_HZ`` 紧接着采样从臂 qpos 与本拍
   action。两者作为一个 state 事件发布，不存在跨线程错拍。
-- **逐相机线程**（多频模式，每路 ``read_hz``）：各自读取 raw RGB、更新最新帧缓存，并把录制帧
+- **逐相机线程**（每路 ``read_hz``）：各自读取 raw RGB、更新最新帧缓存，并把录制帧
   送入该相机的独立有界队列。
 - **观测线程**（``OBS_HZ``）：消费采集命令，把最新完整状态与各路最新帧拼装为预览观测，再经
-  ``on_frame`` 发布共享内存；多频模式下不直接执行磁盘写入。
+  ``on_frame`` 发布共享内存；不直接执行磁盘写入。
 - **录制 writer 线程**：独占 episode 数据写入，排空 state 与逐相机队列；JPEG 编码和 MCAP/JSON
   落盘都在本线程完成。writer 不存活时的 metadata / cleanup 由 recorder 通过同一后端锁串行化。
   因此相机或磁盘抖动不会占住控制线程。
@@ -60,10 +60,9 @@ from math import ceil, isfinite
 
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
-from robot.base_robot import BaseRobot, CameraReadError
+from robot.base_robot import BaseRobot
 from streams import MultiStreamRecorder
 from utils.data_handler import debug_print
-from utils.recording_contract import RECORDING_ONLY_KEYS
 
 from motrix_edge.adapter.http_contract import MOTION_REPLY_TIMEOUT
 
@@ -112,7 +111,7 @@ class BaseEnv:
     HZ = 30.0  # 运动控制频率（Hz，可修改；改小/大即调整限速节奏）
     STATE_HZ = 30.0  # 状态与 action 成对采样频率；多频配置可独立覆盖
     LEADER_HZ = 30.0  # 遥操作主臂目标读取频率；控制拍之间对最近目标做限速推进
-    OBS_HZ = 10.0  # 预览观测频率；多频模式的取帧与录制频率由每路 read_hz 决定
+    OBS_HZ = 10.0  # 预览观测频率；相机取帧与录制频率由每路 read_hz 决定
     OBS_SLOW_FRAME_S = 0.5  # 观测慢帧告警阈值（秒）：单拍 step_observe() 超时即告警
     # 连续 step 失败达到该次数 → 上报 loop_error；单帧偶发失败只计数，
     # 持续失败（硬件 / 控制器已读不出来）必须降级，否则 Edge 看到 ok 会继续下发指令。
@@ -136,31 +135,35 @@ class BaseEnv:
 
     def __init__(self, robot, capture_config: dict | None = None, stream_config: dict | None = None):
         self.robot = robot
+        if stream_config is None:
+            stream_config = {}
+        stream_config = self._mapping(stream_config, "streams")
+        cameras = stream_config.get("cameras", {})
+        if isinstance(cameras, Mapping) and not cameras:
+            stream_config["cameras"] = {"profiles": self._default_camera_profiles(robot)}
         self.stream_config = self.validate_stream_config(stream_config)
-        self.multirate = self.stream_config.get("enabled", False)
         self._camera_profiles = dict(self.stream_config.get("cameras", {}).get("profiles", {}))
-        if self.multirate:
-            self.HZ = self.stream_config["control_hz"]
-            self.STATE_HZ = self.stream_config["follower_state_hz"]
-            self.LEADER_HZ = self.stream_config["leader_read_hz"]
-            if set(self._camera_profiles) != set(self.robot.IMAGE_NAMES):
-                raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
-            if not getattr(self.robot, "INDEPENDENT_CAMERA_READS", False):
-                raise ValueError(f"{type(self.robot).__name__} does not support independent camera reads")
-            for name, profile in self._camera_profiles.items():
-                expected_size = (getattr(self.robot, "IMAGES", {}) or {}).get(name)
-                configured_size = (profile["width"], profile["height"])
-                if expected_size is not None and tuple(expected_size) != configured_size:
-                    raise ValueError(
-                        f"streams.cameras.profiles.{name} size {configured_size} "
-                        f"must match robot IMAGES {tuple(expected_size)}"
-                    )
-            self.OBS_HZ = self.stream_config["observation_hz"]
+        self.HZ = self.stream_config["control_hz"]
+        self.STATE_HZ = self.stream_config["follower_state_hz"]
+        self.LEADER_HZ = self.stream_config["leader_read_hz"]
+        if set(self._camera_profiles) != set(self.robot.IMAGE_NAMES):
+            raise ValueError("streams.cameras.profiles must match robot IMAGE_NAMES")
+        if self.robot.IMAGE_NAMES and not getattr(self.robot, "INDEPENDENT_CAMERA_READS", False):
+            raise ValueError(f"{type(self.robot).__name__} does not support independent camera reads")
+        for name, profile in self._camera_profiles.items():
+            expected_size = (getattr(self.robot, "IMAGES", {}) or {}).get(name)
+            configured_size = (profile["width"], profile["height"])
+            if expected_size is not None and tuple(expected_size) != configured_size:
+                raise ValueError(
+                    f"streams.cameras.profiles.{name} size {configured_size} "
+                    f"must match robot IMAGES {tuple(expected_size)}"
+                )
+        self.OBS_HZ = self.stream_config["observation_hz"]
         configure_control_hz = getattr(self.robot, "configure_control_hz", None)
         if callable(configure_control_hz):
             configure_control_hz(self.HZ)
         configure_cameras = getattr(self.robot, "configure_camera_profiles", None)
-        if self.multirate and callable(configure_cameras):
+        if callable(configure_cameras):
             configure_cameras(self._camera_profiles)
         motor_config = self.stream_config.get("motor", {})
         configure_motor = getattr(self.robot, "configure_motor_telemetry", None)
@@ -173,8 +176,8 @@ class BaseEnv:
         self._camera_threads: dict[str, threading.Thread] = {}
         self._camera_lock = threading.Lock()
         self._metrics_lock = threading.Lock()
-        # Direct step_control() callers and the runtime share one hardware boundary. In multirate
-        # operation, control and state sampling both run on the control worker under this lock.
+        # Direct step_control() callers and the runtime share one hardware boundary. Control and
+        # state sampling both run on the control worker under this lock.
         self._robot_io_lock = threading.Lock()
         self._state_phase = 0.0
         self._leader_phase = 0.0
@@ -203,26 +206,17 @@ class BaseEnv:
         # get_collector 报 `Unknown collector type 'None'`。
         self.capturing = False
         self._collector = get_collector({**_COLLECTOR_DEFAULTS, **(capture_config or {})})
-        # Compatibility mode keeps the legacy complete-frame collect() contract whenever the
-        # backend provides it. Split-only backends retain the state/image fallback, while
-        # multirate capture always requires independently writable streams.
-        self._recorder_split_events = self.multirate or not callable(getattr(self._collector, "collect", None))
         recording_config = self.stream_config.get("recording", {})
         buffer_seconds = self._positive_number(recording_config.get("buffer_seconds", 1.0), "recording.buffer_seconds")
-        state_rate = self.STATE_HZ if self.multirate else self.OBS_HZ
-        capacities = {"state": ceil(state_rate * buffer_seconds)}
-        if self.multirate:
-            capacities.update(
-                {
-                    f"image:{name}": ceil(
-                        self._positive_number(profile.get("read_hz"), f"cameras.profiles.{name}.read_hz")
-                        * buffer_seconds
-                    )
-                    for name, profile in self._camera_profiles.items()
-                }
-            )
-        elif self._recorder_split_events:
-            capacities["image"] = ceil(self.OBS_HZ * buffer_seconds)
+        capacities = {"state": ceil(self.STATE_HZ * buffer_seconds)}
+        capacities.update(
+            {
+                f"image:{name}": ceil(
+                    self._positive_number(profile.get("read_hz"), f"cameras.profiles.{name}.read_hz") * buffer_seconds
+                )
+                for name, profile in self._camera_profiles.items()
+            }
+        )
         # 注入机器人身份：collector 写 JSON 元信息时附带 robot_name / robot_type
         set_robot_meta = getattr(self._collector, "set_robot_meta", None)
         if set_robot_meta is not None:
@@ -233,11 +227,7 @@ class BaseEnv:
         set_state_layout = getattr(self._collector, "set_state_layout", None)
         if set_state_layout is not None:
             set_state_layout(self.robot.recording_layout())
-        self._recorder = MultiStreamRecorder(
-            self._collector,
-            capacities=capacities,
-            split_events=self._recorder_split_events,
-        )
+        self._recorder = MultiStreamRecorder(self._collector, capacities=capacities)
         # 注入控制配置（各执行控制器的 ``mit`` / ``mit+gravity`` / ``joint``）：recorder
         # 同步 collector 与 status 快照。重力前馈在 ``robot.connect()`` 里才装载，故
         # ``start()`` 里连上后再注入一次（以实际生效状态为准）。
@@ -282,6 +272,24 @@ class BaseEnv:
         return dict(value)
 
     @staticmethod
+    def _default_camera_profiles(robot) -> dict:
+        """Build default camera profiles when a caller omits them."""
+        profiles = {}
+        image_sizes = getattr(robot, "IMAGES", {}) or {}
+        for name in robot.IMAGE_NAMES:
+            try:
+                width, height = image_sizes[name]
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"robot IMAGES must define width and height for camera {name!r}") from exc
+            profiles[name] = {
+                "width": width,
+                "height": height,
+                "stream_fps": 30,
+                "read_hz": 30,
+            }
+        return profiles
+
+    @staticmethod
     def _reject_unknown_keys(value: dict, allowed: set[str], name: str) -> None:
         unknown = sorted(set(value) - allowed, key=str)
         if unknown:
@@ -291,13 +299,15 @@ class BaseEnv:
     def validate_stream_config(cls, stream_config) -> dict:
         """Validate ``streams`` and return one normalized config with effective schedule rates."""
         if stream_config is None:
-            return {}
+            raise ValueError("streams must be a mapping")
         config = cls._mapping(stream_config, "streams")
         cls._reject_unknown_keys(config, cls._STREAM_KEYS, "streams")
 
-        enabled = config.get("enabled", False)
+        enabled = config.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("streams.enabled must be a bool")
+        if not enabled:
+            raise ValueError("streams.enabled must be true; the compatibility runtime has been removed")
 
         for key in ("control_hz", "follower_state_hz", "leader_read_hz", "observation_hz"):
             if key in config:
@@ -342,28 +352,25 @@ class BaseEnv:
             normalized["cameras"] = dict(cameras)
             if "profiles" in cameras:
                 normalized["cameras"]["profiles"] = normalized_profiles
-        if enabled:
-            control_hz = cls._positive_number(config.get("control_hz", cls.HZ), "control_hz")
-            state_hz = cls._positive_number(
-                config.get("follower_state_hz", min(cls.STATE_HZ, control_hz)), "follower_state_hz"
-            )
-            leader_hz = cls._positive_number(
-                config.get("leader_read_hz", min(cls.LEADER_HZ, control_hz)), "leader_read_hz"
-            )
-            if state_hz > control_hz:
-                raise ValueError("streams.follower_state_hz must not exceed streams.control_hz")
-            if leader_hz > control_hz:
-                raise ValueError("streams.leader_read_hz must not exceed streams.control_hz")
-            camera_rates = [float(profile["read_hz"]) for profile in normalized_profiles.values()]
-            observation_hz = cls._positive_number(
-                config.get("observation_hz", max(camera_rates, default=cls.OBS_HZ)), "observation_hz"
-            )
-            normalized.update(
-                control_hz=control_hz,
-                follower_state_hz=state_hz,
-                leader_read_hz=leader_hz,
-                observation_hz=observation_hz,
-            )
+        control_hz = cls._positive_number(config.get("control_hz", cls.HZ), "control_hz")
+        state_hz = cls._positive_number(
+            config.get("follower_state_hz", min(cls.STATE_HZ, control_hz)), "follower_state_hz"
+        )
+        leader_hz = cls._positive_number(config.get("leader_read_hz", min(cls.LEADER_HZ, control_hz)), "leader_read_hz")
+        if state_hz > control_hz:
+            raise ValueError("streams.follower_state_hz must not exceed streams.control_hz")
+        if leader_hz > control_hz:
+            raise ValueError("streams.leader_read_hz must not exceed streams.control_hz")
+        camera_rates = [float(profile["read_hz"]) for profile in normalized_profiles.values()]
+        observation_hz = cls._positive_number(
+            config.get("observation_hz", max(camera_rates, default=cls.OBS_HZ)), "observation_hz"
+        )
+        normalized.update(
+            control_hz=control_hz,
+            follower_state_hz=state_hz,
+            leader_read_hz=leader_hz,
+            observation_hz=observation_hz,
+        )
         return normalized
 
     # ---- 控制方法（HTTP 线程调用：运动命令可等待回执；不直接碰 robot / collector）---------
@@ -507,7 +514,7 @@ class BaseEnv:
 
         ``control_hz`` = 名义控制频率（控制线程 ``HZ``）；``measured_hz`` = 控制线程最近
         窗口实测帧率（含 step 耗时与 sleep 抖动，更能反映真实控制节奏）。相机 / 落盘
-        卡顿只影响观测线程，不体现在 ``measured_hz``。
+        卡顿分别影响相机 / writer 线程，不体现在 ``measured_hz``。
 
         ``loop_error`` 覆盖「控制线程在转、但硬件已持续读不出来」的降级态（连续 step
         失败超阈值）：否则这种情况只有日志，Edge 会看到 ok 并继续下发 execute / rollout。
@@ -527,16 +534,14 @@ class BaseEnv:
         with self._camera_lock:
             camera_now = time.perf_counter()
             camera_errors = dict(self._camera_errors)
-            camera_ready = not self.multirate or set(self._camera_frames) == set(self.robot.IMAGE_NAMES)
+            camera_ready = set(self._camera_frames) == set(self.robot.IMAGE_NAMES)
             cameras = {}
             for name in self.robot.IMAGE_NAMES:
-                # Disabled profiles are retained only as configuration. Compatibility mode reads
-                # every camera on the observation tick and does not apply profile stream/read rates.
-                profile = self._camera_profiles.get(name, {}) if self.multirate else {}
+                profile = self._camera_profiles[name]
                 last_sample = self._camera_prev_t.get(name, 0.0)
                 cameras[name] = {
-                    "stream_hz": float(profile["stream_fps"]) if "stream_fps" in profile else None,
-                    "read_hz": float(profile.get("read_hz", self.OBS_HZ)),
+                    "stream_hz": float(profile["stream_fps"]),
+                    "read_hz": float(profile["read_hz"]),
                     "measured_hz": self._measured_hz_or_none(self._camera_periods.get(name, ())),
                     "last_sample_age_s": round(camera_now - last_sample, 3) if last_sample else None,
                     "error": camera_errors.get(name),
@@ -548,7 +553,7 @@ class BaseEnv:
                 self.robot.ready
                 and self.loop_alive
                 and self.observe_alive
-                and (not self.multirate or self.state_alive)
+                and self.state_alive
                 and camera_ready
                 and err is None
             ),
@@ -558,11 +563,11 @@ class BaseEnv:
             "teleop_enabled": bool(self.robot.teleop_enabled),
             "teleop_mode": self.robot.teleop_mode if self.robot.teleop_enabled else None,
             "streams": {
-                "enabled": self.multirate,
-                "state_hz": self.STATE_HZ if self.multirate else self.HZ,
+                "enabled": True,
+                "state_hz": self.STATE_HZ,
                 "measured_state_hz": measured_state_hz,
                 "state_last_sample_age_s": state_last_sample_age_s,
-                "leader_read_hz": self.LEADER_HZ if self.multirate else self.HZ,
+                "leader_read_hz": self.LEADER_HZ,
                 "observation_hz": self.OBS_HZ,
                 "measured_observation_hz": measured_observation_hz,
                 "observation_last_sample_age_s": observation_last_sample_age_s,
@@ -626,8 +631,7 @@ class BaseEnv:
     def observe(self) -> dict:
         """最新原始观测副本（观测线程每拍保留；只读，不推进）。
 
-        共享内存发布等其它消费方一律读本副本。多频模式组合状态/相机缓存，不重复触发硬件取数；
-        兼容模式仍由观测线程现场构建完整观测。
+        共享内存发布等其它消费方一律读本副本。运行时组合状态/相机缓存，不重复触发硬件取数。
         """
         return self.observation
 
@@ -677,16 +681,15 @@ class BaseEnv:
             self._observe_thread = threading.Thread(
                 target=self._observe_loop, daemon=True, name=f"{self.robot.name}-observe"
             )
-            if self.multirate:
-                self._camera_threads = {
-                    name: threading.Thread(
-                        target=self._camera_loop,
-                        args=(name, profile),
-                        daemon=True,
-                        name=f"{self.robot.name}-camera-{name}",
-                    )
-                    for name, profile in self._camera_profiles.items()
-                }
+            self._camera_threads = {
+                name: threading.Thread(
+                    target=self._camera_loop,
+                    args=(name, profile),
+                    daemon=True,
+                    name=f"{self.robot.name}-camera-{name}",
+                )
+                for name, profile in self._camera_profiles.items()
+            }
             workers = [("control", self._control_thread, 2.0)]
             workers.extend((f"camera:{name}", thread, 6.0) for name, thread in self._camera_threads.items())
             workers.append(("observe", self._observe_thread, 6.0))
@@ -786,8 +789,8 @@ class BaseEnv:
     def _control_loop(self):
         """控制线程：以 HZ 推进 action，并在同一拍末尾按 STATE_HZ 采样 qpos/action。
 
-        本线程是机械臂控制回路的唯一执行者（不碰相机 / 采集）；相机或磁盘卡顿只表现为
-        观测线程丢帧（慢帧告警），机械臂仍按 HZ 稳定步进。
+        本线程是机械臂控制回路的唯一执行者（不碰相机 / 采集）；相机读取与落盘
+        分别由相机线程和 writer 线程处理，机械臂仍按 HZ 稳定步进。
         """
         interval = 1.0 / self.HZ
         self.loop_alive = True
@@ -797,11 +800,9 @@ class BaseEnv:
         try:
             while self._running:
                 t0 = time.perf_counter()
-                # Compatibility scheduling samples every control tick, as it did before the
-                # multirate runtime. Multirate scheduling may independently lower STATE_HZ.
-                state_due = not self.multirate or self._rate_due("_state_phase", self.STATE_HZ)
-                state_admission = self._recorder.admission() if self.multirate and state_due else None
-                leader_due = not self.multirate or self._rate_due("_leader_phase", self.LEADER_HZ)
+                state_due = self._rate_due("_state_phase", self.STATE_HZ)
+                state_admission = self._recorder.admission() if state_due else None
+                leader_due = self._rate_due("_leader_phase", self.LEADER_HZ)
                 step_error = None
                 state_error = None
                 state = None
@@ -816,36 +817,30 @@ class BaseEnv:
                     else:
                         if state_due:
                             try:
-                                state = self.robot.sample_state_event() if self.multirate else self.robot.sample_state()
-                                if self.multirate:
-                                    BaseRobot.validate_state_event(state)
+                                state = self.robot.sample_state_event()
+                                BaseRobot.validate_state_event(state)
                             except Exception as exc:  # noqa: BLE001 下一次状态拍重试
-                                if self.multirate:
-                                    self.robot.invalidate_motion_state()
+                                self.robot.invalidate_motion_state()
                                 state_error = exc
-                compatibility_error = state_error if not self.multirate else None
-                if step_error is None and compatibility_error is None:
+                if step_error is None:
                     self._step_ok()
                 else:
-                    self._step_failed(step_error or compatibility_error)
+                    self._step_failed(step_error)
                 if state_due:
                     if step_error is not None:
-                        if self.multirate:
-                            self._recorder.record_source_drop("state", admission=state_admission)
+                        self._recorder.record_source_drop("state", admission=state_admission)
                     elif state_error is not None:
-                        if self.multirate:
-                            self.state_error = f"state sample failed: {state_error}"
-                            self._recorder.record_source_drop("state", admission=state_admission)
+                        self.state_error = f"state sample failed: {state_error}"
+                        self._recorder.record_source_drop("state", admission=state_admission)
                     else:
                         self.state_error = None
-                        if self.multirate:
-                            self.state_alive = True
+                        self.state_alive = True
                         state_now = time.perf_counter()
                         with self._metrics_lock:
                             if self._state_prev_t:
                                 self._state_periods.append(state_now - self._state_prev_t)
                             self._state_prev_t = state_now
-                        if self.multirate and state_admission is not None:
+                        if state_admission is not None:
                             try:
                                 self._recorder.publish_state(state, admission=state_admission)
                             except Exception as exc:  # noqa: BLE001 recorder failure must not stop control
@@ -946,7 +941,7 @@ class BaseEnv:
     def _observe_loop(self):
         """观测线程：以 OBS_HZ 驱动预览组合/发布并管理 episode 生命周期。
 
-        多频模式下相机读取和磁盘写入不在本线程；兼容模式仍可能在现场取帧时变慢。
+        相机读取和磁盘写入不在本线程。
         """
         interval = 1.0 / self.OBS_HZ
         self.observe_alive = True
@@ -958,7 +953,7 @@ class BaseEnv:
                 t0 = time.perf_counter()
                 try:
                     self.step_observe()
-                except Exception as exc:  # noqa: BLE001 单帧异常不拖垮循环（如相机无帧）
+                except Exception as exc:  # noqa: BLE001 预览或采集命令异常不拖垮循环
                     debug_print(self.robot.name, f"env observe step error: {exc}", "ERROR")
                 now = time.perf_counter()
                 self._warn_slow_observe(now - t0)
@@ -989,7 +984,7 @@ class BaseEnv:
             sample_context = "no successful observation samples"
         debug_print(
             self.robot.name,
-            f"observe frame took {elapsed:.2f}s (camera / disk stall; {sample_context})",
+            f"observe frame took {elapsed:.2f}s ({sample_context})",
             "WARNING",
         )
 
@@ -1177,39 +1172,25 @@ class BaseEnv:
                 debug_print(self.robot.name, f"capture command '{cmd}' failed: {exc}", "ERROR")
 
     def _step_robot_locked(self, *, refresh_teleop: bool) -> None:
-        """在已持有控制器锁时执行一拍；多频模式可只在指定拍读取主臂目标。"""
+        """在已持有控制器锁时执行一拍，并按指定拍决定是否读取主臂目标。"""
         try:
             self._drain_commands()
-            if self.multirate:
-                self.robot.step(refresh_teleop=refresh_teleop)
-            else:
-                self.robot.step()
+            self.robot.step(refresh_teleop=refresh_teleop)
         except Exception:
             self.robot.invalidate_motion_state()
             raise
 
-    def _step_robot(self, *, refresh_teleop: bool) -> None:
-        """串行进入控制器边界并执行一个控制拍。"""
-        with self._robot_io_lock:
-            self._step_robot_locked(refresh_teleop=refresh_teleop)
-
     def step_control(self):
-        """控制拍：执行本拍运动指令并驱动机器人限速步进。
-
-        兼容模式随后采样状态；多频运行时由控制循环在同一 worker 的状态拍紧接着采样。
-        本拍始终不读相机、不落盘。
-        """
-        self._step_robot(refresh_teleop=True)
-        if not self.multirate:
-            with self._robot_io_lock:
-                self.robot.sample_state()
+        """直接执行一个控制/状态拍；常驻运行时由控制 worker 调度。"""
+        with self._robot_io_lock:
+            self._step_robot_locked(refresh_teleop=True)
+            self.robot.sample_state_event()
 
     def step_observe(self):
         """观测拍：组装最新状态/帧 → 更新预览副本 → 帧回调，并管理 episode 生命周期。
 
-        兼容模式调用 ``robot.build_observation_pair()``，多频模式只组装公开预览；帧回调读
-        ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
-        本拍无观测；正常控制更新期间继续使用上一份完整快照。若取帧完成时缓存仍因并发失败而
+        组装公开预览；帧回调读 ``self.observation`` 副本，不重复触发取数。首个状态快照尚未产生或共享缓存已失效时，
+        本拍无观测；正常控制更新期间继续使用上一份完整快照。组装时若状态缓存因并发失败而
         处于失效状态，本拍观测会被丢弃；当前不检测无异常的控制停滞。
 
         观测帧的 ``timestamp`` 由机器人观测组装（本线程）在打帧时写入，故帧时刻反映
@@ -1222,81 +1203,23 @@ class BaseEnv:
         # writer 可能在上一拍之后异步失败；错误收敛不能依赖本拍仍能取得状态/相机。
         if self._stop_failed_capture_if_needed():
             return
-        # 多频 producer 只依赖 recorder admission，不依赖预览是否已凑齐全部相机首帧。
-        # 兼容调度仍在首个完整观测到来时启动，避免扩大既有空 episode 边界。
-        if self.multirate:
-            self._start_capture_if_needed()
-        frames = None
-        if self.multirate:
-            with self._camera_lock:
-                if set(self._camera_frames) != set(self.robot.IMAGE_NAMES):
-                    return
-                frames = dict(self._camera_frames)
-        try:
-            if self.multirate:
-                observation = self.robot.build_observation(frames)
-            else:
-                observation, recording_observation = self.robot.build_observation_pair()
-        except CameraReadError as exc:
-            if not self.multirate:
-                with self._camera_lock:
-                    self._camera_errors[exc.camera_name] = f"{type(exc.cause).__name__}: {exc.cause}"
-            raise
+        # 逐流 producer 只依赖 recorder admission，不依赖预览是否已凑齐全部相机首帧。
+        self._start_capture_if_needed()
+        with self._camera_lock:
+            if set(self._camera_frames) != set(self.robot.IMAGE_NAMES):
+                return
+            frames = dict(self._camera_frames)
+        observation = self.robot.build_observation(frames)
         if observation is None:
             return  # 当前无有效状态快照：本拍不出观测，下一拍重试
-        observation_now = time.perf_counter()
-        if not self.multirate:
-            # Compatibility mode acquires every camera as one complete observation. A successful
-            # frame advances all cameras at the complete-observation cadence. A short image list
-            # is an invalid atomic frame: record missing cameras, keep prior errors for present
-            # cameras, and do not publish or record the partial observation.
-            camera_prefix = getattr(self.robot, "CAMERA_PREFIX", BaseRobot.CAMERA_PREFIX)
-            with self._camera_lock:
-                missing_cameras = [
-                    name for name in self.robot.IMAGE_NAMES if f"{camera_prefix}{name}" not in observation
-                ]
-                if missing_cameras:
-                    for name in missing_cameras:
-                        self._camera_errors[name] = "camera sample missing from compatibility observation"
-                    return
-                for name in self.robot.IMAGE_NAMES:
-                    self._camera_errors.pop(name, None)
-                    previous = self._camera_prev_t[name]
-                    if previous:
-                        self._camera_periods[name].append(observation_now - previous)
-                    self._camera_prev_t[name] = observation_now
         self.observation = observation  # 保留最新完整观测副本
+        observation_now = time.perf_counter()
         with self._metrics_lock:
             if self._observe_prev_t:
                 self._observe_periods.append(observation_now - self._observe_prev_t)
             self._observe_prev_t = observation_now
         if self.on_frame is not None:
             self.on_frame(self.observation)
-        if not self.multirate:
-            self._update_capture(recording_observation)
-
-    def _update_capture(self, recording_observation: dict):
-        """兼容模式下 capturing=True 时记录当前完整观测。
-
-        ⚠️ 采集开关在同一拍**开头**（``_drain_capture_commands``）统一生效：同一拍内 drain 到
-        ``capture_start`` + ``capture_end``（``capturing`` 先真后假、``_episode_open`` 从未置位）
-        → **不产出任何文件**。兼容调度在相邻两拍分别生效时只接收 start
-        拍的一份完整观测。
-
-        首个完整观测到来时启动 recorder；优先沿用 collector 的整帧 ``collect()`` 契约，
-        只有 split-only collector 才把它拆成 state 与 image 两个事件。
-        writer 排空队列并独占 episode 数据写入，生产线程不会等待磁盘写入。
-        """
-        if not self.capturing:
-            return
-        self._start_capture_if_needed()
-        if self._recorder_split_events:
-            self._recorder.publish_state(self.robot.state_observation(recording_observation))
-            self._recorder.publish_image(
-                {key: value for key, value in recording_observation.items() if key not in RECORDING_ONLY_KEYS}
-            )
-        else:
-            self._recorder.publish_state(recording_observation)
 
     def _start_capture_if_needed(self) -> None:
         """Start admission once per requested episode, independently of preview readiness."""

@@ -151,14 +151,14 @@ def _collector_note(collector_cfg: dict | None) -> str:
 
 
 def _runtime_note(stream_cfg) -> str:
-    """启动清单的运行时行；复用 BaseEnv 归一化后的有效调度，避免与实际运行分叉。"""
+    """启动清单的运行时行；缺省相机 profile 由 env 按机型声明生成。"""
     config = BaseEnv.validate_stream_config(stream_cfg)
-    if not config.get("enabled", False):
-        return "compatibility"
     profiles = config.get("cameras", {}).get("profiles", {})
     cameras = ", ".join(f"{name}={float(profile['read_hz']):g}Hz" for name, profile in profiles.items())
+    if "profiles" not in config.get("cameras", {}):
+        cameras = "auto (see /v1/health)"
     return (
-        f"multirate | control={config['control_hz']:g}Hz | state={config['follower_state_hz']:g}Hz | "
+        f"multistream | control={config['control_hz']:g}Hz | state={config['follower_state_hz']:g}Hz | "
         f"leader={config['leader_read_hz']:g}Hz | cameras={cameras or 'none'}"
     )
 
@@ -180,7 +180,7 @@ def _log_startup(name: str, machine: str | None, cfg: dict, level: str) -> None:
         ("config", config_source(name)),
         ("machine", _machine_note(machine)),
         ("robot", _robot_note(cfg.get("robot"), present="robot" in cfg)),
-        ("runtime", _runtime_note(cfg.get("streams"))),
+        ("runtime", _runtime_note(cfg.get("streams", {}))),
         ("log", f"{level}（yml 的 INFO_LEVEL；不写 → 代码缺省 INFO）"),
         ("collect", _collector_note(cfg.get("collector"))),
     ):

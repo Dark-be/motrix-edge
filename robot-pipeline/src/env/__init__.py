@@ -46,6 +46,8 @@ def get_env(base_cfg):
           type: act_mcap          # 当前支持 act_mcap（act_hdf5 暂不可用）
           save_dir: ./data
     """
+    if "streams" in base_cfg and base_cfg["streams"] is None:
+        raise ValueError("streams must be a mapping")
     robot = get_robot(base_cfg)
     return BaseEnv(
         robot=robot,

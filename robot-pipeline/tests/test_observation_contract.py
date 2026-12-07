@@ -21,11 +21,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from collector.mcap_collector import ActMcapCollector
-from env import base_env as env_module
 from env.base_env import BaseEnv
 from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
-from robot import base_robot as robot_module
 from robot.base_robot import BaseRobot, CameraReadError
 from robot.test_robot import TestRobot as VirtualTestRobot
 from server.contract_server import _robot_action_dims, _robot_observation_keys, _ShmPublisher, create_app
@@ -100,40 +98,6 @@ class _SingleArmRobot(BaseRobot):
         self.applied = action.copy()
 
 
-class _CompatibilityCameraRobot(_SingleArmRobot):
-    IMAGE_NAMES = ("head",)
-    IMAGES = {"head": (2, 2)}
-
-    def get_observation_images(self):
-        return [np.zeros((2, 2, 3), dtype=np.uint8)]
-
-
-class _FailingCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    fail_camera = True
-
-    def get_observation_images(self):
-        if self.fail_camera:
-            raise CameraReadError("head", OSError("disconnected"))
-        return super().get_observation_images()
-
-
-class _MissingCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    def get_observation_images(self):
-        return []
-
-
-class _PartialCompatibilityCameraRobot(_CompatibilityCameraRobot):
-    IMAGE_NAMES = ("head", "wrist")
-    IMAGES = {"head": (2, 2), "wrist": (2, 2)}
-
-    def get_observation_images(self):
-        return [np.zeros((2, 2, 3), dtype=np.uint8)]
-
-
-class _NonDefaultCompatibilityEnv(BaseEnv):
-    HZ = 25.0
-
-
 class _ControllerBackedRobot(BaseRobot):
     JOINT = 2
     GRIPPER = 1
@@ -203,7 +167,7 @@ def test_build_observation_includes_timestamp_key(sample_event):
     sample = robot.sample_state_event if sample_event else robot.sample_state
     state = sample()
 
-    observation = robot.build_observation()
+    observation = robot.build_observation({})
 
     assert observation is not None
     assert observation[robot.KEY_QPOS].tolist() == [1.0, 2.0, 0.5]
@@ -270,93 +234,7 @@ def test_multirate_state_is_validated_before_preview_commit(monkeypatch):
     assert robot.motion_state is None
 
 
-def test_compatibility_observation_reports_per_camera_measured_frequency(monkeypatch, tmp_path):
-    robot = _CompatibilityCameraRobot()
-    robot.sample_state()
-    disabled_profile = {"width": 640, "height": 480, "stream_fps": 60, "read_hz": 60}
-    env = _NonDefaultCompatibilityEnv(
-        robot,
-        {"type": "act_mcap", "save_dir": str(tmp_path)},
-        {"enabled": False, "cameras": {"profiles": {"head": disabled_profile}}},
-    )
-    timestamps = iter([10.0, 10.04, 10.05, 10.05])
-    monkeypatch.setattr(env_module.time, "perf_counter", lambda: next(timestamps))
-
-    env.step_observe()
-    env.step_observe()
-    streams = env.health()["streams"]
-
-    assert streams["enabled"] is False
-    assert streams["state_hz"] == env.HZ
-    assert streams["leader_read_hz"] == env.HZ
-    head = streams["cameras"]["head"]
-    assert head["measured_hz"] == pytest.approx(25.0)
-    assert {**head, "measured_hz": 25.0} == {
-        "stream_hz": None,
-        "read_hz": env.OBS_HZ,
-        "measured_hz": 25.0,
-        "last_sample_age_s": 0.01,
-        "error": None,
-    }
-
-
-def test_compatibility_camera_error_is_reported_and_cleared_after_recovery(tmp_path):
-    robot = _FailingCompatibilityCameraRobot()
-    robot.sample_state()
-    robot.ready = True
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env.loop_alive = env.observe_alive = True
-
-    with pytest.raises(CameraReadError, match="camera head read failed"):
-        env.step_observe()
-
-    failed = env.health()
-    assert failed["ready"] is False
-    assert failed["last_error"] == "OSError: disconnected"
-    assert failed["streams"]["camera_errors"] == {"head": "OSError: disconnected"}
-    assert failed["streams"]["cameras"]["head"]["error"] == "OSError: disconnected"
-
-    robot.fail_camera = False
-    env.step_observe()
-
-    recovered = env.health()
-    assert recovered["ready"] is True
-    assert recovered["last_error"] is None
-    assert recovered["streams"]["camera_errors"] == {}
-    assert recovered["streams"]["cameras"]["head"]["error"] is None
-
-
-def test_compatibility_missing_camera_sample_is_reported(tmp_path):
-    robot = _MissingCompatibilityCameraRobot()
-    robot.sample_state()
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-
-    env.step_observe()
-
-    assert env.health()["streams"]["camera_errors"] == {"head": "camera sample missing from compatibility observation"}
-
-
-def test_compatibility_partial_observation_does_not_clear_existing_camera_errors(tmp_path):
-    robot = _PartialCompatibilityCameraRobot()
-    robot.sample_state()
-    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
-    env._camera_errors = {"head": "OSError: disconnected", "wrist": "OSError: disconnected"}
-    env.observation = {"previous": "complete"}
-    published = []
-    env.on_frame = published.append
-
-    env.step_observe()
-
-    assert env.health()["streams"]["camera_errors"] == {
-        "head": "OSError: disconnected",
-        "wrist": "camera sample missing from compatibility observation",
-    }
-    assert env.observation == {"previous": "complete"}
-    assert published == []
-    assert env._camera_prev_t == {"head": 0.0, "wrist": 0.0}
-
-
-def test_test_robot_compatibility_read_preserves_failing_camera_name():
+def test_test_robot_bulk_read_preserves_failing_camera_name():
     class _FailingSensor:
         def get_information(self):
             raise OSError("camera offline")
@@ -377,25 +255,19 @@ def test_motor_telemetry_is_recorded_but_excluded_from_public_observation():
     robot.configure_motor_telemetry(True)
 
     state = robot.sample_state()
-    observation, recording = robot.build_observation_pair()
+    observation = robot.build_observation({})
 
-    assert recording is not None
     np.testing.assert_allclose(state[robot.KEY_JOINT_VELOCITY], [0.1, 0.2])
     np.testing.assert_allclose(state[robot.KEY_TORQUE], [0.6, 0.7])
     np.testing.assert_allclose(state[robot.KEY_TAU_FF], [0.3, 0.4])
     assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(observation)
-    assert set(robot.RECORDING_ONLY_KEYS).issubset(recording)
-    np.testing.assert_array_equal(observation[robot.KEY_QPOS], recording[robot.KEY_QPOS])
-    np.testing.assert_array_equal(observation[robot.KEY_ACTION], recording[robot.KEY_ACTION])
-    np.testing.assert_array_equal(recording[robot.KEY_JOINT_VELOCITY], state[robot.KEY_JOINT_VELOCITY])
-    np.testing.assert_array_equal(recording[robot.KEY_TORQUE], state[robot.KEY_TORQUE])
-    np.testing.assert_array_equal(recording[robot.KEY_TAU_FF], state[robot.KEY_TAU_FF])
-    assert observation[robot.KEY_TIMESTAMP] == recording[robot.KEY_TIMESTAMP]
+    np.testing.assert_array_equal(observation[robot.KEY_QPOS], state[robot.KEY_QPOS])
+    np.testing.assert_array_equal(observation[robot.KEY_ACTION], state[robot.KEY_ACTION])
     assert "signal_layouts" not in robot.state_layout()
     assert robot.recording_layout()["signal_layouts"][robot.KEY_TORQUE]["unit"] == "N·m"
 
 
-def test_multirate_motor_preview_callback_excludes_recording_signals(tmp_path, monkeypatch):
+def test_multirate_motor_preview_callback_excludes_recording_signals(tmp_path):
     robot = _MotorRobot()
     robot.INDEPENDENT_CAMERA_READS = True  # 此替身无相机；允许构造多频 env 以检验真实观测组装。
     env = BaseEnv(
@@ -406,8 +278,6 @@ def test_multirate_motor_preview_callback_excludes_recording_signals(tmp_path, m
     frames = []
     env.on_frame = frames.append
     state = robot.sample_state_event()
-    monkeypatch.setattr(robot, "build_observation_pair", lambda *_args: pytest.fail("multirate built recording view"))
-
     env.step_observe()
     observation = frames[0]
 
@@ -510,7 +380,7 @@ def test_observe_debug_does_not_expose_recording_signal_layouts(monkeypatch):
     app = create_app(env)
 
     robot.sample_state()
-    observation = robot.build_observation()
+    observation = robot.build_observation({})
     env.on_frame(observation)
     observe = next(route.endpoint for route in app.routes if getattr(route, "path", None) == "/observe")
 
@@ -654,47 +524,6 @@ def test_recording_layout_drives_collector_motor_topics_and_metadata(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("motor_enabled", [False, True])
-def test_compatibility_capture_uses_real_observation_pair(tmp_path, monkeypatch, motor_enabled):
-    class CameraMotorRobot(_MotorRobot):
-        IMAGE_NAMES = ("head",)
-        IMAGES = {"head": (2, 2)}
-
-        def get_observation_images(self):
-            return [np.zeros((2, 2, 3), dtype=np.uint8)]
-
-    robot = CameraMotorRobot()
-    env = BaseEnv(
-        robot,
-        {"type": "act_mcap", "save_dir": str(tmp_path)},
-        {"motor": {"enabled": motor_enabled}},
-    )
-    robot.sample_state()
-    monkeypatch.setattr(robot_module, "time", SimpleNamespace(time=lambda: 3.0))
-    env.capturing = True
-
-    env.step_observe()
-    env.capturing = False
-    env._finish_capture_if_needed()
-    env._recorder.finish()
-
-    messages = list(read_ros2_messages(next(tmp_path.glob("*.mcap"))))
-    expected_topics = {
-        robot.KEY_QPOS,
-        robot.KEY_ACTION,
-        f"{robot.CAMERA_PREFIX}head",
-        *(robot.RECORDING_ONLY_KEYS if motor_enabled else ()),
-    }
-    assert {message.channel.topic for message in messages} == expected_topics
-    assert len(messages) == len(expected_topics)
-    assert {message.sequence_count for message in messages} == {0}
-    assert {message.log_time_ns for message in messages} == {3_000_000_000}
-    assert env.observation["timestamp"] == 3.0
-    assert set(robot.RECORDING_ONLY_KEYS).isdisjoint(env.observation)
-    metadata = json.loads(next(tmp_path.glob("*.json")).read_text())
-    assert metadata["signal_layouts"] == robot.recording_layout().get("signal_layouts", {})
-
-
 def test_base_single_camera_read_requires_independent_subclass_implementation():
     robot = _CameraFallbackRobot({"init_joint": [0.0, 0.0]})
 
@@ -813,7 +642,7 @@ def test_server_closes_publisher_when_env_stop_fails(monkeypatch):
     assert closed.is_set()
 
 
-def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatch):
+def test_build_observation_timestamps_after_state_snapshot(monkeypatch):
     robot = _Robot({"init_joint": [0.0, 0.0]})
     robot.sample_state()
     events = []
@@ -826,35 +655,22 @@ def test_build_observation_timestamps_after_images_and_state_snapshot(monkeypatc
             events.append("snapshot released")
 
     robot._motion_lock = TracedLock()
-    monkeypatch.setattr(robot, "capture_images", lambda: events.append("images") or {})
     monkeypatch.setattr("robot.base_robot.time.time", lambda: events.append("timestamp") or 123.0)
 
-    observation = robot.build_observation()
+    observation = robot.build_observation({})
 
     assert observation[robot.KEY_TIMESTAMP] == 123.0
     assert events == [
-        "state snapshot",
-        "snapshot released",
-        "images",
         "state snapshot",
         "timestamp",
         "snapshot released",
     ]
 
 
-def test_build_observation_skips_images_without_motion_state(monkeypatch):
+def test_build_observation_returns_none_without_motion_state():
     robot = _Robot({"init_joint": [0.0, 0.0]})
-    capture_called = False
 
-    def capture_images():
-        nonlocal capture_called
-        capture_called = True
-        return {}
-
-    monkeypatch.setattr(robot, "capture_images", capture_images)
-
-    assert robot.build_observation() is None
-    assert not capture_called
+    assert robot.build_observation({}) is None
 
 
 def test_single_thread_observation_excludes_recording_only_signals():
@@ -1081,7 +897,8 @@ def test_failed_control_step_invalidates_cached_state(tmp_path, monkeypatch):
     robot.sample_state()
     env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
 
-    def fail_step():
+    def fail_step(*, refresh_teleop=True):
+        del refresh_teleop
         raise RuntimeError("hardware write failed")
 
     monkeypatch.setattr(robot, "step", fail_step)
@@ -1109,11 +926,14 @@ def test_env_records_state_layout_in_collector_metadata(tmp_path):
 def test_capture_status_exposes_recorder_diagnostics_without_duplicating_summary_in_meta(tmp_path):
     env = BaseEnv(_SingleArmRobot(), {"type": "act_mcap", "save_dir": str(tmp_path)})
     env._recorder._meta_snapshot["recording"] = {"accepted": {"state": 10}}
+    env._recorder._meta_snapshot["signal_layouts"] = {"private": {}}
 
     status = env.capture_status()
 
     assert "recording" not in status["meta"]
+    assert "signal_layouts" not in status["meta"]
     assert env._recorder.meta["recording"] == {"accepted": {"state": 10}}
+    assert env._recorder.meta["signal_layouts"] == {"private": {}}
     assert status["recording"] == env._recorder.status()
 
 
@@ -1167,7 +987,7 @@ def test_observe_during_successful_control_update_uses_previous_complete_snapsho
     frames = []
     env.on_frame = frames.append
 
-    monkeypatch.setattr(robot, "step", env.step_observe)
+    monkeypatch.setattr(robot, "step", lambda *, refresh_teleop=True: env.step_observe())
     env.step_control()
 
     assert len(frames) == 1
@@ -1300,6 +1120,16 @@ def test_test_robot_apply_action_validates_internal_vector():
     for invalid in (np.zeros(robot.JOINT), np.full(robot.JOINT + robot.GRIPPER, np.nan)):
         with pytest.raises(ValueError, match="exactly 14 finite values"):
             robot._apply_action(invalid)
+
+
+def test_test_robot_camera_frame_preserves_sensor_capture_time():
+    robot = VirtualTestRobot({"init_joint": [0.0] * VirtualTestRobot.JOINT})
+    robot.sensors["cam_head"].connect(seed=0)
+
+    frame = robot.get_observation_frame("cam_head")
+
+    assert frame["color"].shape == (480, 640, 3)
+    assert frame["timestamp_metadata"]["color"]["capture_start_ns"] == frame["timestamp_ns"]
 
 
 def test_test_robot_pose_requires_pure_joint_segment():
@@ -1662,52 +1492,3 @@ def test_target_action_rejects_non_finite_values_without_poisoning_control_state
     np.testing.assert_array_equal(robot.target_action, expected)
     robot.step()
     assert np.all(np.isfinite(robot.applied))
-
-
-def test_build_observation_discards_snapshot_invalidated_while_capturing_images():
-    robot = _Robot({"init_joint": [0.0, 0.0]})
-    robot.sample_state()
-    capture_started = threading.Event()
-    release_capture = threading.Event()
-    result = []
-
-    def capture_images():
-        capture_started.set()
-        assert release_capture.wait(timeout=1)
-        return {}
-
-    robot.capture_images = capture_images
-    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
-    observe_thread.start()
-    assert capture_started.wait(timeout=1)
-    robot.get_observation_pose = lambda qpos=None: np.full(robot.POSE, np.nan)
-    with pytest.raises(RuntimeError, match="pose.*finite"):
-        robot.sample_state()
-    release_capture.set()
-    observe_thread.join(timeout=1)
-
-    assert result == [None]
-
-
-def test_build_observation_uses_successful_resample_while_capturing_images():
-    robot = _Robot({"init_joint": [0.0, 0.0]})
-    robot.sample_state()
-    capture_started = threading.Event()
-    release_capture = threading.Event()
-    result = []
-
-    def capture_images():
-        capture_started.set()
-        assert release_capture.wait(timeout=1)
-        return {}
-
-    robot.capture_images = capture_images
-    observe_thread = threading.Thread(target=lambda: result.append(robot.build_observation()))
-    observe_thread.start()
-    assert capture_started.wait(timeout=1)
-    robot.get_observation_joint = lambda: np.array([3.0, 4.0])
-    robot.sample_state()
-    release_capture.set()
-    observe_thread.join(timeout=1)
-
-    assert result[0][robot.KEY_QPOS].tolist() == [3.0, 4.0, 0.5]

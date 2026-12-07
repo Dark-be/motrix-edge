@@ -34,13 +34,15 @@
 
 时间契约见 ``wiki/design/robot_pipeline_runtime.md`` 的「录制队列与落盘边界」。
 
-**流式写入**：``start()`` 打开文件 → 每次 ``collect()`` 直接落盘（不缓冲整段 episode，
-内存开销只随单帧大小）→ ``finish()`` 写入 footer 并返回文件路径：:
+**单线程脚本直接写入**：``start()`` 打开文件 → 每次 ``collect()`` 写入完整观测帧
+（不缓冲整段 episode）→ ``finish()`` 写入 footer 并返回文件路径：:
 
     c = ActMcapCollector({"save_dir": "./data"})
     c.start()                 # 生成 UUID 文件名打开 .mcap（唯一，无编号冲突）
     c.collect(standard_obs)   # 每帧直接落盘
     c.finish()                # -> 已写入的 .mcap 文件 Path（并写同名 .json 元信息）
+
+多流运行时由 recorder 分别调用 ``collect_state()`` / ``collect_images()``，逐流写入同一文件。
 
 qpos/action 是同一 state 事件中的两条 MCAP 消息；任一条写失败时，本轮 episode 不再接受
 后续消息，``finish()`` 会删除本轮 MCAP/JSON 并返回 ``None``。
@@ -84,7 +86,7 @@ from utils.recording_contract import (
 KEY_QPOS = STATE_QPOS_TOPIC  # 状态向量（每臂「值 + 夹爪」交错）
 KEY_ACTION = STATE_ACTION_TOPIC  # 同维同布局的实际执行向量
 CAMERA_PREFIX = "observations/images/"
-KEY_TIMESTAMP = "timestamp"  # obs 内观测拍时刻（秒，float；观测线程 build_observation_pair() 打点）
+KEY_TIMESTAMP = "timestamp"  # obs 内观测拍时刻（秒，float；观测线程 build_observation() 打点）
 
 # ROS2 官方消息定义（.msg 展开文本，register_msgdef 使用）
 MSG_FLOAT64_MULTI_ARRAY = """\
@@ -325,16 +327,16 @@ class ActMcapCollector:
         )
 
     def collect(self, standard_obs: dict):
-        """写入一帧观测（**直接落盘**，不缓冲内存）。需先 ``start()``。"""
+        """单线程脚本的整帧写入入口（**直接落盘**）。多流运行时使用 collect_state / collect_images。"""
         self._ensure_writable()
 
-        # The legacy aggregate entry represents one complete frame. Preserve its single fallback
+        # The direct aggregate entry represents one complete frame. Preserve its single fallback
         # time when no frame timestamp was supplied, while explicit per-topic timestamps still win.
         if standard_obs.get(KEY_TIMESTAMP) is None:
             standard_obs = {**standard_obs, KEY_TIMESTAMP: time.time()}
         sequence = self._message_seq
         images = self._images_from(standard_obs)
-        # The aggregate compatibility entry is one frame: validate every timestamp field before
+        # The aggregate entry is one frame: validate every timestamp field before
         # the first state message so malformed image timing cannot leave a partial frame on disk.
         reference_ns = time.time_ns()
         state_time = self._state_timestamp(standard_obs, reference_ns)

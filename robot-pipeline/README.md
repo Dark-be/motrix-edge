@@ -60,11 +60,10 @@ streams（独立有界队列 → recorder writer）
 collector（act_mcap：写 {uuid}.mcap + 同名 JSON）
 ```
 
-**多频采集 / 异步落盘**：启用 `streams` 后，控制 worker 按低频主臂目标逐拍限速，并在状态拍末尾
+**多频采集 / 异步落盘**：控制 worker 按低频主臂目标逐拍限速，并在状态拍末尾
 原子采样 qpos/action；每路相机读取和预览分别调度。recorder writer 独占 episode 数据写入，相机
 worker 只把 raw RGB 放进各自队列；writer 不存活时的 metadata / cleanup 由 recorder 的后端锁
-串行化。JPEG 编码与 MCAP/JSON 落盘都在 writer 中完成，因此磁盘抖动不会占住控制循环。未启用
-`streams` 的机型保留兼容调度，但也通过 recorder 异步落盘。
+串行化。JPEG 编码与 MCAP/JSON 落盘都在 writer 中完成，因此磁盘抖动不会占住控制循环。
 **队列 / 单写者 / 频率与诊断 / 停机语义等设计细节**见
 [robot-pipeline 运行时](../wiki/design/robot_pipeline_runtime.md)（单一事实来源）。
 
@@ -174,7 +173,8 @@ ERROR，robot server 启动时读）、`server`（监听 host/port）、`robot`�
     -   `POSE`：扁平末端位姿维度（各臂 `xyz + rpy`；**0 = 不提供位姿观测**）——实现
         `get_observation_pose()` 用静态正解返回它，robot server 据此把**实测位姿**写入共享内存
     -   `GRIPPER_DEADZONE`：`DualPiperRobot` 的夹爪死区私有约定（当前为 0.2）
-    -   `IMAGE_NAMES` / `IMAGES`：相机名与分辨率
+    -   `IMAGE_NAMES` / `IMAGES`：相机名与分辨率；带相机的机型还须声明
+        `INDEPENDENT_CAMERA_READS = True` 并提供逐相机读取，见[运行时观测钩子](../wiki/design/robot_pipeline_runtime.md#观测组装单点定义在-baserobot)
     -   `SHM_NAME`：观测共享内存名
     -   `ACTION_SPACES`：支持的动作空间（四个：`joint` / `pose` / `pose_delta` / `gripper`；缺省
         `joint` + `gripper`）——控制器能解算 `pose` 时才声明它；位姿动作需实现 `_prepare_target()`，
@@ -332,10 +332,8 @@ streams:
             cam_right_wrist: { width: 640, height: 480, stream_fps: 30, read_hz: 30 }
 ```
 
-`streams` 是运行时严格 schema：`enabled` 和 `motor.enabled` 只能是 bool，段及其 `motor` / `recording` /
-`cameras` / 逐相机 profile 拒绝未知键与非映射值；尺寸与 `stream_fps` 必须为正整数，其余频率必须为正数。配置错误会在启动时失败，
-不会静默回退兼容频率。
-未启用时不下发相机 profile，RealSense 保持兼容路径的 JPEG 输出。
+`streams` 的配置错误会在启动时失败；可选字段与默认相机 profile 的规则见
+[robot-pipeline 运行时](../wiki/design/robot_pipeline_runtime.md)。有相机的包内机型配置显式写出各路频率。
 
 -   `act_mcap`：Foxglove MCAP（**ROS2 官方消息格式**，CDR 编码），每条 episode 保存为
     `{uuid}.mcap`（文件名用 UUID，全局唯一）；每信号一个 topic——`observations/qpos`（**状态向量**
@@ -418,9 +416,10 @@ collector 每轮采集维护一条元信息 `meta`，结束一轮后写为**与 
 -   `dual_piper` / `dual_alicia_piper`：master 主手（alicia）+ slave 从手（piper），
     左 → 左、右 → 右。
 
-`POST /v1/teleop` `{"enabled": true}` 开启后，多频模式按 `leader_read_hz` 从主臂读取目标，兼容模式
-则每个控制拍读取；控制拍继续对最近目标限速跟随。限速优先使用与控制频率解耦的
-`robot.max_joint_speed_rad_s`，旧 `robot.step_rad` 仅按历史 30 Hz 换算为速度以兼容已有配置。遥操作默认关闭
+`POST /v1/teleop` `{"enabled": true}` 开启后，统一按 `leader_read_hz` 从主臂读取目标，控制拍继续对最近
+目标限速跟随。限速优先使用与控制频率解耦的
+`robot.max_joint_speed_rad_s`，旧 `robot.step_rad` 仅按历史 30 Hz
+换算为速度以兼容现场旧配置。遥操作默认关闭
 （adapter 通讯控制中暂时均为 false）。`mode` 选映射模式：
 
 -   `absolute`（缺省）：主臂**绝对**位姿直连从臂 target——主从同构、位姿已对齐的示教采集；
