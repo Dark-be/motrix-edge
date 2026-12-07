@@ -49,7 +49,7 @@
   快照）/ ``data_dir`` / ``head_skip``（遥操作录制等待主手移动的进度）/
   ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
   ——**合并**了原 ``/v1/data_status``（已删除，避免两处状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
-  [上传会话（UploadSession）](../../../wiki/design/motrix_edge_upload_session.md)。
+  [本地采集文件目录](../../../wiki/design/motrix_edge_capture_files.md)。
 - capture status 的 ``recording`` 是 recorder **诊断对象**；它不同于 ``/v1/infers`` 顶层及命令
   回执 ``data.recording`` 中表示推理录制开关的布尔值。消费方必须按所属端点 / 层级解释该字段。
 - **元信息只有 ``meta`` 一个载体**：采集员 / 任务名等是 ``meta`` 里的键（分类可拓展），

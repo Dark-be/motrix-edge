@@ -204,7 +204,6 @@ def _run_node(args) -> None:
     webrtc = WebRTCService(node, leases=leases)
     # 观测预览服务（独立于采集 / 推理会话）：直接读 node.frame_manager 观测缓存
     preview_service = PreviewService(node, leases=leases)
-    # 注：``uploads`` 不在此传 —— ``create_app`` 缺省按 ``base_cfg.upload`` 自建（见其 docstring）。
     web = _start_web(
         create_app(
             base_cfg,

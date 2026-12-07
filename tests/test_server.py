@@ -1580,6 +1580,20 @@ def test_upload_scan_select_and_pack_moves_episodes(tmp_path):
     assert client.get("/v1/uploads", headers=headers).json()["episode_count"] == 1
 
 
+def test_upload_placeholders_never_report_queued(tmp_path):
+    _make_episodes(tmp_path, 1)
+    client, lease = _upload_client(tmp_path)
+    headers = {"X-Lease-Id": lease}
+    client.post("/v1/uploads", headers=headers)
+    client.post("/v1/uploads/select", json={"episode_ids": ["episode_0"]}, headers=headers)
+
+    for path in ("/v1/uploads/upload", "/v1/uploads/retry"):
+        response = client.post(path, headers=headers)
+        assert response.status_code == 501
+        assert response.json()["code"] == "not_implemented"
+    assert client.get("/v1/uploads", headers=headers).json()["episodes"][0]["status"] == "ready"
+
+
 def test_upload_scan_defaults_to_adapter_data_dir(tmp_path):
     """缺省目录回退：未给 folder_path → 用 adapter 上报的数据目录（与 /v1/captures 同源）。"""
     _make_episodes(tmp_path, 1)

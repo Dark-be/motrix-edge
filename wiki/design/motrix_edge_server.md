@@ -41,20 +41,20 @@ flowchart TD
     CMD --> B["CommandBus"] --> N["node / session（命令消费方，唯一副作用路径）"]
 ```
 
-| 文件                       | 职责                                                                                                                   |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `app.py`                   | 应用装配：identity / 租约 / 上传会话的缺省构造、CORS 与 correlation / no-store 中间件、统一错误处理器、挂载各域 router |
-| `schemas.py`               | 请求 / 响应 Pydantic 模型（线上形状单点）                                                                              |
-| `deps.py`                  | `Services` 容器（router 工厂的唯一入参）                                                                               |
-| `routes/*`                 | 按域的 HTTP 映射（health / leases / commands / uploads / captures / infers / webrtc）；不含业务逻辑、不 try/except     |
-| `state.py`                 | node 只读视图（adapter 身份 / 心跳 / 采集状态）                                                                        |
-| `status.py`                | 只读快照组装（`/v1/captures` · `/v1/infers` · `precheck`）                                                             |
-| `command.py`               | **HTTP 命令写通道** `CommandService`：`CommandDispatcher`（与 CLI 共用）+ 租约门 + capability / 回执映射               |
-| `meta.py`                  | 采集元信息选项（`CaptureMetaService`，直连 `CaptureMetaStore`；配置级、有意不经总线）                                  |
-| `preview.py` / `webrtc.py` | 观测预览 / WebRTC 推流（各自协议面，不依赖 FastAPI）                                                                   |
+| 文件                       | 职责                                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `app.py`                   | 应用装配：identity / 租约 / 本地文件目录的缺省构造、CORS 与 correlation / no-store 中间件、统一错误处理器、挂载各域 router |
+| `schemas.py`               | 请求 / 响应 Pydantic 模型（线上形状单点）                                                                                  |
+| `deps.py`                  | `Services` 容器（router 工厂的唯一入参）                                                                                   |
+| `routes/*`                 | 按域的 HTTP 映射（health / leases / commands / uploads / captures / infers / webrtc）；不含业务逻辑、不 try/except         |
+| `state.py`                 | node 只读视图（adapter 身份 / 心跳 / 采集状态）                                                                            |
+| `status.py`                | 只读快照组装（`/v1/captures` · `/v1/infers` · `precheck`）                                                                 |
+| `command.py`               | **HTTP 命令写通道** `CommandService`：`CommandDispatcher`（与 CLI 共用）+ 租约门 + capability / 回执映射                   |
+| `meta.py`                  | 采集元信息选项（`CaptureMetaService`，直连 `CaptureMetaStore`；配置级、有意不经总线）                                      |
+| `preview.py` / `webrtc.py` | 观测预览 / WebRTC 推流（各自协议面，不依赖 FastAPI）                                                                       |
 
 -   **错误处理**：各层只抛 `ServiceError` 子类（基类在顶层 `motrix_edge/errors.py`：命令层
-    `CommandError`、租约层 `LeaseError`、会话层 `UploadError`、服务层各 `*Error` —— 放顶层
+    `CommandError`、租约层 `LeaseError`、本地文件目录层 `CaptureFileError`、服务层各 `*Error` —— 放顶层
     各层才能继承而不反向依赖）；`app.py` 注册**一个**处理器渲染成 `{"detail": ...}`，
     故路由层没有 try/except。
 -   **路由总则**：所有 HTTP handler 一律同步 `def`（FastAPI 交给线程池），因为内部都是阻塞调用
@@ -72,7 +72,7 @@ flowchart TD
 | POST/GET        | `/v1/leases`、`/v1/leases/{id}:renew·revoke`、`/v1/leases/{id}`                                                                                   | Edge 级租约（Console 签发镜像）                                                                                                    | LeaseManager       |
 | GET/POST/DELETE | `/v1/captures` + `/v1/captures/precheck`                                                                                                          | 采集会话控制（写 → `session run/quit` 命令；读 → `status.py`）                                                                     | —（命令 + 快照）   |
 | POST            | `/v1/infers` + `/v1/infers/rollout·rollout/stop`、`/v1/infers/episode/start·end·cancel`、`/v1/infers/sync`、`/v1/infers/rtc`、`/v1/infers/config` | 推理会话控制（写 → 各条命令；读 → `status.py`）                                                                                    | —（命令 + 快照）   |
-| GET/POST        | `/v1/uploads` + `/v1/uploads/*`                                                                                                                   | 本地 episode 扫描 / 选择 / 打包 + 上传队列                                                                                         | UploadSession      |
+| GET/POST        | `/v1/uploads` + `/v1/uploads/*`                                                                                                                   | 本地 episode 扫描 / 选择 / 打包；上传占位端点返回 501                                                                              | CaptureFileCatalog |
 | GET             | `/v1/preview`                                                                                                                                     | 最新观测预览（须租约）                                                                                                             | PreviewService     |
 | POST            | `/v1/webrtc/offer`                                                                                                                                | WebRTC 推流信令（须租约）                                                                                                          | WebRTCService      |
 | GET             | `/v1/captures/meta`                                                                                                                               | 采集元信息选项（前端选择列表，免租约）                                                                                             | CaptureMetaService |
@@ -157,8 +157,8 @@ capability 命名 `<scope>/<verb>`（scope = `robot` / `capture` / `infer` / `no
 
 ## /v1/uploads（本地 episode 扫描与打包）
 
-本地采集目录的 episode 扫描 / 查看 / 选择 / **打包**，由 `UploadSession` 实现（**不占**
-RobotAdapter、不进节点任务状态机）；设计与字段见 [上传会话（UploadSession）](./motrix_edge_upload_session.md)。
+本地采集目录的 episode 扫描 / 查看 / 选择 / **打包**，由 `CaptureFileCatalog` 实现（**不占**
+RobotAdapter、不进节点任务状态机）；设计与字段见 [本地采集文件目录](./motrix_edge_capture_files.md)。
 
 | 方法 | 路径                 | 租约 | 说明                                                                                                                                                                               |
 | ---- | -------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -166,8 +166,8 @@ RobotAdapter、不进节点任务状态机）；设计与字段见 [上传会话
 | GET  | `/v1/uploads`        | 必需 | 扫描汇总：episode 列表 / 状态 / 选择集 / 建议包名                                                                                                                                  |
 | POST | `/v1/uploads/select` | 必需 | 按 `episode_ids` 替换选择集（只允许可选的 episode）                                                                                                                                |
 | POST | `/v1/uploads/pack`   | 必需 | 把选中 episode **移动**到 `<扫描目录>/<包名>/`；重名 409、非法名 400、无扫描 / 无选择 409、源文件缺失 404、并发 409；收尾重扫失败 → `scan=null` + `warnings`（打包已成功，仍 200） |
-| POST | `/v1/uploads/upload` | 必需 | 加入上传队列；**未配置 `upload.endpoint` → 501**                                                                                                                                   |
-| POST | `/v1/uploads/retry`  | 必需 | 选择集中的失败项重置为 pending（未配置上传目标时不做网络传输）                                                                                                                     |
+| POST | `/v1/uploads/upload` | 必需 | 旧入口固定返回 501；不创建上传任务                                                                                                                                                 |
+| POST | `/v1/uploads/retry`  | 必需 | 旧入口固定返回 501；不重试上传任务                                                                                                                                                 |
 
 **受控操作**：uploads 端点全部要求 `X-Lease-Id`（读端点也要——扫描会读目录内容、打包会移动文件，
 与 `/v1/preview` 同类）；缺失租约 `409` / 租约不匹配 `403`。
@@ -184,9 +184,8 @@ correlation 中间件（必须 `async def`）。原因：handler 内部全是**�
 里会占住 uvicorn 事件循环，连带冻结 `/v1/health`、`/v1/preview` 与 WebRTC 信令。新增端点请沿用
 同步 `def`。
 
-> **当前范围**：上传 API 的**消费者是数据平台**，程序化上传在后续版本加入；本版本只做本地文件
-> 的查看 / 筛选 / 打包，包目录由数采人员**手动上传**到数据平台（打包是**移动**：源文件进入包目录，
-> 原位置不再保留）。
+> **当前范围**：上述旧入口不执行网络上传。本地文件目录提供查看、选择与打包；程序化上传由
+> 独立的持久化任务 API 承担。打包是**移动**：源文件进入包目录，原位置不再保留。
 
 ## /v1/infers（推理会话控制）
 

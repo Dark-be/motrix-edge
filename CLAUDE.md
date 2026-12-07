@@ -21,6 +21,7 @@ src/motrix_edge/
 ├── errors.py         # 跨层 ServiceError / ErrorCode 统一词表
 ├── adapter/          # 机器人硬件适配：RobotAdapter HAL + TestRobotAdapter + 工厂
 ├── session/          # 会话：BaseSession / CaptureSession / InferSession + get_session 工厂
+├── capture_files/    # 本地采集文件目录：扫描 / 选择 / 打包，不进入任务状态机
 ├── policy/           # 推理策略客户端：BasePolicyClient + 契约 + openpi / lerobot_act + 注册工厂
 ├── transport/        # 推理传输层：WsTransport（msgpack-over-ws）/ AsyncInferenceGrpcTransport
 ├── rtc/              # RTCManager：动作块缓存 / 三元切分（P/E/S）/ 时序平滑 / 异步预取

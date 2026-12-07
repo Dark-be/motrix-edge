@@ -12,12 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""UploadSession —— 本地采集 episode 扫描、汇总、选择与打包（上传队列状态）。
-
-**范围**：本版本只做**本地文件查看 / 筛选 / 打包**——数据由数采人员在前端确认后打包，
-再**手动上传**到数据平台。程序化上传（消费者为数据平台的上传 API，地址即 ``upload.endpoint``）
-留待后续版本；未配置上传目标时 ``enqueue()`` 返回 501，**不删除本地源文件**。
-"""
+"""本地采集 episode 扫描、选择与打包；上传任务由独立 Uploader 管理。"""
 
 from __future__ import annotations
 
@@ -31,21 +26,18 @@ from pathlib import Path
 from motrix_edge.errors import ErrorCode, ServiceError
 
 
-class UploadError(ServiceError):
-    """上传会话操作失败（缺省 400）。"""
+class CaptureFileError(ServiceError):
+    """本地采集文件操作失败（缺省 400）。"""
 
     default_code = ErrorCode.INVALID_ARGUMENT
 
 
-class UploadSession:
+class CaptureFileCatalog:
     """扫描本地目录并按同名 stem 配对 ``.mcap`` / ``.json`` episode。
 
     JSON 描述文件按 ``METADATA_SCHEMA`` **schema 驱动**提取为结构化 ``meta`` 字段；
     新增已知字段只需在 schema 加一行，解析与前端展示自动跟随（未知字段保留在
     ``metadata_unknown``，原始 JSON 保留在 ``metadata_content``）。
-
-    上传目标（``upload.endpoint``）是**给数据平台的**：本版本仅维护上传队列状态，
-    不做实际网络传输。
 
     **受控边界**（与 server 层一致）：
 
@@ -57,7 +49,7 @@ class UploadSession:
         成功后清空选择集；失败回滚**不删数据**（移回失败的文件保留并汇报路径）。
     """
 
-    _SELECTABLE_STATES = {"ready", "pending", "failed"}
+    _SELECTABLE_STATES = {"ready"}
 
     # ---- 元信息 schema：JSON 描述文件的已知字段 → (类型, 描述) -----------------
     # 类型：str / int / float / dict；类型不符或缺省 → meta 中该字段为 None（不判 invalid）。
@@ -78,14 +70,13 @@ class UploadSession:
 
     def __init__(self, base_cfg: dict | None = None, allowed_roots=None):
         """
-        - ``base_cfg``：读取 ``upload.data_dir`` / ``upload.endpoint``。
+        - ``base_cfg``：读取 ``upload.data_dir``。
         - ``allowed_roots``：**允许扫描的目录白名单**（list[str] 或返回 list 的回调）。
           数据目录在运行时才知道（adapter 上报），故支持回调，并在 server 注入后经
           :meth:`set_allowed_roots` 设置；白名单为空时**拒绝一切扫描**（不默认放开）。
         """
         cfg = (base_cfg or {}).get("upload", {})
         self.default_folder = cfg.get("data_dir")
-        self.endpoint = cfg.get("endpoint")
         self._allowed_roots = allowed_roots
         self._lock = threading.RLock()
         self._folder_path: str | None = None
@@ -117,7 +108,7 @@ class UploadSession:
         """解析允许根；**未配置任何允许根 → 409**（没配置就不默认放开任意路径）。"""
         roots = self._roots()
         if not roots:
-            raise UploadError(
+            raise CaptureFileError(
                 "no allowed upload root configured（请配置 upload.data_dir 或先绑定机器人进程）",
                 code=ErrorCode.CONFLICT,
             )
@@ -132,7 +123,7 @@ class UploadSession:
         roots = self._roots_or_raise()
         if any(folder == root or folder.is_relative_to(root) for root in roots):
             return
-        raise UploadError(
+        raise CaptureFileError(
             f"folder_path is outside the allowed upload roots: {folder}（允许：{[str(r) for r in roots]}）",
             code=ErrorCode.INVALID_ARGUMENT,
         )
@@ -140,11 +131,13 @@ class UploadSession:
     def _begin_heavy(self, name: str) -> None:
         """占用重操作位（非阻塞）：已有 scan / pack 在跑 → 409。
 
-        scan 要对整个目录算 SHA-256、pack 要复制大文件，两者都不应该并发（否则控制面
+        scan 要对整个目录算 SHA-256、pack 要移动大文件，两者都不应该并发（否则控制面
         被重复的重 IO 拖住）。
         """
         if not self._heavy.acquire(blocking=False):
-            raise UploadError(f"another scan/pack is already in progress（{name} rejected）", code=ErrorCode.CONFLICT)
+            raise CaptureFileError(
+                f"another scan/pack is already in progress（{name} rejected）", code=ErrorCode.CONFLICT
+            )
 
     def _end_heavy(self) -> None:
         """释放重操作位（仅持有者调用；未持有时忽略，重复调用安全）。"""
@@ -166,14 +159,14 @@ class UploadSession:
         roots = self._roots_or_raise()  # 先校验白名单：无允许根 → 409（不默认放开）
         raw_path = folder_path or self.default_folder
         if not raw_path:
-            raise UploadError("folder_path is required (or configure upload.data_dir)")
+            raise CaptureFileError("folder_path is required (or configure upload.data_dir)")
         folder = Path(raw_path).expanduser().resolve()
         if folder not in roots:
             self._ensure_allowed(folder)
         if not folder.exists():
-            raise UploadError(f"upload folder not found: {folder}", code=ErrorCode.NOT_FOUND)
+            raise CaptureFileError(f"upload folder not found: {folder}", code=ErrorCode.NOT_FOUND)
         if not folder.is_dir():
-            raise UploadError(f"upload path is not a directory: {folder}")
+            raise CaptureFileError(f"upload path is not a directory: {folder}")
 
         files: dict[str, dict[str, Path]] = {}
         for path in folder.iterdir():
@@ -183,17 +176,16 @@ class UploadSession:
         episodes: dict[str, dict] = {}
         for episode_id in sorted(files, key=self._episode_sort_key):
             pair = files[episode_id]
-            old_status = self._episodes.get(episode_id, {}).get("status")
             episode = self._build_episode(episode_id, pair.get(".mcap"), pair.get(".json"))
-            if episode["status"] == "ready" and old_status in {"pending", "failed", "succeeded"}:
-                episode["status"] = old_status
             episodes[episode_id] = episode
 
         with self._lock:
             self._folder_path = str(folder)
             self._scanned_at = datetime.now(timezone.utc).isoformat()
             self._episodes = episodes
-            self._selected.intersection_update(episodes)
+            self._selected.intersection_update(
+                episode_id for episode_id, episode in episodes.items() if episode["status"] in self._SELECTABLE_STATES
+            )
             return self.status()
 
     def status(self) -> dict:
@@ -207,7 +199,7 @@ class UploadSession:
             return {
                 "folder_path": self._folder_path,
                 "scanned_at": self._scanned_at,
-                "endpoint_configured": bool(self.endpoint),
+                "endpoint_configured": False,
                 "episode_count": len(episode_list),
                 "ready_count": sum(item["status"] == "ready" for item in episode_list),
                 "invalid_count": sum(item["status"] == "invalid" for item in episode_list),
@@ -226,7 +218,7 @@ class UploadSession:
     def pack(self, name: str | None = None) -> dict:
         """把**选择集**打包到 ``<扫描目录>/<包名>/``（`.mcap` + `.json`，**移动**）。
 
-        设计见 wiki/design/motrix_edge_upload_session.md：
+        设计见 wiki/design/motrix_edge_capture_files.md：
 
           - 包名缺省 ``pack<选中数量>``；**目录已存在则拒绝（409）**（不覆盖 / 不合并）——
             重名时由调用方改名重试；非法包名（不是单个安全路径段）→ 400；
@@ -256,15 +248,15 @@ class UploadSession:
         """
         with self._lock:
             if not self._folder_path:
-                raise UploadError("scan a folder before packing", code=ErrorCode.CONFLICT)
+                raise CaptureFileError("scan a folder before packing", code=ErrorCode.CONFLICT)
             if not self._selected:
-                raise UploadError("no episodes selected", code=ErrorCode.CONFLICT)
+                raise CaptureFileError("no episodes selected", code=ErrorCode.CONFLICT)
             folder = Path(self._folder_path)
             # name=None → 缺省 pack<选中数量>；显式传入的空串 / 空白 → 400（不静默用默认名）
             pack_name = self._validate_pack_name(name if name is not None else f"pack{len(self._selected)}")
             target = folder / pack_name
             if target.exists():
-                raise UploadError(
+                raise CaptureFileError(
                     f"pack folder already exists: {target.name}（请改名后重试）",
                     code=ErrorCode.CONFLICT,
                 )
@@ -279,7 +271,7 @@ class UploadSession:
                 )
             missing = [str(path) for path in sources if not path.is_file()]
             if missing:
-                raise UploadError(f"source files missing: {missing}", code=ErrorCode.NOT_FOUND)
+                raise CaptureFileError(f"source files missing: {missing}", code=ErrorCode.NOT_FOUND)
 
         moved: list[Path] = []
         try:
@@ -290,11 +282,11 @@ class UploadSession:
         except OSError as exc:
             leftover = self._rollback_moves(target, moved)
             if leftover:
-                raise UploadError(
+                raise CaptureFileError(
                     f"pack failed: {exc}；以下文件移回失败，已保留在 {target}：{leftover}",
                     code=ErrorCode.INTERNAL,
                 ) from exc
-            raise UploadError(f"pack failed: {exc}", code=ErrorCode.INTERNAL) from exc
+            raise CaptureFileError(f"pack failed: {exc}", code=ErrorCode.INTERNAL) from exc
 
         with self._lock:
             # 只清「本次打包走的」那些：并发到来的新选择不受影响（重扫也会丢掉已消失的 id）
@@ -307,7 +299,7 @@ class UploadSession:
         scan: dict | None = None
         try:
             scan = self._scan(str(folder))
-        except (UploadError, OSError) as exc:
+        except (CaptureFileError, OSError) as exc:
             warnings.append(f"post-pack rescan failed: {exc}")
         return {
             "name": pack_name,
@@ -346,13 +338,13 @@ class UploadSession:
         """校验包名是**单个安全路径段**（不得逃出扫描目录 / 生成隐藏目录）→ 返回规范化名。"""
         candidate = str(name).strip()
         if not candidate:
-            raise UploadError("pack name is required")
+            raise CaptureFileError("pack name is required")
         if len(candidate) > 64:
-            raise UploadError("pack name is too long (max 64 characters)")
+            raise CaptureFileError("pack name is too long (max 64 characters)")
         if candidate in (".", "..") or candidate.startswith("."):
-            raise UploadError(f"invalid pack name: {candidate!r}（不得以 . 开头）")
+            raise CaptureFileError(f"invalid pack name: {candidate!r}（不得以 . 开头）")
         if any(sep in candidate for sep in ("/", "\\")) or any(ch in candidate for ch in "\0\n\r\"'*:<>?|"):
-            raise UploadError(f"invalid pack name: {candidate!r}（只能是单个目录名）")
+            raise CaptureFileError(f"invalid pack name: {candidate!r}（只能是单个目录名）")
         return candidate
 
     def select(self, episode_ids: list[str]) -> dict:
@@ -361,38 +353,15 @@ class UploadSession:
         with self._lock:
             missing = [episode_id for episode_id in requested if episode_id not in self._episodes]
             if missing:
-                raise UploadError(f"unknown episode_ids: {missing}", code=ErrorCode.NOT_FOUND)
+                raise CaptureFileError(f"unknown episode_ids: {missing}", code=ErrorCode.NOT_FOUND)
             invalid = [
                 episode_id
                 for episode_id in requested
                 if self._episodes[episode_id]["status"] not in self._SELECTABLE_STATES
             ]
             if invalid:
-                raise UploadError(f"episodes are not selectable: {invalid}", code=ErrorCode.CONFLICT)
+                raise CaptureFileError(f"episodes are not selectable: {invalid}", code=ErrorCode.CONFLICT)
             self._selected = set(requested)
-            return self.status()
-
-    def enqueue(self) -> dict:
-        """把选择集标记为 pending；未配置上传目标时返回 501。"""
-        with self._lock:
-            if not self._selected:
-                raise UploadError("no episodes selected", code=ErrorCode.CONFLICT)
-            if not self.endpoint:
-                raise UploadError("upload endpoint is not configured", code=ErrorCode.NOT_IMPLEMENTED)
-            for episode_id in self._selected:
-                self._episodes[episode_id]["status"] = "pending"
-            return self.status()
-
-    def retry(self) -> dict:
-        """把选择集中失败项重置为 pending；实际网络上传留给后续 uploader。"""
-        with self._lock:
-            failed = [episode_id for episode_id in self._selected if self._episodes[episode_id]["status"] == "failed"]
-            if not failed:
-                raise UploadError("no failed selected episodes", code=ErrorCode.CONFLICT)
-            if not self.endpoint:
-                raise UploadError("upload endpoint is not configured", code=ErrorCode.NOT_IMPLEMENTED)
-            for episode_id in failed:
-                self._episodes[episode_id]["status"] = "pending"
             return self.status()
 
     @classmethod

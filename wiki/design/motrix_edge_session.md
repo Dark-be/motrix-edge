@@ -3,10 +3,9 @@
 ## 摘要
 
 `session/` 是**被节点启停的任务执行器**：不实现节点生命周期，只实现任务流程。`BaseSession`
-定义最小接口（`session_start` / `run` / `session_finish` / `safe_stop`），`CaptureSession`、`InferSession` 和 `UploadSession` 位于同一 `session/` 包。
-其中 `CaptureSession` 与 `InferSession` 是由 `get_session()` 工厂选择的机器人任务会话，
-复用节点注入的 adapter；`UploadSession` 是独立的本地文件管理会话，不进入 EdgeNode
-任务状态机，通过 `UploadSession` 直接实例化。
+定义最小接口（`session_start` / `run` / `session_finish` / `safe_stop`）。`CaptureSession` 与
+`InferSession` 由 `get_session()` 工厂选择，复用节点注入的 adapter。本地文件目录与上传任务
+位于会话生命周期之外，见 [本地采集文件目录](./motrix_edge_capture_files.md)。
 
 ## 目标与原则
 
@@ -52,10 +51,6 @@ capture）实例化；仅 infer 会话额外消费 `policy_type`（缺省用配�
 
 > **原语接口（外层 agent 执行层）不新增会话类型**：它挂在 node 级（像 `/v1/preview` 一样，
 > 持租约即可用），与 capture / infer 互斥——见 [边缘原语接口](./motrix_edge_primitives.md)。
-
-## UploadSession（上传会话，文件会话）
-
-`UploadSession` 与 `CaptureSession`、`InferSession` 同属 `session/` 包，但不进入 EdgeNode 的机器人任务状态机。它扫描本地采集目录、配对 `.mcap` / `.json`、读取元数据并生成 episode 文件摘要；详细接口见 [上传会话设计](./motrix_edge_upload_session.md)。
 
 ## CaptureSession（采集会话）
 

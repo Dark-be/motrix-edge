@@ -7,12 +7,13 @@
 > 已随 feat/6（任务运行时核心）与 feat/3（HTTP 控制面）落地的计划（webrtc / observe_preview /
 > adapter_discover / robot_adapter / capture_session / captures / infer_connect_capture_sync /
 > infer_test）已删除；feat/7 的 upload_session / upload_pack 两份计划亦已落地删除
-> （未实现项见 [上传会话](../design/motrix_edge_upload_session.md)「后续版本」）；推理策略选择
+> （后续上传见 [Edge 采集文件上传实施计划](./edge_capture_upload_plan.md)）；推理策略选择
 > （策略类型随会话选择 + 状态上报 + 前端下拉）已随 policy 客户端落地，计划亦已删除。
 > 以下为保留的后续 / 在途计划（primitives / RPent 的实施计划随其特性 MR 合入，暂未登记）。
 
 ## 索引
 
+-   [Edge 采集文件上传实施计划](./edge_capture_upload_plan.md)
 -   [Edge Web Console（前端）实施计划](./motrix_edge_web_console_plan.md)
 -   [ACT 走 Lerobot gRPC AsyncInference + transport 通用化实施计划](./motrix_edge_policy_act_grpc_plan.md)
 -   [robot-pipeline 控制 / 观测双线程实施计划](./robot_pipeline_control_thread_plan.md)

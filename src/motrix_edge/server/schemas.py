@@ -205,7 +205,7 @@ class UploadPackRequest(BaseModel):
     """POST /v1/uploads/pack 请求体：打包（移动）选中 episode 的包名。
 
     包目录建在当前扫描目录下（``<folder_path>/<name>/``）；缺省 ``pack<选中数量>``；
-    目录同名已存在 → 409（需改名）；见 wiki/design/motrix_edge_upload_session.md。
+    目录同名已存在 → 409（需改名）；见 wiki/design/motrix_edge_capture_files.md。
     """
 
     name: str | None = Field(default=None, description="包名（单个目录名）；缺省 pack<选中数量>")

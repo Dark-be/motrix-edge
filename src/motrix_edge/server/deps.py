@@ -30,6 +30,7 @@ controllers（``meta`` / ``preview`` / ``webrtc``）只依赖 node / bus / store
 
 from dataclasses import dataclass
 
+from motrix_edge.capture_files import CaptureFileCatalog
 from motrix_edge.identity import Identity
 from motrix_edge.lease import LeaseManager
 from motrix_edge.node import EdgeNode
@@ -37,21 +38,20 @@ from motrix_edge.server.command import CommandService
 from motrix_edge.server.meta import CaptureMetaService
 from motrix_edge.server.preview import PreviewService
 from motrix_edge.server.webrtc import WebRTCService
-from motrix_edge.session.upload_session import UploadSession
 
 
 @dataclass
 class Services:
     """一次 ``create_app`` 装配出的全部服务（缺省为 None 的项表示未注入 → 对应端点 501）。
 
-    ``identity`` / ``leases`` / ``uploads`` 总是有值（缺省按 base_cfg 自建）；
+    ``identity`` / ``leases`` / ``capture_files`` 总是有值（缺省按 base_cfg 自建）；
     其余由调用方（``__main__`` 或测试）注入：``node`` 供只读快照，``commands`` 是
     **唯一命令写通道**，``meta`` 供采集元信息选项（直连 store），``preview`` / ``webrtc`` 各自对应一个协议面。
     """
 
     identity: Identity
     leases: LeaseManager
-    uploads: UploadSession
+    capture_files: CaptureFileCatalog
     node: EdgeNode | None = None
     commands: CommandService | None = None
     meta: CaptureMetaService | None = None

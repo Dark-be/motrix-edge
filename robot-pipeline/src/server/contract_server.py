@@ -29,7 +29,7 @@ env（BaseEnv）只控制 robot：控制、状态、逐相机与预览独立调�
 
 采集状态单一来源：原 ``GET /v1/data_status``（数据目录 + 数据列表）已**合并**进
 ``/v1/capture/status``（数据目录随采集状态一并上报）；数据文件列表不经 HTTP 上报——
-本地数据的扫描 / 选择 / 打包由 Edge 的 UploadSession 直接读目录完成。
+本地数据的扫描 / 选择 / 打包由 Edge 的 CaptureFileCatalog 直接读目录完成。
 
 入口见 server/robot_server.py（按 config 自动匹配机器人，由 robot.type 选择虚拟/真实接入位）。
 """

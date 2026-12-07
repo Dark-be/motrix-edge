@@ -62,7 +62,7 @@
 | `adapter`    | 机器人进程发现 host / port（缺省 127.0.0.1:8090）                                                  | node / adapter        |
 | `capture`    | 采集会话配置（观测由节点级持续写入，`obs_freq` 不再被会话消费）                                    | node / CaptureSession |
 | `policy`     | 推理节点默认 host / port；策略类型、图像参数和 action_horizon 由客户端默认值或服务端 metadata 决定 | policy                |
-| `upload`     | 本地采集目录与远端上传目标（data_dir / endpoint）                                                  | UploadSession         |
+| `upload`     | 本地采集目录（data_dir）                                                                           | CaptureFileCatalog    |
 
 ## 命令行接口（CLI）
 

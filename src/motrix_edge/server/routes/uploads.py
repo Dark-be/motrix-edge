@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""routes.uploads —— ``/v1/uploads/*`` 的 HTTP 映射（本地 episode 扫描 / 选择 / 打包 / 队列）。
+"""routes.uploads —— ``/v1/uploads/*`` 的 HTTP 映射（本地 episode 扫描 / 选择 / 打包）。
 
 受控操作（与 captures 同规则）：**全部端点须持有效租约**（``X-Lease-Id``）——pack 会
 移动文件、scan 会读目录内容，均为敏感操作。扫描目录限定在「数据目录」白名单内
@@ -24,15 +24,17 @@
 
 from fastapi import APIRouter, Header
 
+from motrix_edge.capture_files import CaptureFileError
+from motrix_edge.errors import ErrorCode
 from motrix_edge.server.deps import Services
 from motrix_edge.server.schemas import UploadPackRequest, UploadScanRequest, UploadSelectRequest
 
 
 def build_router(services: Services) -> APIRouter:
-    """构建上传 / 扫描路由，并向 UploadSession 注册扫描目录白名单回调。"""
+    """构建上传 / 扫描路由，并向 CaptureFileCatalog 注册扫描目录白名单回调。"""
     router = APIRouter()
     node = services.node
-    uploads = services.uploads
+    uploads = services.capture_files
     leases = services.leases
 
     def _ensure_upload_lease(lease_id: str | None) -> None:
@@ -109,14 +111,14 @@ def build_router(services: Services) -> APIRouter:
 
     @router.post("/v1/uploads/upload")
     def uploads_enqueue(x_lease_id: str | None = Header(default=None)):
-        """把选择集加入上传队列；未配置上传目标时返回 501（须持租约）。"""
+        """旧入口固定拒绝上传；持久化任务使用独立 API。"""
         _ensure_upload_lease(x_lease_id)
-        return uploads.enqueue()
+        raise CaptureFileError("legacy upload endpoint is disabled", code=ErrorCode.NOT_IMPLEMENTED)
 
     @router.post("/v1/uploads/retry")
     def uploads_retry(x_lease_id: str | None = Header(default=None)):
-        """把选择集中失败项重置为 pending；实际 uploader 后续实现（须持租约）。"""
+        """旧入口固定拒绝重试；持久化任务使用独立 API。"""
         _ensure_upload_lease(x_lease_id)
-        return uploads.retry()
+        raise CaptureFileError("legacy retry endpoint is disabled", code=ErrorCode.NOT_IMPLEMENTED)
 
     return router

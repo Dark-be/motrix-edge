@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""UploadSession 单元测试：目录扫描、episode 配对、选择、边界与打包。"""
+"""本地采集文件目录测试：扫描、配对、选择、边界与打包。"""
 
 import json
 import threading
@@ -20,13 +20,13 @@ from pathlib import Path
 
 import pytest
 
+from motrix_edge.capture_files import CaptureFileCatalog, CaptureFileError
 from motrix_edge.errors import ErrorCode
-from motrix_edge.session import UploadError, UploadSession
 
 
-def _session(tmp_path, **upload) -> UploadSession:
-    """构造带白名单的会话：允许扫描的根 = tmp_path（等价于 upload.data_dir 指向它）。"""
-    return UploadSession({"upload": {"data_dir": str(tmp_path), **upload}})
+def _catalog(tmp_path, **upload) -> CaptureFileCatalog:
+    """构造带白名单的文件目录：允许扫描的根 = tmp_path（等价于 upload.data_dir 指向它）。"""
+    return CaptureFileCatalog({"upload": {"data_dir": str(tmp_path), **upload}})
 
 
 def test_scan_pairs_episode_files_and_reads_metadata(tmp_path):
@@ -37,7 +37,7 @@ def test_scan_pairs_episode_files_and_reads_metadata(tmp_path):
     (tmp_path / "episode_2.mcap").write_bytes(b"mcap-2")
     (tmp_path / "episode_2.json").write_text(json.dumps({"duration_s": 12.5}), encoding="utf-8")
 
-    status = _session(tmp_path).scan(str(tmp_path))
+    status = _catalog(tmp_path).scan(str(tmp_path))
 
     assert status["folder_path"] == str(tmp_path.resolve())
     assert status["episode_count"] == 2
@@ -54,7 +54,7 @@ def test_scan_marks_missing_or_invalid_metadata(tmp_path):
     (tmp_path / "episode_1.json").write_text("{invalid", encoding="utf-8")
     (tmp_path / "episode_2.json").write_text(json.dumps(["not", "object"]), encoding="utf-8")
 
-    status = _session(tmp_path).scan(str(tmp_path))
+    status = _catalog(tmp_path).scan(str(tmp_path))
 
     assert status["invalid_count"] == 3
     by_id = {episode["episode_id"]: episode for episode in status["episodes"]}
@@ -81,7 +81,7 @@ def test_scan_survives_file_vanishing_mid_scan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "open", _vanished)
 
-    status = _session(tmp_path).scan(str(tmp_path))
+    status = _catalog(tmp_path).scan(str(tmp_path))
 
     assert status["episode_count"] == 1  # 扫描整体仍然成功
     episode = status["episodes"][0]
@@ -93,38 +93,47 @@ def test_scan_survives_file_vanishing_mid_scan(tmp_path, monkeypatch):
     assert episode["meta"]["task"] is None
 
 
-def test_select_replaces_episode_selection_and_enqueue_requires_endpoint(tmp_path):
+def test_select_replaces_episode_selection_without_upload_state(tmp_path):
     for episode_id in ("episode_0", "episode_1"):
         (tmp_path / f"{episode_id}.mcap").write_bytes(b"mcap")
         (tmp_path / f"{episode_id}.json").write_text("{}", encoding="utf-8")
 
-    session = _session(tmp_path)
-    session.scan(str(tmp_path))
-    uploader = _session(tmp_path, endpoint="https://upload.example.test")
-    uploader.scan(str(tmp_path))
-    selected = uploader.select(["episode_1"])
+    catalog = _catalog(tmp_path)
+    catalog.scan(str(tmp_path))
+    selected = catalog.select(["episode_1"])
     assert selected["selected_episode_ids"] == ["episode_1"]
-
-    queued = uploader.enqueue()
-    assert queued["episodes"][1]["status"] == "pending"
-
-    # 未配置 endpoint：**选择本身可用**，enqueue 才拒绝（501）
-    assert session.select(["episode_0"])["selected_episode_ids"] == ["episode_0"]
-    with pytest.raises(UploadError, match="endpoint is not configured") as excinfo:
-        session.enqueue()
-    assert excinfo.value.code == ErrorCode.NOT_IMPLEMENTED
+    assert catalog.select(["episode_0"])["selected_episode_ids"] == ["episode_0"]
+    assert catalog.status()["endpoint_configured"] is False
+    assert all(item["status"] == "ready" for item in catalog.status()["episodes"])
 
 
 def test_select_rejects_unknown_or_invalid_episode(tmp_path):
     (tmp_path / "episode_0.mcap").write_bytes(b"mcap")
-    session = _session(tmp_path)
+    session = _catalog(tmp_path)
     session.scan(str(tmp_path))
 
-    with pytest.raises(UploadError, match="unknown episode_ids"):
+    with pytest.raises(CaptureFileError, match="unknown episode_ids"):
         session.select(["episode_9"])
 
-    with pytest.raises(UploadError, match="episodes are not selectable"):
+    with pytest.raises(CaptureFileError, match="episodes are not selectable"):
         session.select(["episode_0"])
+
+
+def test_rescan_deselects_episode_that_became_invalid(tmp_path):
+    (tmp_path / "episode_0.mcap").write_bytes(b"mcap")
+    (tmp_path / "episode_0.json").write_text("{}", encoding="utf-8")
+    catalog = _catalog(tmp_path)
+    catalog.scan(str(tmp_path))
+    catalog.select(["episode_0"])
+
+    (tmp_path / "episode_0.json").write_text("{invalid", encoding="utf-8")
+    status = catalog.scan(str(tmp_path))
+
+    assert status["episodes"][0]["status"] == "invalid"
+    assert status["selected_episode_ids"] == []
+    assert status["episodes"][0]["selected"] is False
+    with pytest.raises(CaptureFileError, match="no episodes selected"):
+        catalog.pack()
 
 
 def test_scan_extracts_structured_metadata_fields(tmp_path):
@@ -159,7 +168,7 @@ def test_scan_extracts_structured_metadata_fields(tmp_path):
         encoding="utf-8",
     )
 
-    episode = _session(tmp_path).scan(str(tmp_path))["episodes"][0]
+    episode = _catalog(tmp_path).scan(str(tmp_path))["episodes"][0]
 
     assert episode["status"] == "ready"
     meta = episode["meta"]
@@ -196,7 +205,7 @@ def test_scan_metadata_unknown_and_type_mismatch_handled(tmp_path):
         encoding="utf-8",
     )
 
-    episode = _session(tmp_path).scan(str(tmp_path))["episodes"][0]
+    episode = _catalog(tmp_path).scan(str(tmp_path))["episodes"][0]
 
     assert episode["status"] == "ready"  # 类型不符不判 invalid
     assert episode["meta"]["schema_version"] is None
@@ -220,9 +229,9 @@ def _make_episodes(folder, count):
         (folder / f"episode_{index}.json").write_text("{}", encoding="utf-8")
 
 
-def _packed_session(tmp_path, count=2):
+def _packed_catalog(tmp_path, count=2):
     _make_episodes(tmp_path, count)
-    session = _session(tmp_path)
+    session = _catalog(tmp_path)
     session.scan(str(tmp_path))
     session.select([f"episode_{index}" for index in range(count)])
     return session
@@ -230,7 +239,7 @@ def _packed_session(tmp_path, count=2):
 
 def test_pack_moves_selected_episodes_to_default_folder(tmp_path):
     """默认包名 pack<选中数量>：选中 episode 的 .mcap + .json **移动**进包目录（源文件不再保留）。"""
-    session = _packed_session(tmp_path, 2)
+    session = _packed_catalog(tmp_path, 2)
     assert session.status()["suggested_pack_name"] == "pack2"
 
     result = session.pack()
@@ -261,10 +270,10 @@ def test_pack_survives_failed_post_pack_rescan(tmp_path, monkeypatch):
     重扫可能失败：扫描目录中途被删（404）、adapter 数据目录掉线使白名单变化（409）。
     此时文件已经不在原位，若回执按失败处理，前端会以为要重试 / 数据丢了。
     """
-    session = _packed_session(tmp_path, 2)
+    session = _packed_catalog(tmp_path, 2)
 
     def _boom(folder_path=None):
-        raise UploadError("upload folder not found", code=ErrorCode.NOT_FOUND)
+        raise CaptureFileError("upload folder not found", code=ErrorCode.NOT_FOUND)
 
     monkeypatch.setattr(session, "_scan", _boom)
 
@@ -287,7 +296,7 @@ def test_pack_survives_failed_post_pack_rescan(tmp_path, monkeypatch):
 def test_pack_only_includes_selected_episodes(tmp_path):
     """只打包选中的：包目录里只有选中的文件，其余 episode 仍在扫描目录里。"""
     _make_episodes(tmp_path, 3)
-    session = _session(tmp_path)
+    session = _catalog(tmp_path)
     session.scan(str(tmp_path))
     session.select(["episode_1"])
 
@@ -302,10 +311,10 @@ def test_pack_only_includes_selected_episodes(tmp_path):
 
 def test_pack_rejects_existing_folder_name(tmp_path):
     """重名无法打包：目录已存在 → 409（不覆盖、不合并），改名后成功。"""
-    session = _packed_session(tmp_path, 2)
+    session = _packed_catalog(tmp_path, 2)
     (tmp_path / "pack2").mkdir()
 
-    with pytest.raises(UploadError, match="already exists") as excinfo:
+    with pytest.raises(CaptureFileError, match="already exists") as excinfo:
         session.pack()
     assert excinfo.value.code == ErrorCode.CONFLICT
     assert list((tmp_path / "pack2").iterdir()) == []  # 未写入任何文件
@@ -319,8 +328,8 @@ def test_pack_rejects_existing_folder_name(tmp_path):
 @pytest.mark.parametrize("bad_name", ["", "   ", "a/b", "..", ".hidden", "a\\b", "a:b"])
 def test_pack_rejects_unsafe_name(tmp_path, bad_name):
     """非法包名（非单个安全目录名）→ 400，且不建目录、不动源文件。"""
-    session = _packed_session(tmp_path, 1)
-    with pytest.raises(UploadError) as excinfo:
+    session = _packed_catalog(tmp_path, 1)
+    with pytest.raises(CaptureFileError) as excinfo:
         session.pack(bad_name)
     assert excinfo.value.code == ErrorCode.INVALID_ARGUMENT
     assert (tmp_path / "episode_0.mcap").exists()
@@ -328,21 +337,21 @@ def test_pack_rejects_unsafe_name(tmp_path, bad_name):
 
 def test_pack_requires_scan_and_selection(tmp_path):
     """未扫描 → 409；已扫描但未选择 → 409。"""
-    with pytest.raises(UploadError, match="scan a folder") as excinfo:
-        _session(tmp_path).pack()
+    with pytest.raises(CaptureFileError, match="scan a folder") as excinfo:
+        _catalog(tmp_path).pack()
     assert excinfo.value.code == ErrorCode.CONFLICT
 
     _make_episodes(tmp_path, 1)
-    session = _session(tmp_path)
+    session = _catalog(tmp_path)
     session.scan(str(tmp_path))
-    with pytest.raises(UploadError, match="no episodes selected"):
+    with pytest.raises(CaptureFileError, match="no episodes selected"):
         session.pack()
 
 
 def test_pack_rolls_back_when_move_fails(tmp_path, monkeypatch):
     """移动失败 → 回滚（已移动的移回原处 + 删掉空包目录）→ 500；源数据不丢。"""
-    session = _packed_session(tmp_path, 2)
-    import motrix_edge.session.upload_session as module
+    session = _packed_catalog(tmp_path, 2)
+    import motrix_edge.capture_files.catalog as module
 
     real_move = module.shutil.move
     calls = {"count": 0}
@@ -354,7 +363,7 @@ def test_pack_rolls_back_when_move_fails(tmp_path, monkeypatch):
         return real_move(src, dst)
 
     monkeypatch.setattr(module.shutil, "move", flaky_move)
-    with pytest.raises(UploadError, match="pack failed") as excinfo:
+    with pytest.raises(CaptureFileError, match="pack failed") as excinfo:
         session.pack()
 
     assert excinfo.value.code == ErrorCode.INTERNAL
@@ -371,8 +380,8 @@ def test_pack_keeps_leftovers_when_rollback_also_fails(tmp_path, monkeypatch):
     文件是从原位置**移动**过来的（源位置已不存在），此时删包目录 = 永久丢数据；
     因此宁可留下残留让人来收拾，也不静默删除。
     """
-    session = _packed_session(tmp_path, 1)  # 选中 episode_0（.mcap + .json）
-    import motrix_edge.session.upload_session as module
+    session = _packed_catalog(tmp_path, 1)  # 选中 episode_0（.mcap + .json）
+    import motrix_edge.capture_files.catalog as module
 
     real_move = module.shutil.move
     calls = {"count": 0}
@@ -384,7 +393,7 @@ def test_pack_keeps_leftovers_when_rollback_also_fails(tmp_path, monkeypatch):
         raise OSError("permission denied")  # 第 2 个搬入 + 随后的回滚移回：都失败
 
     monkeypatch.setattr(module.shutil, "move", failing_move)
-    with pytest.raises(UploadError, match="已保留在") as excinfo:
+    with pytest.raises(CaptureFileError, match="已保留在") as excinfo:
         session.pack()
 
     assert excinfo.value.code == ErrorCode.INTERNAL
@@ -398,10 +407,10 @@ def test_pack_keeps_leftovers_when_rollback_also_fails(tmp_path, monkeypatch):
 
 def test_pack_missing_source_file(tmp_path):
     """源文件在打包前被删（选择集仍指向它）→ 404，不建目录。"""
-    session = _packed_session(tmp_path, 1)
+    session = _packed_catalog(tmp_path, 1)
     (tmp_path / "episode_0.mcap").unlink()
 
-    with pytest.raises(UploadError, match="source files missing") as excinfo:
+    with pytest.raises(CaptureFileError, match="source files missing") as excinfo:
         session.pack()
     assert excinfo.value.code == ErrorCode.NOT_FOUND
     assert not (tmp_path / "pack1").exists()
@@ -413,9 +422,9 @@ def test_scan_rejects_folder_outside_allowed_roots(tmp_path):
     outside = tmp_path / "outside"
     allowed.mkdir()
     outside.mkdir()
-    session = UploadSession({"upload": {"data_dir": str(allowed)}})
+    session = CaptureFileCatalog({"upload": {"data_dir": str(allowed)}})
 
-    with pytest.raises(UploadError, match="outside the allowed upload roots") as excinfo:
+    with pytest.raises(CaptureFileError, match="outside the allowed upload roots") as excinfo:
         session.scan(str(outside))
     assert excinfo.value.code == ErrorCode.INVALID_ARGUMENT
 
@@ -427,8 +436,8 @@ def test_scan_rejects_folder_outside_allowed_roots(tmp_path):
 def test_scan_rejects_when_no_allowed_root(tmp_path):
     """未配置任何允许根（无 upload.data_dir 且无 adapter 数据目录）→ 409，不扫任意路径。"""
     _make_episodes(tmp_path, 1)
-    with pytest.raises(UploadError, match="no allowed upload root") as excinfo:
-        UploadSession({"upload": {}}).scan(str(tmp_path))  # 既无 upload.data_dir 也无 adapter 目录
+    with pytest.raises(CaptureFileError, match="no allowed upload root") as excinfo:
+        CaptureFileCatalog({"upload": {}}).scan(str(tmp_path))  # 既无 upload.data_dir 也无 adapter 目录
     assert excinfo.value.code == ErrorCode.CONFLICT
 
 
@@ -438,7 +447,7 @@ def test_allowed_roots_list_is_not_mutated(tmp_path):
     否则每次解析都会在别人的 list 里多插一份 upload.data_dir（无界增长）。
     """
     shared = [str(tmp_path / "allowed")]
-    session = UploadSession({"upload": {"data_dir": str(tmp_path / "cfg")}}, allowed_roots=shared)
+    session = CaptureFileCatalog({"upload": {"data_dir": str(tmp_path / "cfg")}}, allowed_roots=shared)
 
     for _ in range(2):
         session._roots()
@@ -449,7 +458,7 @@ def test_allowed_roots_list_is_not_mutated(tmp_path):
 def test_scan_is_mutually_exclusive(tmp_path):
     """重操作互斥：已有 scan / pack 在跑时再触发 → 409（不重复对整个目录算哈希）。"""
     _make_episodes(tmp_path, 1)
-    session = _session(tmp_path)
+    session = _catalog(tmp_path)
     released = threading.Event()
     holding = threading.Event()
 
@@ -463,10 +472,10 @@ def test_scan_is_mutually_exclusive(tmp_path):
     worker.start()
     assert holding.wait(timeout=5)
     try:
-        with pytest.raises(UploadError, match="already in progress") as excinfo:
+        with pytest.raises(CaptureFileError, match="already in progress") as excinfo:
             session.scan(str(tmp_path))
         assert excinfo.value.code == ErrorCode.CONFLICT
-        with pytest.raises(UploadError, match="already in progress"):
+        with pytest.raises(CaptureFileError, match="already in progress"):
             session.pack()
     finally:
         released.set()

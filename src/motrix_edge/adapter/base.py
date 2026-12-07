@@ -135,7 +135,7 @@ class CaptureStatus:
     一起形成 ``meta`` 快照；保存一轮数据时写入描述文件。**只有 ``meta`` 一个载体**，不另设
     同义顶层字段。Edge 周期查询（``capture_status()``）并缓存，供 server 状态上报与前端
     展示；**数据文件列表不在本状态里**——本地数据的扫描 / 选择 / 打包由
-    [UploadSession](../session/upload_session.py) 直接读目录完成。
+    [CaptureFileCatalog](../capture_files/catalog.py) 直接读目录完成。
 
     ``head_skip`` 表示遥操作录制仍在等待主手有效移动；``recording`` 透传 robot writer 的阶段、
     逐流队列、accepted/dropped 与错误摘要，供 Edge 状态接口诊断采集完整性；它不是第二个运行位。
