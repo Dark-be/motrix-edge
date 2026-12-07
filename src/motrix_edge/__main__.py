@@ -140,6 +140,7 @@ def _run_node(args) -> None:
     from motrix_edge.node import EdgeNode
     from motrix_edge.server import create_app
     from motrix_edge.server.command import CommandService
+    from motrix_edge.server.depth import DepthService
     from motrix_edge.server.meta import CaptureMetaService
     from motrix_edge.server.preview import PreviewService
     from motrix_edge.server.rpent import RpentService
@@ -205,7 +206,8 @@ def _run_node(args) -> None:
     webrtc = WebRTCService(node, leases=leases)
     # 观测预览服务（独立于采集 / 推理会话）：直接读 node.frame_manager 观测缓存
     preview_service = PreviewService(node, leases=leases)
-    rpent = RpentService(node, commands, leases=leases, base_cfg=base_cfg)
+    depth_service = DepthService(node, leases=leases)
+    rpent = RpentService(node, commands, leases=leases, depth=depth_service, base_cfg=base_cfg)
     # 注：``uploads`` 不在此传 —— ``create_app`` 缺省按 ``base_cfg.upload`` 自建（见其 docstring）。
     web = _start_web(
         create_app(
@@ -215,6 +217,7 @@ def _run_node(args) -> None:
             lease_manager=leases,
             webrtc=webrtc,
             preview=preview_service,
+            depth=depth_service,
             meta=meta,
             rpent=rpent,
         ),

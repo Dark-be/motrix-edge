@@ -12,6 +12,8 @@ from robot.base_robot import BaseRobot
 from server import contract_server
 from server.contract_server import _ShmPublisher
 
+from motrix_edge.adapter.http_contract import VALUE_MOUNT_WRIST
+
 
 class _DepthRobot(BaseRobot):
     NAME = "depth-test"
@@ -270,3 +272,43 @@ def test_collector_does_not_treat_depth_as_recordable_image():
     images = ActMcapCollector._images_from(observation)
 
     assert [key for key, _value in images] == ["observations/images/head"]
+
+
+class _CameraInfoSensor:
+    """相机元数据替身：`GET /v1/cameras` 的数据源（不需要硬件）。"""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def camera_information(self) -> dict:
+        return {
+            "name": self.name,
+            "width": 4,
+            "height": 3,
+            "intrinsics": {"fx": 600.0, "fy": 600.0, "cx": 2.0, "cy": 1.5},
+            "depth": {"scale": 0.001, "aligned_to_color": True},
+        }
+
+
+def test_camera_meta_reports_intrinsics_depth_scale_and_mount():
+    """深度换算依赖：彩色内参 + 深度比例 + 安装方式随 ``GET /v1/cameras`` 上报。"""
+    robot = _configure(_robot(), {"head": "aligned"})
+    robot.sensors = {"head": _CameraInfoSensor("head")}
+
+    payload = contract_server._camera_payload(robot.camera_meta()[0])
+
+    assert payload[contract_server.FIELD_INTRINSICS] == {"fx": 600.0, "fy": 600.0, "cx": 2.0, "cy": 1.5}
+    assert payload[contract_server.FIELD_DEPTH][contract_server.FIELD_DEPTH_SCALE] == 0.001
+    assert payload[contract_server.FIELD_MOUNT] == contract_server.VALUE_MOUNT_FIXED
+    assert payload[contract_server.FIELD_ARM] is None
+
+
+def test_camera_meta_marks_wrist_mount():
+    robot = _configure(_robot(), {"head": "aligned"})
+    robot.WRIST_CAMERAS = {"head": "right"}
+    robot.sensors = {"head": _CameraInfoSensor("head")}
+
+    payload = contract_server._camera_payload(robot.camera_meta()[0])
+
+    assert payload[contract_server.FIELD_MOUNT] == VALUE_MOUNT_WRIST
+    assert payload[contract_server.FIELD_ARM] == "right"

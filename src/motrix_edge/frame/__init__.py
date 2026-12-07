@@ -21,6 +21,7 @@
 """
 
 import threading
+import time
 
 import numpy as np
 
@@ -80,6 +81,7 @@ class FrameManager:
         self._lock = threading.Lock()
         self._updated = threading.Condition(self._lock)
         self._revision = 0
+        self._updated_at: float | None = None
 
     @property
     def image_size(self) -> tuple[int, int]:
@@ -91,6 +93,7 @@ class FrameManager:
         cached = cache_observation(obs, self._image_size)
         with self._updated:
             self._latest = cached
+            self._updated_at = time.monotonic()
             self._revision += 1
             self._updated.notify_all()
 
@@ -98,6 +101,11 @@ class FrameManager:
         """读取最新观测帧（线程安全；无帧返回 None）。"""
         with self._lock:
             return self._latest
+
+    def latest_age_s(self) -> float | None:
+        """Age of the cached observation, or None before the first update."""
+        with self._lock:
+            return None if self._updated_at is None else time.monotonic() - self._updated_at
 
     def latest_versioned(self) -> tuple[int, dict | None]:
         """返回 ``(revision, latest)``；revision 每次更新 / 清空都严格递增。"""
@@ -117,6 +125,7 @@ class FrameManager:
         """清空缓存。"""
         with self._updated:
             self._latest = None
+            self._updated_at = None
             self._revision += 1
             self._updated.notify_all()
 
