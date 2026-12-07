@@ -58,6 +58,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from math import ceil, isfinite
 
+import numpy as np
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
 from robot.base_robot import BaseRobot
@@ -117,6 +118,8 @@ class BaseEnv:
     # 持续失败（硬件 / 控制器已读不出来）必须降级，否则 Edge 看到 ok 会继续下发指令。
     STEP_ERROR_LIMIT = 10
     RECORDER_STOP_TIMEOUT_S = 6.0
+    HEAD_SKIP_DEFAULTS = {"enabled": True, "joint_eps": 0.05, "gripper_eps": 0.05}
+    _HEAD_SKIP_KEYS = set(HEAD_SKIP_DEFAULTS)
 
     _STREAM_KEYS = {
         "enabled",
@@ -204,6 +207,9 @@ class BaseEnv:
         # 默认值按**键**补，不能整段 `or`：机器档案只写 `collector.save_dir` 时（内容契约允许），
         # 合并出来的段没有 `type`，整段替换会把它当成「没配」丢掉用户写的 save_dir、或让
         # get_collector 报 `Unknown collector type 'None'`。
+        self._head_skip_cfg = self._validate_head_skip_config((capture_config or {}).get("skip_until_motion"))
+        self._head_skip_lock = threading.Lock()
+        self._head_skip: dict | None = None
         self.capturing = False
         self._collector = get_collector({**_COLLECTOR_DEFAULTS, **(capture_config or {})})
         recording_config = self.stream_config.get("recording", {})
@@ -261,6 +267,30 @@ class BaseEnv:
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError(f"streams.{name} must be a positive integer")
         return value
+
+    @classmethod
+    def _validate_head_skip_config(cls, raw) -> dict:
+        """校验 ``collector.skip_until_motion``，避免录制开始后才暴露配置错误。"""
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, Mapping):
+            raise ValueError("collector.skip_until_motion must be a mapping")
+        cls._reject_unknown_keys(raw, cls._HEAD_SKIP_KEYS, "collector.skip_until_motion")
+        config = {**cls.HEAD_SKIP_DEFAULTS, **raw}
+        if not isinstance(config["enabled"], bool):
+            raise ValueError("collector.skip_until_motion.enabled must be a boolean")
+        for key in ("joint_eps", "gripper_eps"):
+            value = config[key]
+            if isinstance(value, bool):
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number") from exc
+            if not isfinite(value) or value <= 0:
+                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
+            config[key] = value
+        return config
 
     @staticmethod
     def _mapping(value, name: str) -> dict:
@@ -605,7 +635,7 @@ class BaseEnv:
         return 1.0 / (sum(periods) / len(periods))
 
     def capture_status(self) -> dict:
-        """采集状态：运行位 + 采集元信息 + 数据目录。
+        """当前采集状态与 recorder 诊断。
 
         元信息包含 collector identity/layout 与 ``capture sync`` 同步字段（如 ``operator`` /
         ``task_name``——**不另设同义顶层字段**，消费方直接读 ``meta``）。上一轮的
@@ -618,11 +648,14 @@ class BaseEnv:
         # recorder.status() below for the current writer and filters the stale summary from meta.
         meta.pop("recording", None)
         meta.pop("signal_layouts", None)
+        with self._head_skip_lock:
+            head_skip = None if self._head_skip is None else {"skipped": self._head_skip["skipped"]}
         return {
             "running": self.capturing,
             "meta": meta,
             "data_dir": str(self._recorder.save_dir.resolve()),
             "recording": self._recorder.status(),
+            "head_skip": head_skip,
         }
 
     def observe(self) -> dict:
@@ -754,6 +787,7 @@ class BaseEnv:
         if self._observe_thread is None:
             self._drain_capture_commands()
             self.capturing = False
+            self._finish_head_skip()
             if self._episode_open:
                 self._episode_open = False
                 self._episode_finalizing = True
@@ -797,6 +831,7 @@ class BaseEnv:
             while self._running:
                 t0 = time.perf_counter()
                 state_due = self._rate_due("_state_phase", self.STATE_HZ)
+                state_gate = self._head_skip if state_due else None
                 state_admission = self._recorder.admission() if state_due else None
                 leader_due = self._rate_due("_leader_phase", self.LEADER_HZ)
                 step_error = None
@@ -824,10 +859,10 @@ class BaseEnv:
                     self._step_failed(step_error)
                 if state_due:
                     if step_error is not None:
-                        self._recorder.record_source_drop("state", admission=state_admission)
+                        self._record_head_skip_source_drop("state", sampled_gate=state_gate, admission=state_admission)
                     elif state_error is not None:
                         self.state_error = f"state sample failed: {state_error}"
-                        self._recorder.record_source_drop("state", admission=state_admission)
+                        self._record_head_skip_source_drop("state", sampled_gate=state_gate, admission=state_admission)
                     else:
                         self.state_error = None
                         self.state_alive = True
@@ -836,11 +871,13 @@ class BaseEnv:
                             if self._state_prev_t:
                                 self._state_periods.append(state_now - self._state_prev_t)
                             self._state_prev_t = state_now
-                        if state_admission is not None:
-                            try:
-                                self._recorder.publish_state(state, admission=state_admission)
-                            except Exception as exc:  # noqa: BLE001 recorder failure must not stop control
-                                self.last_error = f"recording state publish failed: {type(exc).__name__}: {exc}"
+                        if not self._buffer_head_skip_event("state", state, sampled_gate=state_gate):
+                            admission = state_admission or (state_gate or {}).get("released_admission")
+                            if admission is not None:
+                                try:
+                                    self._recorder.publish_state(state, admission=admission)
+                                except Exception as exc:  # noqa: BLE001 recorder failure must not stop control
+                                    self.last_error = f"recording state publish failed: {type(exc).__name__}: {exc}"
                 now = time.perf_counter()
                 # 帧间隔（含 step + sleep 补偿，首帧仅 step 无 sleep，窗口平均可忽略）
                 with self._metrics_lock:
@@ -873,6 +910,7 @@ class BaseEnv:
                 time.sleep(remaining)
             if not self._running:
                 break
+            sampled_gate = self._head_skip
             admission = self._recorder.admission()
             try:
                 frame = self.robot.get_observation_frame(name)
@@ -882,7 +920,7 @@ class BaseEnv:
             except Exception as exc:  # noqa: BLE001 单路失败不得拖垮其它相机/控制流
                 with self._camera_lock:
                     self._camera_errors[name] = f"{type(exc).__name__}: {exc}"
-                self._recorder.record_source_drop(f"image:{name}", admission=admission)
+                self._record_head_skip_source_drop(f"image:{name}", sampled_gate=sampled_gate, admission=admission)
             else:
                 # Validate the producer contract even while idle. Otherwise a custom camera that
                 # omits its capture timestamp can make health.ready true, then fail only after an
@@ -894,7 +932,7 @@ class BaseEnv:
                     camera_error = f"camera event assembly failed for {name}: {type(exc).__name__}: {exc}"
                     with self._camera_lock:
                         self._camera_errors[name] = camera_error
-                    self._recorder.record_source_drop(f"image:{name}", admission=admission)
+                    self._record_head_skip_source_drop(f"image:{name}", sampled_gate=sampled_gate, admission=admission)
                 else:
                     with self._camera_lock:
                         self._camera_frames[name] = {"color": frame["color"]}
@@ -903,11 +941,15 @@ class BaseEnv:
                             self._camera_periods[name].append(sample_now - previous)
                         self._camera_prev_t[name] = sample_now
                         self._camera_errors.pop(name, None)
-                    if admission is not None:
-                        try:
-                            self._recorder.publish_image(event, name=name, admission=admission)
-                        except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
-                            self.last_error = f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
+                    if not self._buffer_head_skip_event(f"image:{name}", event, sampled_gate=sampled_gate):
+                        current_admission = admission or (sampled_gate or {}).get("released_admission")
+                        if current_admission is not None:
+                            try:
+                                self._recorder.publish_image(event, name=name, admission=current_admission)
+                            except Exception as exc:  # noqa: BLE001 recorder failure must not masquerade as camera failure
+                                self.last_error = (
+                                    f"recording image publish failed for {name}: {type(exc).__name__}: {exc}"
+                                )
             deadline += interval
             late = time.monotonic() - deadline
             if late > 0:
@@ -1154,11 +1196,15 @@ class BaseEnv:
                 if cmd == "capture_start":
                     if not self.capturing:
                         self._finish_capture_if_needed()
-                    self.capturing = True
+                        self.capturing = True
+                        if not self._episode_open:
+                            self._arm_head_skip()
                 elif cmd == "capture_end":
                     self.capturing = False
+                    self._finish_head_skip()
                 elif cmd == "capture_cancel":
                     self.capturing = False
+                    self._finish_head_skip(cancelled=True)
                     self._cancel_capture()
                 elif cmd == "capture_sync":
                     if (
@@ -1178,6 +1224,10 @@ class BaseEnv:
         try:
             self._drain_commands()
             self.robot.step(refresh_teleop=refresh_teleop)
+            if self._head_skip is not None:
+                with self._head_skip_lock:
+                    if self._head_skip is not None:
+                        self._head_skip_motion_seen(self._head_skip)
         except Exception:
             self.robot.invalidate_motion_state()
             raise
@@ -1227,6 +1277,9 @@ class BaseEnv:
         """Start admission once per requested episode, independently of preview readiness."""
         if not self.capturing or self._episode_open or self._episode_finalizing:
             return
+        if not self._head_skip_release():
+            self._head_skip["skipped"] += 1
+            return
         self._flush_deferred_capture_meta()
         try:
             self._recorder.start()
@@ -1238,9 +1291,160 @@ class BaseEnv:
             self._episode_finalizing = self._recorder.settling
             self._recorder_error_seen = getattr(self._recorder, "error", None)
             self.last_error = f"recording failed to start: {exc}"
+            with self._head_skip_lock:
+                self._head_skip = None
+            raise
+        self._episode_open = True
+        try:
+            with self._head_skip_lock:
+                if self._head_skip is not None:
+                    admission = self._recorder.admission()
+                    for stream, count in self._head_skip["dropped"].items():
+                        for _ in range(count):
+                            self._recorder.record_source_drop(stream, admission=admission)
+                    for event in self._head_skip["pending"]["state"]:
+                        self._recorder.publish_state(event, admission=admission)
+                    for name in self.robot.IMAGE_NAMES:
+                        for event in self._head_skip["pending"][f"image:{name}"]:
+                            self._recorder.publish_image(event, name=name, admission=admission)
+                    self._head_skip["released_admission"] = admission
+                    self._head_skip = None
+        except Exception as exc:
+            with self._head_skip_lock:
+                self._head_skip = None
+            self.capturing = False
+            self.last_error = f"recording head skip replay failed: {type(exc).__name__}: {exc}"
+            self._cancel_capture()
             raise
         self._recorder_error_seen = None
-        self._episode_open = True
+
+    def _arm_head_skip(self) -> None:
+        """采集开始时，以最近一次有效主手读数武装遥操作首段静止帧闸门。"""
+        with self._head_skip_lock:
+            self._head_skip = None
+        if not self._head_skip_cfg["enabled"]:
+            return
+        sample = self.robot.teleop_master_sample()
+        if sample is None:
+            return
+        joints, gripper = sample
+        with self._head_skip_lock:
+            self._head_skip = {
+                "ref_joints": np.asarray(joints, dtype=np.float64).copy(),
+                "ref_gripper": np.asarray(gripper, dtype=np.float64).copy(),
+                "skipped": 0,
+                "motion_seen": False,
+                "dropped": {stream: 0 for stream in self._recorder.capacities},
+                "pending": {
+                    "state": [],
+                    **{f"image:{name}": [] for name in self.robot.IMAGE_NAMES},
+                },
+            }
+        debug_print(
+            self.robot.name,
+            "capture head skip armed; waiting for master motion "
+            f"(joint_eps={self._head_skip_cfg['joint_eps']}, gripper_eps={self._head_skip_cfg['gripper_eps']})",
+            "INFO",
+        )
+
+    def _head_skip_release(self) -> bool:
+        """主手发生有效移动或遥操作关闭时释放闸门。"""
+        state = self._head_skip
+        if state is None:
+            return True
+        if not self.robot.teleop_enabled:
+            self._release_head_skip(state, "teleop disabled")
+            return True
+        if state["motion_seen"]:
+            self._release_head_skip(state, "master motion")
+            return True
+        sample = self.robot.teleop_master_sample()
+        if sample is None:
+            return False
+        joint_delta, gripper_delta = self._head_skip_delta(state, sample)
+        if joint_delta <= self._head_skip_cfg["joint_eps"] and gripper_delta <= self._head_skip_cfg["gripper_eps"]:
+            return False
+        self._release_head_skip(state, f"motion joint={joint_delta:.3f}, gripper={gripper_delta:.3f}")
+        return True
+
+    @staticmethod
+    def _head_skip_delta(state: dict, sample: tuple) -> tuple[float, float]:
+        joints, gripper = sample
+        joint_delta = float(np.max(np.abs(np.asarray(joints, dtype=np.float64) - state["ref_joints"])))
+        gripper_delta = float(np.max(np.abs(np.asarray(gripper, dtype=np.float64) - state["ref_gripper"])))
+        return joint_delta, gripper_delta
+
+    def _head_skip_motion_seen(self, gate: dict) -> bool:
+        if gate["motion_seen"] or not self.robot.teleop_enabled:
+            gate["motion_seen"] = True
+            return True
+        sample = self.robot.teleop_master_sample()
+        if sample is None:
+            return False
+        joint_delta, gripper_delta = self._head_skip_delta(gate, sample)
+        gate["motion_seen"] = (
+            joint_delta > self._head_skip_cfg["joint_eps"] or gripper_delta > self._head_skip_cfg["gripper_eps"]
+        )
+        return gate["motion_seen"]
+
+    def _buffer_head_skip_event(self, stream: str, event: dict, *, sampled_gate: dict | None) -> bool:
+        """Preserve events from first detected motion until recorder admission opens."""
+        with self._head_skip_lock:
+            gate = self._head_skip
+            if gate is None:
+                return False
+            if gate is not sampled_gate:
+                return True  # The event was sampled before this gate was armed.
+            if not gate["motion_seen"]:
+                if stream != "state" and self.robot.teleop_enabled:
+                    return True
+                if not self._head_skip_motion_seen(gate):
+                    return True
+            pending = gate["pending"][stream]
+            capacity = self._recorder.capacities[stream]
+            if len(pending) >= capacity:
+                gate["dropped"][stream] += 1
+                if capacity == 1:
+                    return True
+                del pending[1]  # Keep the first motion event and the most recent events.
+            pending.append(event)
+            return True
+
+    def _record_head_skip_source_drop(self, stream: str, *, sampled_gate: dict | None, admission) -> None:
+        """Attribute losses after first motion to the same episode as buffered events."""
+        with self._head_skip_lock:
+            if sampled_gate is not None and self._head_skip is sampled_gate:
+                if not sampled_gate["motion_seen"]:
+                    self._head_skip_motion_seen(sampled_gate)
+                if sampled_gate["motion_seen"]:
+                    sampled_gate["dropped"][stream] += 1
+                return
+        current_admission = admission or (sampled_gate or {}).get("released_admission")
+        self._recorder.record_source_drop(stream, admission=current_admission)
+
+    def _release_head_skip(self, state: dict, reason: str) -> None:
+        with self._head_skip_lock:
+            state["motion_seen"] = True
+        debug_print(
+            self.robot.name,
+            f"capture head skip released ({reason}); skipped {state['skipped']} observation ticks",
+            "INFO",
+        )
+
+    def _finish_head_skip(self, *, cancelled: bool = False) -> None:
+        """结束等待中的空轮次；未打开 recorder，因此不会产生 episode 文件。"""
+        with self._head_skip_lock:
+            state = self._head_skip
+            self._head_skip = None
+        if state is None:
+            return
+        action = "cancelled" if cancelled else "ended"
+        timing = "after the head skip trigger" if state["motion_seen"] else "before master motion"
+        debug_print(
+            self.robot.name,
+            f"capture {action} {timing}; skipped {state['skipped']} observation ticks and wrote no episode",
+            "INFO" if cancelled else "WARNING",
+        )
 
     def _finish_capture_if_needed(self) -> None:
         """封闭已打开 episode 的 admission；writer 在后台排空，不阻塞预览。"""
@@ -1274,6 +1478,7 @@ class BaseEnv:
         if error is None or error == self._recorder_error_seen:
             return False
         self.capturing = False
+        self._finish_head_skip(cancelled=True)
         if self._episode_open:
             self._episode_open = False
             self._episode_finalizing = True

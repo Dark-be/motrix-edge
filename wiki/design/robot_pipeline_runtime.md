@@ -21,7 +21,8 @@ robot-pipeline（仓库根 `robot-pipeline/`，独立 uv 子项目）在 robot s
     后端锁串行化。
 -   **磁盘抖动有明确预算**：队列容量为 `ceil(频率 × buffer_seconds)`；队列满时只丢该流新到事件，
     不阻塞生产者，也不挤占其它相机容量。
--   **不新增 edge 侧契约**：观测键、health 字段继续复用 `motrix_edge.adapter` 的单点定义。
+-   **Edge 契约范围**：观测键、health 字段不变；采集状态新增 `head_skip` 诊断字段，
+    见[遥操作录制的首段静止帧跳过](#遥操作录制的首段静止帧跳过)。
 
 ## 拓扑
 
@@ -93,9 +94,9 @@ recorder 后端必须提供独立的 `collect_state()` / `collect_images()`；�
 `capture_commands`，而 `capturing` 在该拍**开头**统一应用：
 
 -   **同一拍**内 drain 到 `capture start` + `capture end`（`capturing` 先真后假、`_episode_open`
-    从未置位）→ **不产出任何文件**（静默丢弃，连空 episode 都没有）；
+    从未置位）→ **不产出任何文件**（连空 episode 都没有）；
 -   相邻两拍分别生效的 start/end 之间，admission 分别接收状态与各相机 producer 的独立事件，
-    数量由各流频率和实际调度决定，不等同于预览拍数。
+    数量由各流频率和实际调度决定，不等同于预览拍数；遥操作闸门等待期间 admission 保持关闭。
 
 ### 跨队列顺序（有意弱化）
 
@@ -112,6 +113,26 @@ env **不在控制流程内自行启动采集**，故 `capture start`
 与动作的相对顺序不需要强保证。后续若要支持「**在控制流程中启动采集**」（程序化：`capture start`
 后立即下发动作），**必须先解决这个同步点**——可选方向：把采集开关归拢到控制线程消费，或由调用方
 等待开关生效（如 `/v1/capture/start` 同步等生效后再回执）之后才下发动作。
+
+### 遥操作录制的首段静止帧跳过
+
+`capture start` 生效时若遥操作已开启且已有成功主手读数，env 以该拍主手关节与夹爪为基准武装
+运动闸门。在 `max|Δ关节|` 与 `max|Δ夹爪|` 均未超过
+`collector.skip_until_motion.joint_eps` / `gripper_eps` 之前，recorder admission 保持关闭，
+因此 state 与所有相机流都不入队、collector 也不创建 episode。主手有效读数越过阈值时锁存触发，
+暂存随后到来的状态与相机帧；观测线程打开 recorder 后先送入暂存事件，避免两线程拍频差丢失动作起点。
+暂存量按各流录制队列容量封顶；超出时保留首个移动事件与最近事件，并计入源头丢帧。
+首次运动后、admission 打开前的采样失败也随暂存事件计入该轮丢帧。
+本轮后续数据不再做静止过滤。
+在途采样的 admission 交接遵循 [Episode 归属](#episode-归属)。
+
+-   运动依据复用控制线程最近一次通过校验的主手读数；观测线程不额外访问硬件；
+-   非遥操作录制、功能显式关闭或采集开始时尚无有效主手读数时，首拍立即打开 recorder；
+-   等待期间遥操作关闭时立即解锁，避免 rollout 录制永久空等；
+-   等待期间收到 end / cancel 或进程停机时不打开 collector，因此不产生空 MCAP / JSON；
+-   每轮 start 重新取基准；`GET /v1/capture/status.head_skip` 在等待时返回
+    `{"skipped": n}`（统计等待过的观测拍），
+    否则为 `null`。上一轮 writer 收尾期间不计数。
 
 ## 观测组装（单点定义在 BaseRobot）
 
@@ -285,6 +306,8 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
 多频 state 与逐相机 producer 在开始一次采样尝试、访问硬件之前，从 recorder 取得当前 episode 的
 admission 身份；空闲时取得空身份。成功事件、读取失败和组装失败都带该身份提交。recorder 在锁内为
 每轮生成独立身份，并在事件深拷贝前后及源头错误入账时校验；硬件读取、组装和深拷贝不持 recorder 锁。
+首段静止帧跳过时，闸门武装期间开始的在途采样若先前取得空身份，可在闸门释放后改用该轮的 `released_admission`
+提交；旧 episode 身份仍不可跨轮使用。
 旧轮封闭后才返回的结果直接拒收，不进入新轮，也不回写已完成产物。封闭时仍在途、尚未提交的尝试
 不计入旧轮 `dropped` / `data_loss`；这些字段只描述封闭前提交给 recorder 的事件（包括拒收和
 拷贝失败）及已上报的源头错误，不能据此推断所有采样尝试均已统计。

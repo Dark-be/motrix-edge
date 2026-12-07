@@ -78,7 +78,7 @@ def capture_raw(node):
 
 
 def capture_status(node) -> dict | None:
-    """机器人进程采集状态（运行位、元信息与 recorder 诊断）；未缓存 → None。
+    """机器人进程采集状态（运行位、元信息、首段跳过进度与 recorder 诊断）；未缓存 → None。
 
     ``meta`` 是机器人进程的系统与业务元信息快照；采集员 / 任务名等由 ``capture sync``
     同步。本访问器只序列化两个快照共享的运行字段；``/v1/captures`` 另行补充
@@ -90,5 +90,6 @@ def capture_status(node) -> dict | None:
     return {
         "running": bool(getattr(raw, "running", False)),
         "meta": dict(getattr(raw, "meta", {}) or {}),
+        "head_skip": dict(head_skip) if isinstance((head_skip := getattr(raw, "head_skip", None)), dict) else None,
         "recording": dict(getattr(raw, "recording", {}) or {}),
     }

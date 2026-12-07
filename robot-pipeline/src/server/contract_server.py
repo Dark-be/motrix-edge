@@ -68,6 +68,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_DATA_DIR,
     FIELD_DETAIL,
     FIELD_ENDPOINT,
+    FIELD_HEAD_SKIP,
     FIELD_MEASURED_HZ,
     FIELD_META,
     FIELD_NAME,
@@ -517,14 +518,14 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 采集（episode）
     @app.post(PATH_CAPTURE_START)
     def capture_start():
-        """开始一轮采集：env 开启 recorder admission。"""
+        """请求开始一轮采集；遥操作闸门等待主手移动期间保持 recorder admission 关闭。"""
         _require_ready()
         env.robot_capture_start()
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
 
     @app.post(PATH_CAPTURE_END)
     def capture_end():
-        """结束一轮采集（episode 结束）：env 置 capturing=False，保存为一条 episode。"""
+        """请求结束一轮采集；已打开的 episode 排空并保存，运动闸门尚未释放时不产出文件。"""
         _require_ready()
         env.robot_capture_end()
         return {FIELD_STATUS: VALUE_STATUS_ACCEPTED}
@@ -552,12 +553,13 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
     # ---------------------------------------------------------------- 采集状态
     @app.get(PATH_CAPTURE_STATUS)
     def capture_status():
-        """按 HTTP 契约返回运行位、元信息、数据目录与 recorder 诊断。"""
+        """按 HTTP 契约返回运行位、元信息、数据目录、首段跳过进度与 recorder 诊断。"""
         cs = env.capture_status()
         return {
             FIELD_RUNNING: bool(cs.get("running")),
             FIELD_META: cs.get("meta") or {},
             FIELD_DATA_DIR: cs.get("data_dir"),
+            FIELD_HEAD_SKIP: cs.get(FIELD_HEAD_SKIP),
             FIELD_RECORDING: cs.get(FIELD_RECORDING) or {},
         }
 

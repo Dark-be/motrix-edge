@@ -314,6 +314,10 @@ collector:
     save_dir: ./data/dual_piper # dual_piper 三路多频采集数据保存目录
     image_format: jpeg # 输入侧兼容字段（raw 也照收）；MCAP 落盘恒为 jpeg
     jpeg_quality: 90 # JPEG 编码质量（1..100）；由 recorder writer 真正传入编码器
+    skip_until_motion:
+        enabled: true # 遥操作录制时跳过主手尚未移动的片头
+        joint_eps: 0.05 # rad
+        gripper_eps: 0.05 # 归一化开合量
 
 streams:
     enabled: true
@@ -347,8 +351,11 @@ streams:
 -   相机入队内容是 raw RGB；recorder writer 按 `jpeg_quality` 编码并串行写 collector，避免在相机
     线程重复编码。
 -   `jpeg_quality` 必须是 1–100 的整数，缺省为 95；已是 JPEG bytes 的兼容输入直接写入、不重复编码。
+-   `collector.skip_until_motion` 缺省开启，`joint_eps` 缺省为 0.05 rad、`gripper_eps` 缺省为
+    0.05（归一化开合量）；行为与状态含义见
+    [遥操作录制的首段静止帧跳过](../wiki/design/robot_pipeline_runtime.md#遥操作录制的首段静止帧跳过)。
 -   采集由 HTTP 异步控制，精确端点与字段见
-    [`http_contract.py`](../src/motrix_edge/adapter/http_contract.py)：开始命令开放一轮，结束命令排空并落盘，
+    [`http_contract.py`](../src/motrix_edge/adapter/http_contract.py)：开始命令开放一轮，已打开 episode 时结束命令排空并落盘，
     取消命令丢弃尚未封闭的当前轮；命令在观测线程生效（≤ 1/`OBS_HZ`），与运动指令
     **跨队列顺序不保证**，见
     [运行时设计](../wiki/design/robot_pipeline_runtime.md)「跨队列顺序（有意弱化）」。

@@ -87,6 +87,7 @@ class _Env:
             "running": True,
             "meta": {"operator": "tester"},
             "data_dir": "/tmp/captures",
+            "head_skip": {"skipped": 3},
             "recording": self.recording,
         }
 
@@ -219,6 +220,7 @@ def test_capture_status_exposes_recorder_diagnostics():
         "running": True,
         "meta": {"operator": "tester"},
         "data_dir": "/tmp/captures",
+        "head_skip": {"skipped": 3},
         "recording": {"phase": "recording", "dropped": {}},
     }
 

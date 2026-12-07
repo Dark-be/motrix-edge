@@ -220,6 +220,9 @@ class BaseRobot:
         self.teleop_master_ref: np.ndarray | None = None  # 主臂锚点读数（delta 模式）
         self.teleop_slave_ref: np.ndarray | None = None  # 从臂锚点位姿（delta 模式，接管瞬间）
         self._teleop_target_error: str | None = None  # 非法主手读数原因（同原因只告警一次）
+        # 控制线程最近一次通过维度 / 有限性校验的主手读数；整对原子替换，观测线程只读，
+        # 用于采集开始后的首段静止帧闸门，不额外访问主手硬件。
+        self._teleop_master_sample: tuple[np.ndarray, np.ndarray] | None = None
         # 逐臂记录最近一次夹爪目标是否越界：scoped 命令只能更新自己的作用域，不能清掉
         # 其他臂仍在持续的裁剪状态。
         self._gripper_target_clipped_arms: set[str] = set()
@@ -984,10 +987,11 @@ class BaseRobot:
         debug_print(self.name, "Teleop anchor captured (delta mode).", "INFO")
 
     def _clear_teleop_anchor(self):
-        """清空增量锚点（开启 / 关闭遥操作时调用；锚点在接管期间固定不变）。"""
+        """清空增量锚点与最近主手读数（开启 / 关闭遥操作时调用）。"""
         self.teleop_master_ref = None
         self.teleop_slave_ref = None
         self._teleop_target_error = None
+        self._teleop_master_sample = None
 
     def _refresh_teleop_target(self, control_state: np.ndarray):
         """本拍遥操作 target 刷新（``step()`` 在遥操作开启时调用；主臂读不到 → 保持原 target）。
@@ -1009,6 +1013,7 @@ class BaseRobot:
                 raise ValueError(
                     f"expected exactly {self.GRIPPER} finite gripper values, got shape {master_gripper.shape}"
                 )
+            self._teleop_master_sample = (master_joint.copy(), master_gripper.copy())
             master_now = self.interleave_state(master_joint, master_gripper)
             self._teleop_target_error = None
             if self.teleop_mode != self.TELEOP_MODE_DELTA:
@@ -1023,6 +1028,15 @@ class BaseRobot:
             if reason != self._teleop_target_error:
                 self._teleop_target_error = reason
                 debug_print(self.name, f"Ignoring invalid teleop target: {reason}", "WARNING")
+
+    def teleop_master_sample(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """返回最近一次成功的主手关节 / 夹爪读数；未启用或尚无有效读数时返回 ``None``。
+
+        样本由控制线程在刷新遥操作目标时更新，采集观测线程只读；调用方不得就地修改数组。
+        """
+        if not self.teleop_enabled:
+            return None
+        return self._teleop_master_sample
 
     def _get_teleop_target(self) -> np.ndarray | None:
         """遥操作关节目标源（主臂 → 从臂；返回 ``JOINT`` 维关节读数）；默认 None。

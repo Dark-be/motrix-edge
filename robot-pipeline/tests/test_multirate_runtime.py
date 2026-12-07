@@ -47,10 +47,11 @@ class _Collector:
         self.images = []
         self.finished = threading.Event()
         self.cancelled = threading.Event()
+        self.start_count = 0
         self.state_layout = None
 
     def start(self):
-        pass
+        self.start_count += 1
 
     def collect_state(self, payload):
         self.states.append(payload)
@@ -161,6 +162,7 @@ class _Robot:
         self.image_counts = {name: 0 for name in self.IMAGE_NAMES}
         self.latest_state = None
         self.recording_only = {}
+        self.master_sample = None
 
     def configure_control_hz(self, value):
         self.control_hz = float(value)
@@ -210,6 +212,9 @@ class _Robot:
 
     def invalidate_motion_state(self):
         self.latest_state = None
+
+    def teleop_master_sample(self):
+        return self.master_sample if self.teleop_enabled else None
 
     def get_observation_frame(self, name):
         self.image_counts[name] += 1
@@ -378,6 +383,457 @@ class _IdleThread:
     @staticmethod
     def is_alive():
         return False
+
+
+_HEAD_SKIP_STREAM_CONFIG = {
+    "enabled": True,
+    "cameras": {
+        "profiles": {
+            name: {"width": 640, "height": 480, "stream_fps": 30, "read_hz": 30} for name in _Robot.IMAGE_NAMES
+        }
+    },
+}
+
+
+def test_capture_skips_idle_head_before_opening_multistream_admission(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(
+        robot,
+        {"type": "act_mcap", "save_dir": str(tmp_path), "skip_until_motion": {"joint_eps": 0.125, "gripper_eps": 0.25}},
+        _HEAD_SKIP_STREAM_CONFIG,
+    )
+
+    env.robot_capture_start()
+    env.step_observe()
+    env.step_observe()
+
+    assert env.capturing is True
+    assert env._recorder.active is False
+    assert collector.start_count == 0
+    assert env.capture_status()["head_skip"] == {"skipped": 2}
+
+    robot.master_sample = (np.array([0.0625, 0.0]), np.array([0.875]))
+    env.step_observe()
+    robot.master_sample = (np.array([0.125, 0.0]), np.array([0.75]))
+    env.step_observe()
+    assert env._recorder.active is False
+    assert env.capture_status()["head_skip"] == {"skipped": 4}
+
+    robot.master_sample = (np.array([0.1875, 0.0]), np.array([0.75]))
+    env.step_observe()
+
+    assert env._recorder.active is True
+    assert collector.start_count == 1
+    assert env.capture_status()["head_skip"] is None
+    admission = env._recorder.admission()
+    assert env._recorder.publish_state({"observations/qpos": [1], "action": [1]}, admission=admission) is True
+    assert env._recorder.publish_image({"observations/images/head": "frame"}, name="head", admission=admission) is True
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(collector.finished.is_set)
+    assert collector.states == [{"observations/qpos": [1], "action": [1]}]
+    assert collector.images == [{"observations/images/head": "frame"}]
+
+
+def test_capture_keeps_first_motion_state_and_camera_frames_before_observe_tick(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    gate = env._head_skip
+    assert env._buffer_head_skip_event("state", {"sample": "idle"}, sampled_gate=gate) is True
+    assert env._buffer_head_skip_event("image:head", {"frame": "idle"}, sampled_gate=gate) is True
+    robot.master_sample = (np.array([0.05, 0.0]), np.ones(1))
+    assert env._buffer_head_skip_event("state", {"sample": "threshold"}, sampled_gate=gate) is True
+    assert gate["pending"]["state"] == []
+    robot.master_sample = (np.array([0.06, 0.0]), np.ones(1))
+    assert env._buffer_head_skip_event("state", {"sample": "first motion"}, sampled_gate=gate) is True
+    assert env._buffer_head_skip_event("image:head", {"frame": "first motion"}, sampled_gate=gate) is True
+    assert collector.start_count == 0
+
+    env.step_observe()
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(collector.finished.is_set)
+    assert collector.states == [{"sample": "first motion"}]
+    assert collector.images == [{"frame": "first motion"}]
+
+
+@pytest.mark.parametrize(
+    ("stream", "prior_motion_event"),
+    [("state", True), ("image:head", True), ("state", False), ("image:head", False)],
+)
+def test_capture_counts_source_failure_after_motion_before_admission(tmp_path, monkeypatch, stream, prior_motion_event):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    gate = env._head_skip
+    robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+    if prior_motion_event:
+        assert env._buffer_head_skip_event("state", robot.sample_state_event(), sampled_gate=gate) is True
+    else:
+        assert gate["motion_seen"] is False
+
+    def fail_sample(*_args):
+        env._running = False
+        raise OSError("sample failed")
+
+    if stream == "state":
+        monkeypatch.setattr(robot, "sample_state_event", fail_sample)
+        env._state_phase = env.HZ - env.STATE_HZ
+        worker = threading.Thread(target=env._control_loop)
+    else:
+        monkeypatch.setattr(robot, "get_observation_frame", fail_sample)
+        worker = threading.Thread(target=env._camera_loop, args=("head", env._camera_profiles["head"]))
+    env._running = True
+    worker.start()
+    worker.join(2)
+    assert worker.is_alive() is False
+    assert gate["motion_seen"] is True
+    assert gate["dropped"][stream] == 1
+
+    env.step_observe()
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(lambda: env._recorder.status()["last_summary"] is not None)
+    assert env._recorder.status()["last_summary"]["dropped"] == {f"{stream}_source_error": 1}
+
+
+def test_capture_latches_master_motion_between_state_and_observe_ticks(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+    samples = iter((np.array([0.1, 0.0]), np.zeros(2)))
+    original_step = robot.step
+
+    def step(**kwargs):
+        robot.master_sample = (next(samples), np.ones(1))
+        original_step(**kwargs)
+
+    monkeypatch.setattr(robot, "step", step)
+    env.robot_capture_start()
+    env.step_observe()
+    env.step_control()
+    env.step_control()
+
+    assert np.array_equal(robot.master_sample[0], np.zeros(2))
+    assert env._head_skip["motion_seen"] is True
+    robot.master_sample = None  # 重新启用遥操作会先清空样本，锁存的运动仍应立即开闸。
+    env.step_observe()
+    assert collector.start_count == 1
+    env._recorder.cancel()
+
+
+@pytest.mark.parametrize("command", ["end", "cancel", "stop"])
+def test_capture_ending_before_motion_writes_no_episode(tmp_path, monkeypatch, command):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    if command == "stop":
+        env.stop()
+    else:
+        (env.robot_capture_end if command == "end" else env.robot_capture_cancel)()
+        env.step_observe()
+
+    assert collector.start_count == 0
+    assert collector.finished.is_set() is False
+    assert env.capture_status()["head_skip"] is None
+
+
+def test_capture_head_skip_rearms_from_new_master_sample(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+    env.robot_capture_end()
+    env.step_observe()
+    env.robot_capture_start()
+    env.step_observe()
+
+    assert collector.start_count == 0
+    assert env.capture_status()["head_skip"] == {"skipped": 1}
+    robot.master_sample = (np.array([0.16, 0.0]), np.ones(1))
+    env.step_observe()
+    assert collector.start_count == 1
+    env._recorder.cancel()
+
+
+def test_end_then_start_in_one_observe_tick_rearms_new_episode(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    assert env._episode_open is True
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env.robot_capture_end()
+    env.robot_capture_start()
+    env.step_observe()
+
+    assert env._episode_open is False
+    # The previous writer may finish within this tick, allowing one wait tick for the new gate.
+    assert env.capture_status()["head_skip"] == {"skipped": 0 if env._episode_finalizing else 1}
+    assert collector.start_count == 1
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(collector.finished.is_set)
+    assert collector.start_count == 1
+
+
+@pytest.mark.parametrize(
+    ("teleop_enabled", "head_skip_config"),
+    [
+        (True, {"enabled": False}),
+        (False, {}),
+        (True, {}),
+    ],
+)
+def test_capture_head_skip_is_bypassed_when_not_applicable(tmp_path, monkeypatch, teleop_enabled, head_skip_config):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = teleop_enabled
+    robot.master_sample = None if teleop_enabled and head_skip_config == {} else (np.zeros(2), np.ones(1))
+    env = BaseEnv(
+        robot,
+        {
+            "type": "act_mcap",
+            "save_dir": str(tmp_path),
+            "skip_until_motion": head_skip_config,
+        },
+        _HEAD_SKIP_STREAM_CONFIG,
+    )
+
+    env.robot_capture_start()
+    env.step_observe()
+
+    assert env._recorder.active is True
+    assert collector.start_count == 1
+    assert env.last_error is None
+    env._recorder.cancel()
+
+
+@pytest.mark.parametrize("release", ["gripper", "teleop_off"])
+def test_capture_head_skip_releases_for_gripper_motion_or_teleop_off(tmp_path, monkeypatch, release):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+
+    env.robot_capture_start()
+    env.step_observe()
+    assert env._recorder.active is False
+
+    if release == "gripper":
+        robot.master_sample = (np.zeros(2), np.array([0.9]))
+    else:
+        robot.teleop_enabled = False
+        gate = env._head_skip
+        assert env._buffer_head_skip_event("state", {"sample": "after teleop"}, sampled_gate=gate) is True
+        assert env._buffer_head_skip_event("image:head", {"frame": "after teleop"}, sampled_gate=gate) is True
+    env.step_observe()
+
+    assert env._recorder.active is True
+    assert env.capture_status()["head_skip"] is None
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(collector.finished.is_set)
+    if release == "teleop_off":
+        assert collector.states == [{"sample": "after teleop"}]
+        assert collector.images == [{"frame": "after teleop"}]
+
+
+def test_multirate_workers_replay_first_motion_events(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+    pause_observe = threading.Event()
+    observe_paused = threading.Event()
+    resume_observe = threading.Event()
+    start_capture = env._start_capture_if_needed
+
+    def paused_start_capture():
+        if pause_observe.is_set():
+            observe_paused.set()
+            assert resume_observe.wait(5)
+        start_capture()
+
+    monkeypatch.setattr(env, "_start_capture_if_needed", paused_start_capture)
+
+    def pending_motion_events():
+        with env._head_skip_lock:
+            gate = env._head_skip
+            return gate is not None and all(gate["pending"][stream] for stream in gate["pending"])
+
+    env.start()
+    try:
+        _wait_until(lambda: env.health()["ready"])
+        env.robot_capture_start()
+        _wait_until(lambda: env.capture_status()["head_skip"] is not None)
+        assert collector.start_count == 0
+        pause_observe.set()
+        _wait_until(observe_paused.is_set)
+        robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+        _wait_until(pending_motion_events)
+        with env._head_skip_lock:
+            expected_state = env._head_skip["pending"]["state"][0]
+            expected_images = {name: env._head_skip["pending"][f"image:{name}"][0] for name in robot.IMAGE_NAMES}
+        resume_observe.set()
+        _wait_until(lambda: env._recorder.active)
+        _wait_until(lambda: bool(collector.states) and bool(collector.images))
+        env.robot_capture_end()
+        _wait_until(collector.finished.is_set)
+    finally:
+        resume_observe.set()
+        env.stop()
+
+    assert collector.start_count == 1
+    assert collector.states[0] == expected_state
+    for expected_image in expected_images.values():
+        assert expected_image in collector.images
+
+
+@pytest.mark.parametrize("stream", ["state", "image:head"])
+def test_head_skip_publishes_event_sampled_while_gate_opens(tmp_path, monkeypatch, stream):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+    env.robot_capture_start()
+    env.step_observe()
+    sampled = threading.Event()
+    resume = threading.Event()
+
+    if stream == "state":
+        original_sample = robot.sample_state_event
+
+        def paused_sample():
+            sampled.set()
+            assert resume.wait(2)
+            return original_sample()
+
+        monkeypatch.setattr(robot, "sample_state_event", paused_sample)
+        env._state_phase = env.HZ - env.STATE_HZ
+        worker = threading.Thread(target=env._control_loop)
+    else:
+        original_frame = robot.get_observation_frame
+
+        def paused_frame(name):
+            sampled.set()
+            assert resume.wait(2)
+            return original_frame(name)
+
+        monkeypatch.setattr(robot, "get_observation_frame", paused_frame)
+        worker = threading.Thread(target=env._camera_loop, args=("head", env._camera_profiles["head"]))
+
+    env._running = True
+    worker.start()
+    try:
+        _wait_until(sampled.is_set)
+        robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+        env.step_observe()
+        assert env._recorder.active is True
+    finally:
+        env._running = False
+        resume.set()
+        worker.join(2)
+
+    assert worker.is_alive() is False
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(collector.finished.is_set)
+    if stream == "state":
+        assert collector.states == [robot.latest_state]
+    else:
+        assert len(collector.images) == 1
+        assert collector.images[0]["observations/images/head"] == "head-1"
+
+
+def test_head_skip_replay_failure_cancels_open_episode(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, _HEAD_SKIP_STREAM_CONFIG)
+    env.robot_capture_start()
+    env.step_observe()
+    robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+    env._buffer_head_skip_event("state", {"sample": "first motion"}, sampled_gate=env._head_skip)
+
+    def fail_publish(_event, *, admission):
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(env._recorder, "publish_state", fail_publish)
+
+    with pytest.raises(OSError, match="copy failed"):
+        env.step_observe()
+
+    _wait_until(collector.cancelled.is_set)
+    assert env.capturing is False
+    assert env._episode_open is False
+    assert env.capture_status()["head_skip"] is None
+    assert env.last_error == "recording head skip replay failed: OSError: copy failed"
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ([], "must be a mapping"),
+        ({"enabled": "yes"}, "enabled must be a boolean"),
+        ({"joint_eps": 0}, "joint_eps must be a positive number"),
+        ({"gripper_eps": float("nan")}, "gripper_eps must be a positive number"),
+        ({"unexpected": 1}, "contains unknown keys"),
+    ],
+)
+def test_capture_head_skip_config_fails_fast(tmp_path, monkeypatch, config, message):
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: _Collector(tmp_path))
+
+    with pytest.raises(ValueError, match=message):
+        BaseEnv(
+            _Robot(),
+            {"type": "act_mcap", "save_dir": str(tmp_path), "skip_until_motion": config},
+        )
 
 
 @pytest.mark.parametrize("motor_enabled", [False, True])

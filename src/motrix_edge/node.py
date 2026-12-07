@@ -207,7 +207,7 @@ class EdgeNode:
         # adapter.health() 缓存（含 robot 名义/实测控制频率）：由 _check_adapter_alive 周期刷新，
         # server /v1/captures|infers 只读缓存，**不因前端轮询而实时请求 SDK**。
         self.adapter_health = None
-        # 采集状态缓存（adapter.capture_status()）：运行位 + 元信息 + 数据目录 + recorder 诊断；
+        # 采集状态缓存（adapter.capture_status()）；
         # 主循环（READY / ACTIVE）周期刷新，server /v1/captures 只读缓存。
         self._capture_status = None
         # 采集元信息选项存储（config/capture.yml）：capture meta 配置命令读写；缺省用
@@ -226,7 +226,6 @@ class EdgeNode:
     def capture_status(self):
         """采集状态缓存（adapter.capture_status()；主循环周期刷新，server 只读）。
 
-        含运行位（进程是否正在采集）+ 采集员 / 任务名等元信息 + 数据目录。
         Edge 主循环在 READY / ACTIVE 期间自行周期查询并缓存（**不限采集会话**），前端
         轮询 /v1/captures 只读本缓存——edge 运行不依赖前端。
         """
@@ -959,7 +958,7 @@ class EdgeNode:
     def _refresh_capture_status(self) -> None:
         """周期查询采集状态并缓存（READY / ACTIVE 期间，与 health 同节奏）。
 
-        ``capture_status()`` 返回运行位、元信息、数据目录与 recorder 诊断；查询 / 缓存语义与
+        ``capture_status()`` 返回采集状态；查询 / 缓存语义与
         ``health`` 一致（edge 自行查询，不依赖前端轮询，
         也不限于采集会话——未进会话时同样能看到进程状态）。
         """

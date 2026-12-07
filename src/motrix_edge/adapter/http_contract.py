@@ -31,7 +31,7 @@
 | POST | ``/v1/rollout``          | ``{action, layout?, arms?}`` | ``{status}``                                   |
 | POST | ``/v1/teleop``           | ``{enabled, mode?}``   | ``{status}``                                   |
 | POST | ``/v1/safe_stop``        | —                      | ``{status}``                                   |
-| GET  | ``/v1/capture/status``   | —                      | 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断） |
+| GET  | ``/v1/capture/status``   | —                      | 采集状态（字段见下文）                       |
 | POST | ``/v1/capture/sync``     | ``{meta}``             | ``{status}``                                   |
 | POST | ``/v1/capture/start``    | —                      | ``{status}``                                   |
 | POST | ``/v1/capture/end``      | —                      | ``{status}``                                   |
@@ -46,7 +46,8 @@
   ``read_hz``（应用读取目标）、``measured_hz``（成功读取实测）、``last_sample_age_s`` 与
   ``error``。未产生完整样本间隔时实测值为 ``null``；``camera_errors`` 保留错误索引视图。
 - ``/v1/capture/status`` 响应字段：``running``（进程是否正在采集）/ ``meta``（系统与业务元信息
-  快照）/ ``data_dir`` / ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
+  快照）/ ``data_dir`` / ``head_skip``（遥操作录制等待主手移动的进度）/
+  ``recording``（逐流队列、accepted/dropped、错误与上轮摘要）
   ——**合并**了原 ``/v1/data_status``（已删除，避免两处状态不一致）；数据文件列表不在本端点：数据的扫描 / 选择 / 打包见
   [上传会话（UploadSession）](../../../wiki/design/motrix_edge_upload_session.md)。
 - capture status 的 ``recording`` 是 recorder **诊断对象**；它不同于 ``/v1/infers`` 顶层及命令
@@ -86,7 +87,7 @@ PATH_EXECUTE = "/v1/execute"  # 直接下发 raw 动作
 PATH_ROLLOUT = "/v1/rollout"  # 推理闭环：模型 action（按 layout / arms 下发）
 PATH_TELEOP = "/v1/teleop"  # 设置遥操作（enabled=true 遥操作 / false 程控；mode 可选）
 PATH_SAFE_STOP = "/v1/safe_stop"  # 安全停止（软停：停发指令并保持位姿，不断电）
-PATH_CAPTURE_STATUS = "/v1/capture/status"  # 采集状态（运行位 / 元信息 / 数据目录 / recorder 诊断）
+PATH_CAPTURE_STATUS = "/v1/capture/status"  # 采集状态
 PATH_CAPTURE_SYNC = "/v1/capture/sync"  # 同步采集元信息到进程（保存数据时附加）
 PATH_CAPTURE_START = "/v1/capture/start"  # 开始一轮采集（episode 开始）
 PATH_CAPTURE_END = "/v1/capture/end"  # 结束一轮采集（episode 结束）
@@ -101,6 +102,7 @@ FIELD_STATE_ARMS = "state_arms"  # robot：物理臂序（arms 缺省时的块�
 FIELD_TELEOP_ENABLED = "enabled"  # teleop：是否启用遥操作（bool）
 FIELD_TELEOP_MODE = "mode"  # teleop：遥操作映射模式（absolute | delta；缺省 absolute）
 FIELD_DATA_DIR = "data_dir"  # capture status：数据目录（SDK 进程自维护；edge 只收集 / 上传）
+FIELD_HEAD_SKIP = "head_skip"  # capture status：首段静止帧等待进度（{"skipped": n}；null = 未等待）
 FIELD_META = "meta"  # capture sync：采集元信息（dict，保存数据时附加）
 FIELD_RECORDING = "recording"  # capture status：writer 阶段、逐流队列、丢帧与错误诊断
 
@@ -153,6 +155,7 @@ __all__ = [
     "FIELD_CONTROL_HZ",
     "FIELD_CONTROLLERS",
     "FIELD_DATA_DIR",
+    "FIELD_HEAD_SKIP",
     "FIELD_LAYOUT",
     "FIELD_DETAIL",
     "FIELD_ENDPOINT",
