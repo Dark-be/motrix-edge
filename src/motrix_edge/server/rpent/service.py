@@ -26,7 +26,7 @@ import time
 import uuid
 from collections import OrderedDict
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 import numpy as np
@@ -34,10 +34,12 @@ import numpy as np
 from motrix_edge.adapter.base import (
     CAMERA_PREFIX,
     KEY_ACTION,
+    KEY_JOINT_TARGET,
     KEY_POSE,
     KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
+    RobotAdapter,
 )
 from motrix_edge.adapter.http_contract import VALUE_LAYOUT_SEPARATOR
 from motrix_edge.command import SOURCE_RPENT, CommandError
@@ -69,7 +71,7 @@ from .layout import (
     rpy_to_matrix,
 )
 from .node_view import EdgeNodeView
-from .settle import MotionSample, SettleConfig, unreached, wait_for_reached
+from .settle import GroupMotionSample, MotionSample, SettleConfig, unreached, wait_for_group_reached, wait_for_reached
 
 
 class _MotionIncomplete(Exception):
@@ -82,6 +84,7 @@ _motion_config: ContextVar[SettleConfig | None] = ContextVar("rpent_motion_confi
 _frame_baseline: ContextVar[int | None] = ContextVar("rpent_frame_baseline", default=None)
 #: 无版本缓存（测试替身 / 旧缓存）时的采样序号，保证每次 ``latest()`` 都被视为新样本。
 _sample_seq: ContextVar[int] = ContextVar("rpent_sample_seq", default=0)
+_applied_revision: ContextVar[int | None] = ContextVar("rpent_applied_revision", default=None)
 
 #: 观测来源：**基座**取目标（写原语的「发到哪」），**到位判定 / 状态回报**取实测（「到了没」）。
 SOURCE_TARGET = "target"
@@ -90,7 +93,7 @@ SOURCE_MEASURED = "measured"
 #: ``source`` → 该来源下 ``joint`` / ``pose`` **值段**的观测键。
 #: qpos / action 本身是每臂「值 + 夹爪」交错；pose 只含位姿。
 _VALUE_KEYS: dict[str, tuple[str, str]] = {
-    SOURCE_TARGET: (KEY_ACTION, KEY_POSE_TARGET),
+    SOURCE_TARGET: (KEY_JOINT_TARGET, KEY_POSE_TARGET),
     SOURCE_MEASURED: (KEY_QPOS, KEY_POSE),
 }
 
@@ -210,6 +213,7 @@ class RpentService:
             "env.recover_joint_posture": self._recover_joint_posture,
             "env.step": self._step,
             "env.chunk_step": self._chunk_step,
+            "env.rollout_actions": self._rollout_actions,
             "env.get_command_result": self._get_command_result,
         }
         # command_id → 终态回执：网络超时后 RPent 用 ``env.get_command_result`` 对账；
@@ -218,6 +222,8 @@ class RpentService:
         self._command_lock = threading.Lock()
         self._commands_in_flight: set[str] = set()
         self._command_result_limit = 256
+        self._local_motion_lock = threading.Lock()
+        self._local_motion_revision = 0
 
     # ---- 入口 ---------------------------------------------------------------
 
@@ -257,6 +263,7 @@ class RpentService:
         config_token = _motion_config.set(config)
         baseline_token = _frame_baseline.set(None)
         seq_token = _sample_seq.set(0)
+        revision_token = _applied_revision.set(None)
         try:
             try:
                 try:
@@ -296,6 +303,7 @@ class RpentService:
             _motion_config.reset(config_token)
             _frame_baseline.reset(baseline_token)
             _sample_seq.reset(seq_token)
+            _applied_revision.reset(revision_token)
 
     # ---- command_id 回执 / 对账 ---------------------------------------------
 
@@ -448,6 +456,14 @@ class RpentService:
             "action_dim": qpos_stride * len(arms),
             "action_space": ActionSpace.JOINT.value,
             "action_spaces": [space_value(space) for space in view.action_spaces],
+            "action_group": {
+                "method": "env.rollout_actions",
+                "executor_prefix": "arm/",
+                "atomic_target_commit": True,
+                "waits_for_arrival": self._settle_config.enabled,
+                "supported": view.adapter is not None
+                and type(view.adapter).rollout_actions is not RobotAdapter.rollout_actions,
+            },
             "action_dim_per_arm": qpos_stride,
             "cartesian_dim_per_arm": CARTESIAN_QPOS_DIM_PER_ARM,
             "pose_dim_per_arm": pose_dim,
@@ -463,6 +479,8 @@ class RpentService:
             # ``env.get_observation`` 返回的键（相机按名展开）；``qpos`` = 状态向量、``action`` = 目标向量
             "observation_keys": ["states", "qpos", "gripper", "pose", "action", "raw_camera_frames", "images"],
             "call_endpoint": "/call",
+            # 末端（工具）系的轴命名（``space`` 已删：增量**只**有末端系语义）/ ``look_at`` 的指向轴
+            # 都是**装配事实**，由本字段自描述（RPent 侧不要写死），现场可改 ``server.rpent.ego_axes``。
             "set_joint_positions": {
                 "unit": "rad",
                 "joint_dim_per_arm": view.value_dim(ActionSpace.JOINT),
@@ -620,6 +638,7 @@ class RpentService:
             "pose": pose,
             "arms": self._view.arms,
             "action": as_float_array(frame.get(KEY_ACTION)),
+            "joint_target": as_float_array(frame.get(KEY_JOINT_TARGET)),
             "image_source": source,
             "robot_state": {
                 "qpos": qpos,
@@ -747,21 +766,14 @@ class RpentService:
         if self._dry_run:
             return {"ok": True, "state": "dry_run", "states": states, **self._dry_run_receipt()}
         adapter = self._view.require_adapter()
-        command_id = uuid.uuid4().hex
-        receipt = {"command_id": command_id, "execution_status": "unconfirmed"}
-        _motion_receipt.set(receipt)
-        try:
-            adapter.reset()
-        except Exception as exc:
-            receipt.update(error=str(exc))
-            raise _MotionIncomplete(f"reset dispatch failed: {exc}") from exc
+        self._dispatch_target(lambda: adapter.reset() or True)
         config = _motion_config.get() or self._settle_config
         arms = self._view.arms
         # reset 已同步应用（HTTP 200 = 控制线程已设置 home 目标）：只认下发后的新鲜目标，
         # 不拿复位前那一帧当结果；目标由机器人配置决定（Edge 不假设 HOME 常量等于 init_joint）。
-        self._mark_frame_baseline()
         reference = self._confirmed_target(ActionSpace.JOINT, config)
-        receipt["execution_status"] = "applied"
+        if self._motion_interrupted():
+            return {"ok": True, "state": "ready", "states": states, "reached": False, "interrupted": True}
         indices = self._arm_indices(None, arms)
         # 只有复位**真的改了夹爪目标**才把开合度纳入到位判定：夹着物体时实测永远匹配不上
         # init_gripper，把「夹爪没张开」当成「关节没回 home」会白等一个停滞窗口。
@@ -954,7 +966,12 @@ class RpentService:
             return error, None, error
 
         return (
-            wait_for_reached(lambda: self._motion_sample(errors), space=ActionSpace.JOINT, config=config)
+            wait_for_reached(
+                lambda: self._motion_sample(errors),
+                space=ActionSpace.JOINT,
+                config=config,
+                interrupted=self._motion_interrupted,
+            )
             if config.enabled
             else unreached("settle disabled")
         )
@@ -998,6 +1015,8 @@ class RpentService:
         action = vector.reshape(count, stride)[:, :width].reshape(-1)
         reply["sent"] = self._dispatch_motion(action, layout=ActionSpace.JOINT_DELTA.value, arms=list(arms) or None)
         reference = self._confirmed_target(ActionSpace.JOINT, config)
+        if self._motion_interrupted():
+            return {**reply, "reached": False, "interrupted": True}
         if reference is None:
             return {**reply, **unreached("robot publishes no joint target action", no_joint_target=True)}
         flags = {}
@@ -1005,7 +1024,7 @@ class RpentService:
             flags["base_changed"] = True
 
         arrival = self._wait_joint_target(reference, slots, config)
-        return {**reply, "target": reference, "target_source": "action", **flags, **arrival}
+        return {**reply, "target": reference, "target_source": "joint_target", **flags, **arrival}
 
     def _object_position_timeout(self) -> float:
         """多帧查询等待上限：显式配置优先，否则按 Edge 观测缓存刷新周期推导。"""
@@ -1160,6 +1179,99 @@ class RpentService:
             "action_space": space.value,
         }
 
+    def _rollout_actions(self, actions: Any = None, settle: Any = None) -> dict:
+        """原子下发异构动作组；从同一批新观测判断所有 executor 到位。"""
+        adapter = self._view.require_adapter()
+        try:
+            normalized = adapter._normalize_action_group(actions, "rollout")
+        except ValueError as exc:
+            raise RpentError(str(exc), kind="argument") from exc
+        reply = {"ok": True, "actions": normalized}
+        if self._dry_run:
+            return {**reply, **self._dry_run_receipt()}
+        self._dispatch_action_group(normalized)
+        config = self._settle_config.with_override(settle)
+        if not config.enabled:
+            return {**reply, "sent": True, **unreached("settle disabled")}
+        targets = self._group_target_reference(normalized, config)
+        if self._motion_interrupted():
+            return {**reply, "sent": True, "reached": False, "interrupted": True}
+        if targets is None:
+            return {**reply, "sent": True, **unreached("applied action group targets unavailable")}
+        return {
+            **reply,
+            "sent": True,
+            **wait_for_group_reached(
+                lambda: self._group_motion_sample(targets),
+                config=config,
+                interrupted=self._motion_interrupted,
+            ),
+        }
+
+    def _group_target_reference(self, actions: list[dict], config: SettleConfig) -> dict | None:
+        """Read every selected arm's final target from one post-commit frame."""
+        deadline = time.monotonic() + config.target_wait_s
+        snapshot = None
+        while snapshot is None:
+            if self._motion_interrupted():
+                return None
+            snapshot = self._confirmed_snapshot()
+            if snapshot is None and time.monotonic() >= deadline:
+                raise _MotionIncomplete("fresh applied-command target unavailable")
+        frame = snapshot["observation"]
+        arms = self._view.arms
+        adapter = self._view.require_adapter()
+        joint = self._qpos(ActionSpace.JOINT, frame=frame, source=SOURCE_TARGET)
+        pose = self._qpos(ActionSpace.POSE, frame=frame, source=SOURCE_TARGET)
+        gripper = self._gripper_slots(frame, max(len(arms), 1), source=SOURCE_TARGET)
+        targets = {}
+        for action in actions:
+            executor = action["executor"]
+            arm = executor.removeprefix("arm/")
+            segments = {kind for kind, _dim in adapter.parse_layout(action["layout"])}
+            space = (
+                ActionSpace.POSE
+                if segments & {ActionSpace.POSE.value, ActionSpace.POSE_DELTA.value}
+                else ActionSpace.JOINT
+                if segments & {ActionSpace.JOINT.value, ActionSpace.JOINT_DELTA.value}
+                else ActionSpace.GRIPPER
+            )
+            target = pose if space is ActionSpace.POSE else joint
+            if (
+                target is None
+                or not np.all(np.isfinite(target))
+                or (ActionSpace.GRIPPER.value in segments and (gripper is None or not np.all(np.isfinite(gripper))))
+            ):
+                return None
+            targets[executor] = (space, arms.index(arm), target, ActionSpace.GRIPPER.value in segments, gripper)
+        return targets
+
+    def _group_motion_sample(self, targets: dict) -> GroupMotionSample | None:
+        snapshot = self._confirmed_snapshot()
+        if snapshot is None:
+            return None
+        frame = snapshot["observation"]
+        seq = snapshot["sample_seq"]
+        gripper = self._gripper_slots(frame, max(len(self._view.arms), 1))
+        motions = {}
+        for executor, (space, index, target, with_gripper, wanted_gripper) in targets.items():
+            if space is ActionSpace.GRIPPER:
+                if gripper is None or not np.isfinite(gripper[index]):
+                    return None
+                error = float(abs(gripper[index] - wanted_gripper[index]))
+                errors = (error, None, error)
+            else:
+                errors = self._settle_errors(target, [index], space, frame=frame)
+                if errors is None:
+                    return None
+            opening_error = None
+            if with_gripper and space is not ActionSpace.GRIPPER:
+                if gripper is None or not np.isfinite(gripper[index]):
+                    return None
+                opening_error = float(abs(gripper[index] - wanted_gripper[index]))
+            motions[executor] = (space, MotionSample(errors, seq, snapshot["sample_age_s"], opening_error))
+        return GroupMotionSample(motions, seq, snapshot["sample_age_s"])
+
     # ---- 控制内部 -----------------------------------------------------------
 
     def _pose_delta(
@@ -1240,6 +1352,8 @@ class RpentService:
         """Use the target sampled after this exact command was applied, including zero deltas."""
         config = self._settle_config.with_override(override)
         current = self._confirmed_target(ActionSpace.POSE, config)
+        if self._motion_interrupted():
+            return None, {"reached": False, "interrupted": True, "reason": "motion interrupted by a newer Edge command"}
         if current is None:
             return None, {"no_pose_target": True, "reason": "robot publishes no observations/pose_target"}
         flags = {}
@@ -1326,6 +1440,7 @@ class RpentService:
             ),
             space=space,
             config=config,
+            interrupted=self._motion_interrupted,
         )
 
     def _settle_errors(
@@ -1417,7 +1532,6 @@ class RpentService:
                 "dry_run is enabled: this path would send a real action (refusing to move the robot)",
                 kind="state",
             )
-        adapter = self._view.require_adapter()
         vector = np.asarray(qpos, dtype=np.float32).reshape(-1)
         stride = self._qpos_stride(space)
         count = max(len(self._view.arms), 1)
@@ -1436,11 +1550,12 @@ class RpentService:
         else:
             layout, action = space.value, blocks[:, : stride - 1].reshape(-1).copy()
         selected = [str(arm) for arm in self._view.arms] or None
+        actions = self._flat_action_group(action, layout=layout, arms=selected)
         try:
             sent = (
-                adapter.rollout(action, layout=layout, **({"arms": selected} if selected else {})) is not False
+                self._view.require_adapter().rollout_actions(actions) is not False
                 if allow_refusal
-                else self._dispatch_motion(action, layout=layout, arms=selected)
+                else self._dispatch_action_group(actions)
             )
         except ValueError as exc:  # 维度 / 布局不符：不静默补齐
             raise RpentError(str(exc), kind="argument") from exc
@@ -1449,24 +1564,45 @@ class RpentService:
         return sent
 
     def _dispatch_motion(self, action, *, layout, arms=None) -> bool:
-        """Synchronously dispatch one motion and return only after the control thread applied it.
+        """把旧原语的 flat 动作变成逐 executor 动作组后同步提交。"""
+        return self._dispatch_action_group(self._flat_action_group(action, layout=layout, arms=arms))
 
-        The current runtime's ``rollout`` blocks until the control worker commits the target (or
-        raises), so acceptance is application for this path; a teleop refusal returns ``False``.
-        """
+    def _flat_action_group(self, action, *, layout: str, arms: list[str] | None) -> list[dict]:
         adapter = self._view.require_adapter()
+        selected = list(self._view.arms if arms is None else arms)
+        if not selected:
+            raise RpentError("motion requires at least one arm executor", kind="unsupported")
+        try:
+            width = sum(dim for _kind, dim in adapter.parse_layout(layout))
+        except ValueError as exc:
+            raise RpentError(str(exc), kind="argument") from exc
+        values = np.asarray(action, dtype=np.float64).reshape(-1)
+        if values.size != len(selected) * width or not np.all(np.isfinite(values)):
+            raise RpentError("motion values do not match layout and selected arms", kind="argument")
+        blocks = values.reshape(len(selected), width)
+        return [
+            {"executor": f"arm/{arm}", "layout": layout, "values": blocks[index].tolist()}
+            for index, arm in enumerate(selected)
+        ]
+
+    def _dispatch_action_group(self, actions: list[dict]) -> bool:
+        """把整组动作作为一条 rollout 命令提交到控制线程。"""
+        adapter = self._view.require_adapter()
+        return self._dispatch_target(lambda: adapter.rollout_actions(actions))
+
+    def _dispatch_target(self, send: Callable[[], bool]) -> bool:
+        """共享单动作与动作组的同步提交回执、拒绝和不确定结果语义。"""
         command_id = uuid.uuid4().hex
         receipt = {"command_id": command_id, "execution_status": "unconfirmed"}
         _motion_receipt.set(receipt)
         try:
-            sent = (
-                adapter.rollout(action, layout=layout, arms=arms)
-                if arms is not None
-                else adapter.rollout(action, layout=layout)
-            )
+            sent = send()
         except ValueError as exc:
             receipt.update(execution_status="rejected", error=str(exc))
             raise RpentError(str(exc), kind="argument") from exc
+        except NotImplementedError as exc:
+            receipt.update(execution_status="rejected", error=str(exc))
+            raise RpentError(str(exc), kind="unsupported") from exc
         except httpx.HTTPStatusError as exc:
             status = "rejected" if exc.response.status_code == 422 else "unconfirmed"
             receipt.update(execution_status=status, error=str(exc))
@@ -1481,7 +1617,26 @@ class RpentService:
         # 下发返回 = 控制线程已提交目标；此后的新帧才可能携带新目标（避免拿提交前的帧当结果）。
         self._mark_frame_baseline()
         receipt["execution_status"] = "applied"
+        adapter = self._view.require_adapter()
+        caller_revision = getattr(adapter, "caller_motion_revision", None)
+        if callable(caller_revision):
+            _applied_revision.set(caller_revision())
+        else:
+            with self._local_motion_lock:
+                self._local_motion_revision += 1
+                _applied_revision.set(self._local_motion_revision)
         return True
+
+    def _motion_interrupted(self) -> bool:
+        expected = _applied_revision.get()
+        if expected is None:
+            return False
+        adapter = self._view.require_adapter()
+        revision = getattr(adapter, "motion_revision", None)
+        if revision is None:
+            with self._local_motion_lock:
+                revision = self._local_motion_revision
+        return revision != expected
 
     def _mark_frame_baseline(self) -> None:
         """Record the current observation revision; only newer frames may prove this command."""
@@ -1518,7 +1673,11 @@ class RpentService:
     def _confirmed_target(self, space, config):
         deadline = time.monotonic() + config.target_wait_s
         while True:
+            if self._motion_interrupted():
+                return None
             snapshot = self._confirmed_snapshot()
+            if self._motion_interrupted():
+                return None
             if snapshot is not None:
                 target = self._qpos(space, frame=snapshot["observation"], source=SOURCE_TARGET)
                 return target if target is not None and np.all(np.isfinite(target)) else None

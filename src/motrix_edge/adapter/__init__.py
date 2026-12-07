@@ -37,6 +37,7 @@ from motrix_edge.utils.ports import coerce_host, coerce_port, coerce_section, ht
 from .base import (
     CAMERA_PREFIX,
     KEY_ACTION,
+    KEY_JOINT_TARGET,
     KEY_QPOS,
     KEY_QPOS_ERR,
     Action,
@@ -290,6 +291,7 @@ __all__ = [
     "ADAPTER_EP_GROUP",
     "CAMERA_PREFIX",
     "KEY_ACTION",
+    "KEY_JOINT_TARGET",
     "KEY_QPOS",
     "KEY_QPOS_ERR",
     "Action",

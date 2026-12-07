@@ -40,6 +40,8 @@ Edge adapter 已统一使用 `layout` + 可选 `arms`，并广告每个机型真
     = 加一个段类型（kind）。端点数量与组合数量解耦。
 -   **与观测同构**：`layout=joint+gripper` 的每臂块与 `observations/qpos` 的每臂块**逐位对齐**
     （值段 6 + 夹爪 1），模型「观测 → 动作」不需要任何重新排布。
+-   **目标与执行分离**：`action` 是本拍限速后的执行向量；`observations/joint_target` 是最终
+    关节及夹爪目标，`observations/pose_target` 是其位姿正解。Edge 固定本次目标后等待实测到位。
 -   **不动底层**：控制通路仍是"关节目标 + MIT"，`pose` / `pose_delta` 仍在落 target 前解算一次
     （见 [位姿动作](./robot_pipeline_cartesian.md)）。
 

@@ -761,6 +761,26 @@ def test_executor_action_group_respects_enabled_arms():
         adapter.rollout_actions([{"executor": "base", "layout": "twist", "values": [0.3, 0.0, 0.2]}])
 
 
+def test_motion_revision_advances_only_after_successful_commit():
+    adapter = _adapter()
+    action = [{"executor": "arm/left", "layout": "joint", "values": [0.1] * 6}]
+    assert adapter.motion_revision == 0
+    assert adapter.rollout_actions(action) is True
+    assert adapter.motion_revision == adapter.caller_motion_revision() == 1
+
+    class RefusingHttp(_FakeHttp):
+        def post(self, url, json=None):
+            self.posts.append((url, json))
+            return _Response(status_code=409)
+
+    adapter._http = RefusingHttp()
+    assert adapter.rollout_actions(action) is False
+    assert adapter.motion_revision == 1
+    adapter._http = _FakeHttp()
+    adapter.execute_actions(action)
+    assert adapter.motion_revision == adapter.caller_motion_revision() == 2
+
+
 def test_pose_requires_all_arms_enabled():
     """臂裁剪下位姿动作被拒：未启用臂用 ``HOME['joint']``（关节值）填充，不能当位姿下发。"""
     http = _FakeHttp()

@@ -412,6 +412,7 @@ def test_discover_observation_keys_include_pose_when_published():
     assert _robot_observation_keys(robot) == [
         robot.KEY_QPOS,
         robot.KEY_ACTION,
+        robot.KEY_JOINT_TARGET,
         robot.KEY_POSE,
     ]
 
@@ -420,7 +421,12 @@ def test_pose_observation_does_not_imply_pose_target():
     """只发布实测 FK 的机器人不应因 POSE > 0 被错误广告为有目标位姿。"""
     robot = _Robot({"init_joint": [0.0, 0.0]})
 
-    assert _robot_observation_keys(robot) == ["observations/qpos", "action", "observations/pose"]
+    assert _robot_observation_keys(robot) == [
+        "observations/qpos",
+        "action",
+        "observations/joint_target",
+        "observations/pose",
+    ]
 
 
 def test_pose_actions_advertise_pose_target():
@@ -429,6 +435,7 @@ def test_pose_actions_advertise_pose_target():
     assert _robot_observation_keys(robot) == [
         "observations/qpos",
         "action",
+        "observations/joint_target",
         "observations/pose",
         "observations/pose_target",
     ]
@@ -590,7 +597,7 @@ def test_default_robot_does_not_publish_pose_observations():
 
     assert robot.POSE == 0
     assert robot.KEY_POSE not in state
-    assert _robot_observation_keys(robot) == [robot.KEY_QPOS, robot.KEY_ACTION]
+    assert _robot_observation_keys(robot) == [robot.KEY_QPOS, robot.KEY_ACTION, robot.KEY_JOINT_TARGET]
 
 
 @pytest.mark.parametrize(
@@ -898,6 +905,7 @@ def test_public_action_reports_limited_command_actually_applied():
     expected = [robot.step_rad] * robot.JOINT + [0.5]
     np.testing.assert_allclose(robot.applied, expected)
     np.testing.assert_allclose(state[robot.KEY_ACTION], expected)
+    np.testing.assert_allclose(state[robot.KEY_JOINT_TARGET], [1.0] * robot.JOINT + [0.5])
 
 
 def test_public_action_reports_hardware_normalized_command():
