@@ -43,6 +43,7 @@ from motrix_edge.adapter.base import (
 )
 from motrix_edge.adapter.http_contract import VALUE_LAYOUT_SEPARATOR
 from motrix_edge.command import SOURCE_RPENT, CommandError
+from motrix_edge.errors import ErrorCode, ServiceError
 from motrix_edge.geometry import (
     IDENTITY,
     ROLL_FREE,
@@ -215,6 +216,7 @@ class RpentService:
             "env.get_camera_meta": self._get_camera_meta,
             "env.get_observation": self._get_observation,
             "env.get_robot_state": self._get_robot_state,
+            "env.get_object_position": self._get_object_position,
             "env.get_task_language": self._get_task_language,
             "env.reset_home": self._reset,
             "env.capture_episode_start": self._capture_episode_start,
@@ -528,6 +530,11 @@ class RpentService:
                 # ``world`` 点会被换算到**该臂基座系**再算方向（见 ``_point_in_arm_base``）：
                 # 非 ``left`` 臂要有外参，否则报 ``uncalibrated``。
                 "world_arm": WORLD_ARM,
+            },
+            "object_position": {
+                "input": "normalized u / v",
+                "source": "/v1/depth",
+                "sampling": self._object_position_sampling_config(),
             },
             "capture_episode": {
                 "session_managed_by_caller": True,
@@ -1332,6 +1339,194 @@ class RpentService:
         sent = self._push_qpos(command, ActionSpace.POSE, with_gripper=False)
         return {**reply, "sent": sent, **self._settle_action(command, indices, ActionSpace.POSE, settle)}
 
+    def _get_object_position(
+        self,
+        *args,
+        camera: str | None = None,
+        x: Any = None,
+        y: Any = None,
+    ) -> dict:
+        """``env.get_object_position``：**归一化**像素 → 该点的 3D 坐标（米，``world`` 帧）。
+
+        与 ``GET /v1/depth`` **同一份实现**（同源观测缓存 + 同一套内参 / 外参），只把回执整成 agent
+        好读的形状，并把失败原因**分开**：
+
+        - ``no_depth``：该像素没有有效深度（原始值 0，不是「距离 0」）；
+        - ``uncalibrated``：没有外参（未标定 / 产物里没有该相机）——``world`` 不可用；
+        - ``no_pose``：腕相机的世界坐标需要**同一拍**的臂位姿，这一拍没有——``xyz_camera`` 照常给。
+
+        只收**归一化**坐标（``x`` / ``y`` ∈ [0, 1]，0.5 = 画面中心）：预览是 320×240 降采样图，与
+        源分辨率（如 640×480）不是同一网格，让 agent 自己换算像素反而容易错——统一归一化，回执
+        回显 ``u_px`` / ``v_px`` 供核对。
+
+        不可用时回执仍是 ``ok=true``（调用本身成功，只是这个点没答案）：原因在 ``kind`` / ``reason``，
+        不逼 agent 走「重试」分支。
+        """
+        if args:  # 位置参数：(camera, x, y) 或 (x, y)
+            values = list(args)
+            if camera is None and values and isinstance(values[0], str):
+                camera = str(values.pop(0))
+            if x is None and values:
+                x = values.pop(0)
+            if y is None and values:
+                y = values.pop(0)
+        if self._depth is None:
+            raise RpentError(
+                "env.get_object_position 需要深度服务（未注入）——用 GET /v1/depth 直查或启用该面",
+                kind="unavailable",
+            )
+        name = str(camera or "").strip()
+        if not name:
+            raise RpentError("get_object_position: camera is required", kind="argument")
+        if x is None or y is None:
+            raise RpentError("get_object_position: x / y（归一化）are required", kind="argument")
+        try:
+            u, v = float(x), float(y)
+        except (TypeError, ValueError) as exc:
+            raise RpentError(f"get_object_position: x / y must be numbers, got {x!r} / {y!r}", kind="argument") from exc
+        if not (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0):
+            raise RpentError(
+                f"get_object_position: x / y must be **normalized** in [0, 1] (0.5 = 画面中心), got {u} / {v}",
+                kind="argument",
+            )
+        started = time.monotonic()
+        timeout_s = self._object_position_timeout()
+        deadline = started + timeout_s
+        revision = self._view.frame_revision()
+        bodies: list[dict] = []
+        candidate_bodies: list[dict] = []
+        world_points: list[np.ndarray] = []
+        camera_points: list[np.ndarray] = []
+        depths: list[float] = []
+        failure_counts: dict[str, int] = {}
+        failure_reasons: dict[str, str] = {}
+        lease_id = self._resolve_lease_id()
+
+        while len(bodies) < self._object_position_max_frames:
+            try:
+                body = self._depth.depth(camera=name, u=u, v=v, lease_id=lease_id)
+            except ServiceError as exc:  # 租约 / 相机无深度 / 未启用：转成 RPent 错误分类
+                raise RpentError(str(exc), kind=self._depth_error_kind(exc.code)) from exc
+            bodies.append(body)
+            failure = self._object_position_failure(body)
+            if failure is None:
+                candidate_bodies.append(body)
+                world_points.append(np.asarray(body["xyz_world"], dtype=np.float64).reshape(3))
+                camera_points.append(np.asarray(body["xyz_camera"], dtype=np.float64).reshape(3))
+                depths.append(float(body["depth_m"]))
+                if len(world_points) >= self._object_position_samples:
+                    break
+            else:
+                kind, reason = failure
+                failure_counts[kind] = failure_counts.get(kind, 0) + 1
+                failure_reasons[kind] = reason
+
+            current_revision = self._view.frame_revision()
+            if current_revision is not None:
+                revision = current_revision
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if revision is None:  # 兼容旧式 frame manager；生产实现始终走帧版本通知
+                time.sleep(min(self._view.observe_interval(), remaining))
+                continue
+            next_revision = self._view.wait_for_frame_update(revision, remaining)
+            if next_revision <= revision:  # 等不到新帧：不能把同一缓存值冒充多份样本
+                break
+            revision = next_revision
+
+        elapsed_s = time.monotonic() - started
+        body = bodies[-1]
+        rejected_outlier = 0
+        spread_m: float | None = None
+        xyz_world: list[float] | None = None
+        xyz_camera: list[float] | None = None
+        depth_m: float | None = None
+        kind: str | None = None
+        reason: str | None = None
+        accepted = 0
+
+        if len(world_points) < self._object_position_min_samples:
+            if not world_points and failure_counts:
+                kind = max(failure_counts, key=failure_counts.get)
+                reason = failure_reasons[kind]
+                depth_m = body.get("depth_m")
+                xyz_camera = body.get("xyz_camera")
+            else:
+                kind = "insufficient_samples"
+                reason = f"有效 world 坐标只有 {len(world_points)} 个，至少需要 {self._object_position_min_samples} 个"
+        else:
+            points = np.stack(world_points)
+            center = np.median(points, axis=0)
+            distances = np.linalg.norm(points - center, axis=1)
+            median_distance = float(np.median(distances))
+            mad = float(np.median(np.abs(distances - median_distance)))
+            limit_m = max(
+                self._object_position_outlier_m,
+                median_distance + self._object_position_mad_scale * 1.4826 * mad,
+            )
+            inliers = distances <= limit_m + np.finfo(np.float64).eps
+            accepted = int(np.count_nonzero(inliers))
+            rejected_outlier = len(world_points) - accepted
+            if accepted < self._object_position_min_samples:
+                kind = "unstable_depth"
+                reason = f"离群过滤后只剩 {accepted} 个样本，至少需要 {self._object_position_min_samples} 个"
+            else:
+                accepted_world = points[inliers]
+                mean_world = np.mean(accepted_world, axis=0)
+                mean_camera = np.mean(np.stack(camera_points)[inliers], axis=0)
+                xyz_world = self._round_point(mean_world)
+                xyz_camera = self._round_point(mean_camera)
+                depth_m = round(float(np.mean(np.asarray(depths)[inliers])), 6)
+                spread_m = round(float(np.max(np.linalg.norm(accepted_world - mean_world, axis=1))), 6)
+                body = candidate_bodies[-1]
+
+        available = xyz_world is not None
+        sampling = {
+            **self._object_position_sampling_config(timeout_s=timeout_s),
+            "frames_observed": len(bodies),
+            "candidates": len(world_points),
+            "accepted": accepted,
+            "rejected_invalid": len(bodies) - len(world_points),
+            "rejected_outlier": rejected_outlier,
+            "failure_counts": failure_counts,
+            "spread_m": spread_m,
+            "elapsed_s": round(elapsed_s, 6),
+        }
+        return {
+            "ok": True,
+            "available": available,
+            "kind": kind,
+            "reason": reason,
+            "camera": body.get("camera"),
+            "x": u,
+            "y": v,
+            "u_px": body.get("u_px"),
+            "v_px": body.get("v_px"),
+            "depth_m": depth_m,
+            "valid": True if available else bool(body.get("valid")),
+            "xyz_camera": xyz_camera,
+            "xyz_world": xyz_world,
+            "frame": body.get("frame"),
+            "world": body.get("world"),
+            "source": "/v1/depth",
+            "sampling": sampling,
+        }
+
+    @staticmethod
+    def _depth_error_kind(code: ErrorCode | str | None) -> str:
+        """深度服务错误码 → RPent ``kind``（不把确定性失败伪装成 internal）。"""
+        value = getattr(code, "value", str(code or ""))
+        if value == ErrorCode.NOT_FOUND.value:
+            return "not_found"
+        if value in (ErrorCode.LEASE_REQUIRED.value, ErrorCode.LEASE_EXPIRED.value, ErrorCode.FORBIDDEN.value):
+            return "lease"
+        if value == ErrorCode.INVALID_ARGUMENT.value:
+            return "argument"
+        if value in (ErrorCode.NOT_IMPLEMENTED.value, ErrorCode.UNAVAILABLE.value):
+            return "unavailable"
+        return "state"
+
     def _object_position_timeout(self) -> float:
         """多帧查询等待上限：显式配置优先，否则按 Edge 观测缓存刷新周期推导。"""
         if self._object_position_timeout_s is not None:
@@ -1348,6 +1543,40 @@ class RpentService:
             "outlier_m": self._object_position_outlier_m,
             "mad_scale": self._object_position_mad_scale,
         }
+
+    @staticmethod
+    def _object_position_failure(body: dict) -> tuple[str, str] | None:
+        """一帧是否可作为 world 坐标候选；不可用时返回稳定的失败分类。"""
+        if not body.get("valid"):
+            return "no_depth", "该像素没有有效深度（深度原始值 0）——换一个点或换一台相机"
+        raw_depth = body.get("depth_m")
+        try:
+            depth_m = float(raw_depth)
+        except (TypeError, ValueError):
+            depth_m = float("nan")
+        if raw_depth is None:
+            return "uncalibrated", "缺少深度比例（相机元数据未上报）——无法换算米制深度"
+        if not np.isfinite(depth_m) or depth_m <= 0:
+            return "no_depth", "深度值非法（非有限数 / 非正）——换一个点或换一台相机"
+        if body.get("xyz_camera") is None:
+            return "uncalibrated", "没有可用内参（产物里没有这台相机或内参非法）"
+        if body.get("xyz_world") is None:
+            if body.get("calibrated") is False:
+                return "uncalibrated", "没有可用外参（未标定或产物里没有这台相机）"
+            return "no_pose", "腕相机的 world 坐标需要同一拍臂位姿——先让臂停稳再查"
+        try:
+            camera = np.asarray(body["xyz_camera"], dtype=np.float64).reshape(-1)
+            world = np.asarray(body["xyz_world"], dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError):
+            return "invalid_sample", "深度坐标不是有效的三维数值"
+        if camera.size != 3 or world.size != 3 or not np.all(np.isfinite(camera)) or not np.all(np.isfinite(world)):
+            return "invalid_sample", "深度坐标不是有效的三维数值"
+        return None
+
+    @staticmethod
+    def _round_point(values: np.ndarray) -> list[float]:
+        """聚合坐标保留微米级显示精度，避免再次量化掉多帧均值。"""
+        return [round(float(value), 6) for value in values]
 
     def _look_at(
         self,

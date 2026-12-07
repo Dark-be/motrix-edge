@@ -49,13 +49,14 @@
 | ``env.get_env_meta`` / ``env.get_camera_meta``    | adapter 能力自描述 + 观测缓存分辨率（**免租约**） |
 | ``env.get_observation`` / ``env.get_robot_state`` | ``adapter.observe()`` 原图（``image_source: native``）/ 降采样帧 |
 | ``env.reset_home``                                | ``adapter.reset()`` → ``/v1/reset``（同步应用） |
-| ``env.translate_tool`` / ``env.rotate_tool``      | ``adapter.rollout(pose_delta)``（机器人侧叠加增量） |
-| ``env.translate_world`` / ``env.rotate_world``    | ``adapter.rollout(pose_delta)``（world 轴 / 保持作用点） |
-| ``env.set_joint_positions`` / ``env.offset_joints`` | ``rollout(joint / joint_delta)``（绝对 / 增量） |
-| ``env.move_to`` / ``env.look_at``                 | ``adapter.rollout(pose)``（world 绝对位姿 / 指向） |
-| ``env.set_gripper``                               | ``adapter.rollout(joint)``（基座取关节段目标，其余维不变） |
+| ``env.translate_tool`` / ``env.rotate_tool``      | ``adapter.rollout_actions(pose_delta)``（机器人侧叠加增量） |
+| ``env.translate_world`` / ``env.rotate_world``    | ``adapter.rollout_actions(pose_delta)``（world 轴 / 保持作用点） |
+| ``env.set_joint_positions`` / ``env.offset_joints`` | ``rollout_actions(joint / joint_delta)``（绝对 / 增量） |
+| ``env.move_to`` / ``env.look_at``                 | ``adapter.rollout_actions(pose)``（world 绝对位姿 / 指向） |
+| ``env.set_gripper``                               | ``adapter.rollout_actions(gripper)``（只改指定夹爪） |
 | ``env.recover_joint_posture``                     | 关节回 home（``HOME["joint"]``）+ 保持夹爪 |
-| ``env.step`` / ``env.chunk_step``                 | 逐帧 ``adapter.rollout(...)``（按控制频率节奏） |
+| ``env.step`` / ``env.chunk_step``                 | 逐帧 ``adapter.rollout_actions(...)``（按控制频率节奏） |
+| ``env.rollout_actions``                           | 原子提交动作组并等待全组到位            |
 | ``env.get_command_result``                        | ``command_id`` 终态回执（幂等缓存 / 对账）      |
 | ``env.get_task_language``                         | 推理会话的 prompt（无会话 → ``None``）       |
 

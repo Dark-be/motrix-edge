@@ -48,6 +48,7 @@ from motrix_edge.identity import Identity, load_identity, new_correlation_id
 from motrix_edge.lease import LeaseManager, build_lease_manager
 from motrix_edge.server.command import CommandService
 from motrix_edge.server.deps import Services
+from motrix_edge.server.depth import DepthService
 from motrix_edge.server.meta import CaptureMetaService
 from motrix_edge.server.preview import PreviewService
 from motrix_edge.server.proxy_auth import ProxyAuthError, ProxyIdentityVerifier, build_proxy_identity_verifier
@@ -83,6 +84,7 @@ def create_app(
     webrtc: WebRTCService | None = None,
     uploads: UploadSession | None = None,
     preview: PreviewService | None = None,
+    depth: DepthService | None = None,
     meta: CaptureMetaService | None = None,
     rpent: RpentService | None = None,
     proxy_auth: ProxyIdentityVerifier | None = None,
@@ -102,6 +104,8 @@ def create_app(
     uploads: 可选 ``UploadSession``；缺省按 ``base_cfg.upload`` 创建，用于本地 episode 扫描与选择。
     preview: 可选 ``PreviewService``（**独立于采集 / 推理会话**，直接读 node.frame_manager
              观测缓存）；注入后注册 ``/v1/preview`` 观测预览端点，未注入时返回 501。
+    depth: 可选 ``DepthService``（``/v1/depth`` 像素深度查询，与 preview 同源：读同一份
+             观测缓存）；未注入时 ``/v1/depth`` 返回 501。
     meta: 可选 ``CaptureMetaService``（采集元信息选项，直连 ``CaptureMetaStore``）；
           未注入时 ``/v1/captures/meta*`` 返回 501。
     rpent: 可选 ``RpentService``（RPent 兼容 RPC 面）；未注入时 ``POST /call``
@@ -124,6 +128,7 @@ def create_app(
         commands=commands,
         meta=meta,
         preview=preview,
+        depth=depth,
         rpent=rpent,
         webrtc=webrtc,
         proxy_auth=proxy_auth,

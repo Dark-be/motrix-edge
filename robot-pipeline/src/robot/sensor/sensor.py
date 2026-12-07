@@ -25,3 +25,18 @@ class Sensor:
 
     def get_information(self):
         raise NotImplementedError("This method should be implemented by the subclass")
+
+    def camera_information(self) -> dict:
+        """相机静态元数据（尺寸 / 彩色内参 / 深度比例）；未连接的 sensor 返回空内参。
+
+        ``GET /v1/cameras`` 与 Edge 的深度 / 坐标查询消费；缺省按实例属性尽力给值。
+        """
+        size = getattr(self, "color_size", None) or (0, 0)
+        width, height = int(size[0]), int(size[1])
+        return {
+            "name": self.name,
+            "width": width,
+            "height": height,
+            "intrinsics": dict(getattr(self, "color_intrinsics", {}) or {}),
+            "depth": None,
+        }
