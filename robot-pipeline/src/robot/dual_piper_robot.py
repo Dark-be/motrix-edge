@@ -62,6 +62,7 @@ class DualPiperRobot(BaseRobot):
     INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     DEPTH_CAMERAS: tuple[str, ...] = tuple(IMAGE_NAMES)
+    WRIST_CAMERAS: dict[str, str] = {"cam_left_wrist": "left", "cam_right_wrist": "right"}
     SHM_NAME = "dual_piper_obs"
     # ---- 硬件接线键清单（**值必填、只在配置里给**：robot.ports / robot.cameras）----
     PORT_ROLES = ("left_master", "right_master", "left", "right")  # 控制器端口（主手 / 从臂）

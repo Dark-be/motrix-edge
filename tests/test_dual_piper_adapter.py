@@ -32,10 +32,25 @@ from motrix_edge.adapter.dual_alicia_piper_adapter import DualAliciaPiperAdapter
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
+    FIELD_ARM,
     FIELD_ARMS,
+    FIELD_CAMERAS,
+    FIELD_CX,
+    FIELD_CY,
+    FIELD_DEPTH,
+    FIELD_DEPTH_SCALE,
+    FIELD_FRAMES,
+    FIELD_FX,
+    FIELD_FY,
+    FIELD_HEIGHT,
+    FIELD_INTRINSICS,
     FIELD_LAYOUT,
+    FIELD_MOUNT,
+    FIELD_NAME,
     FIELD_TELEOP_ENABLED,
+    FIELD_WIDTH,
     MOTION_REPLY_TIMEOUT,
+    PATH_CAMERAS,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
     PATH_EXECUTE,
@@ -44,6 +59,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_SAFE_STOP,
     PATH_TELEOP,
 )
+from motrix_edge.geometry import FrameSet
 
 _GRIPPER = (0.5, 0.8)  # 每臂 1（顺序同 ARM_NAMES = left / right）
 _VALID_DUAL_ARM_POSE = np.asarray(
@@ -81,6 +97,7 @@ class _Response:
 class _FakeHttp:
     def __init__(self, get_body=None):
         self.posts = []
+        self.gets = []
         self.get_body = get_body or {}
         self.closed = False
 
@@ -89,6 +106,7 @@ class _FakeHttp:
         return _Response()
 
     def get(self, url):
+        self.gets.append(url)
         return _Response(self.get_body.get(url, {}))
 
     def close(self):
@@ -115,6 +133,40 @@ def test_identity_and_capabilities():
     assert KEY_POSE_TARGET in caps.observation_keys
     assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert all(caps.supports(cap) for cap in AdapterCapability)
+
+
+def test_camera_infos_and_frame_set_consume_v1_cameras_payload():
+    from motrix_edge.adapter.http_contract import VALUE_MOUNT_FIXED
+
+    frames = FrameSet(world="left_base").to_payload()
+    http = _FakeHttp(
+        {
+            PATH_CAMERAS: {
+                FIELD_CAMERAS: [
+                    {
+                        FIELD_NAME: "cam_head",
+                        FIELD_WIDTH: 640,
+                        FIELD_HEIGHT: 480,
+                        FIELD_INTRINSICS: {FIELD_FX: 600.0, FIELD_FY: 601.0, FIELD_CX: 320.0, FIELD_CY: 240.0},
+                        FIELD_DEPTH: {FIELD_DEPTH_SCALE: 0.001},
+                        FIELD_MOUNT: VALUE_MOUNT_FIXED,
+                        FIELD_ARM: None,
+                    }
+                ],
+                FIELD_FRAMES: frames,
+            }
+        }
+    )
+    adapter = _adapter(http)
+
+    infos = adapter.camera_infos()
+    calibration = adapter.frame_set()
+    adapter.camera_infos()  # 已缓存：不再发 GET
+
+    assert infos["cam_head"][FIELD_INTRINSICS][FIELD_FX] == 600.0
+    assert infos["cam_head"][FIELD_DEPTH][FIELD_DEPTH_SCALE] == 0.001
+    assert calibration is not None and calibration.world == "left_base"
+    assert http.gets == [PATH_CAMERAS]
 
 
 def test_split_state_uses_real_adapter_layout():

@@ -67,6 +67,7 @@ class SinglePiperRobot(BaseRobot):
     INDEPENDENT_CAMERA_READS = True
     IMAGES = {name: (640, 480) for name in IMAGE_NAMES}
     DEPTH_CAMERAS: tuple[str, ...] = tuple(IMAGE_NAMES)
+    WRIST_CAMERAS: dict[str, str] = {"cam_right_wrist": "right"}
     SHM_NAME = "single_piper_obs"
     CAMERA_KINDS = {name: "realsense" for name in IMAGE_NAMES}
 

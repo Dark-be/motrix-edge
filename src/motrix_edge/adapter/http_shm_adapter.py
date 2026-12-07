@@ -59,9 +59,11 @@ from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
     FIELD_ACTIONS,
     FIELD_ARMS,
+    FIELD_CAMERAS,
     FIELD_CONTROL_HZ,
     FIELD_DATA_DIR,
     FIELD_DETAIL,
+    FIELD_FRAMES,
     FIELD_HEAD_SKIP,
     FIELD_LAYOUT,
     FIELD_MEASURED_HZ,
@@ -74,6 +76,7 @@ from motrix_edge.adapter.http_contract import (
     FIELD_TELEOP_FOLLOW_AXES,
     FIELD_TELEOP_FOLLOW_SPACE,
     FIELD_TELEOP_MODE,
+    PATH_CAMERAS,
     PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
@@ -87,6 +90,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_TELEOP,
 )
 from motrix_edge.adapter.shm_contract import ObsShmReader
+from motrix_edge.geometry import FrameSet
 from motrix_edge.utils.data_handler import debug_print
 
 # 位姿量纲防护阈值：明显超出范围时视为量纲 / 坐标系错误，不把可疑值喂给策略。
@@ -166,6 +170,10 @@ class HttpShmAdapter(RobotAdapter):
         self._state_problem_logged: str | None = None
         self._pose_problem_logged: dict[str, str] = {}
         self._depth_problem_logged: str | None = None
+        # 相机静态元数据 + 标定外参：惰性查询一次（成功才缓存；未就绪留给下一次）
+        self._camera_meta: dict[str, dict] | None = None
+        self._frames: FrameSet | None = None
+        self._camera_meta_problem: str | None = None
 
         # 本地记录（便于调试与无硬件测试）
         self.executed: list[list[float]] = []
@@ -292,7 +300,7 @@ class HttpShmAdapter(RobotAdapter):
 
     # ---- 指令（经 HTTP 转发 SDK 进程）-------------------------------------------
     def reset(self) -> None:
-        """程序复位到 home（非阻塞）：HTTP 转发 SDK 进程。"""
+        """程序复位到 home（HTTP 200 = 控制线程已应用 home 目标）。"""
         self.reset_calls += 1
         response = self._client().post(PATH_RESET)
         response.raise_for_status()
@@ -460,6 +468,52 @@ class HttpShmAdapter(RobotAdapter):
         response = self._client().post(PATH_CAPTURE_CANCEL)
         response.raise_for_status()
         debug_print(self.name, "capture episode cancel", "INFO")
+
+    # ---- 相机静态元数据 / 标定外参（深度 + world 坐标查询用）---------------------
+    def camera_infos(self) -> dict[str, dict]:
+        """相机静态元数据（``GET /v1/cameras``）：尺寸 / 彩色内参 / 深度比例 / 安装方式。
+
+        深度图已对齐到彩色图，故反投影只用这一套内参；查询失败（进程未就绪 / 旧版进程无该
+        端点）→ **不缓存**、返回 ``{}``：深度与坐标不可用，图像观测照常。
+        """
+        self._ensure_camera_meta()
+        return self._camera_meta or {}
+
+    def frame_set(self) -> FrameSet | None:
+        """统一坐标系外参产物（同一次 ``GET /v1/cameras`` 的 ``frames`` 段）；未标定 → ``None``。"""
+        self._ensure_camera_meta()
+        return self._frames
+
+    def _ensure_camera_meta(self) -> None:
+        if self._camera_meta is not None:
+            return
+        try:
+            response = self._client().get(PATH_CAMERAS)
+            response.raise_for_status()
+            body = response.json()
+        except Exception as exc:  # noqa: BLE001 进程未就绪 / 旧进程无该端点
+            problem = str(exc) or exc.__class__.__name__
+            if problem != self._camera_meta_problem:
+                self._camera_meta_problem = problem
+                debug_print(self.name, f"camera metadata unavailable: {problem}", "WARNING")
+            return
+        infos = {
+            str(info.get("name")): dict(info)
+            for info in (body.get(FIELD_CAMERAS) or [])
+            if isinstance(info, dict) and info.get("name")
+        }
+        if not infos:
+            return
+        frames = None
+        payload = body.get(FIELD_FRAMES)
+        if isinstance(payload, dict):
+            try:
+                frames = FrameSet.from_payload(payload)
+            except Exception as exc:  # noqa: BLE001 产物非法 → 只关坐标功能
+                debug_print(self.name, f"calibration frames invalid: {exc}", "WARNING")
+        self._camera_meta = infos
+        self._frames = frames
+        self._camera_meta_problem = None
 
     # ---- observe（共享内存观测上行）---------------------------------------------
     def observe(self) -> dict | None:

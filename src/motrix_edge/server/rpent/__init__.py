@@ -33,12 +33,14 @@
 **协议（与 RPent ``rpent/utils/rpc/http_rpc.py`` 对称）**
 
 - 单端点 ``POST /call``，请求体 ``{"method", "args", "kwargs", "session_id"}``；
+- 握手：``env.get_env_meta`` 声明 ``protocol = {name: motrix-edge-rpent, major: 1, minor: 0}``
+  与六项 ``capabilities``；写命令带 ``command_id``，回执带终态 ``command_status``；
 - 响应**始终 HTTP 200**：``{"ok": true, "result": ...}`` / ``{"ok": false, "error", "traceback"}``
   （本服务额外带 ``kind`` 便于分类：``lease`` / ``state`` / ``argument`` / ``unsupported`` /
   ``unknown_method`` / ``internal``）；
 - numpy 编码见 :mod:`~motrix_edge.server.rpent.wire`；
-- 方法名 ``<facade>.<verb>``；本服务实现 ``env.*`` 子集 + ``healthz`` + 会话 RPC 空实现。
-  **``shutdown`` 不注册**：edge 生命周期归 node / Console，不给 agent 关服的能力。
+- 方法名 ``<facade>.<verb>``；本服务实现 ``env.*`` 子集 + ``healthz``。
+  **``shutdown`` / ``session.*`` 不注册**：edge 生命周期归 node / Console，隔离载体是 Edge 级租约。
 
 **方法映射（只转发，不复制语义）**
 
@@ -46,11 +48,15 @@
 | ------------------------------------------------- | -------------------------------------------- |
 | ``env.get_env_meta`` / ``env.get_camera_meta``    | adapter 能力自描述 + 观测缓存分辨率（**免租约**） |
 | ``env.get_observation`` / ``env.get_robot_state`` | ``adapter.observe()`` 原图（``image_source: native``）/ 降采样帧 |
-| ``env.reset``                                     | 命令通道 ``robot/reset``（含租约与回执）     |
-| ``env.move_delta`` / ``env.rotate_delta``         | ``adapter.rollout(pose_delta)``（机器人侧叠加增量） |
+| ``env.reset_home``                                | ``adapter.reset()`` → ``/v1/reset``（同步应用） |
+| ``env.translate_tool`` / ``env.rotate_tool``      | ``adapter.rollout(pose_delta)``（机器人侧叠加增量） |
+| ``env.translate_world`` / ``env.rotate_world``    | ``adapter.rollout(pose_delta)``（world 轴 / 保持作用点） |
+| ``env.set_joint_positions`` / ``env.offset_joints`` | ``rollout(joint / joint_delta)``（绝对 / 增量） |
+| ``env.move_to`` / ``env.look_at``                 | ``adapter.rollout(pose)``（world 绝对位姿 / 指向） |
 | ``env.set_gripper``                               | ``adapter.rollout(joint)``（基座取关节段目标，其余维不变） |
 | ``env.recover_joint_posture``                     | 关节回 home（``HOME["joint"]``）+ 保持夹爪 |
 | ``env.step`` / ``env.chunk_step``                 | 逐帧 ``adapter.rollout(...)``（按控制频率节奏） |
+| ``env.get_command_result``                        | ``command_id`` 终态回执（幂等缓存 / 对账）      |
 | ``env.get_task_language``                         | 推理会话的 prompt（无会话 → ``None``）       |
 
 **租约**：观测方法与写方法须持有 Edge 级活跃租约（与 ``/v1/commands`` / ``/v1/preview`` 同规则）。
@@ -59,7 +65,7 @@ RPent 不认 ``X-Lease-Id`` 头，故租约 id 由本服务解析：配置 ``ser
 ``healthz`` / ``env.get_env_meta`` / ``env.get_camera_meta`` **免租约**，让 agent 在签发租约前
 就能完成握手与能力协商。
 
-**注意（RPent 连接即 ``env.reset``）**：``env.reset`` 不是免租约方法，故 agent 连上来之前
+**注意（RPent 连接即 ``env.reset_home``）**：``env.reset_home`` 不是免租约方法，故 agent 连上来之前
 **必须先有活跃租约**（Console 签发 / 固定 ``lease_id``），且租约 TTL 要覆盖整轮 run
 （真机 LLM 循环常见 10–40 分钟）。``env.get_env_meta`` 的 ``lease`` 段带
 ``expires_at`` / ``expires_in_s`` / ``required``，供 agent 启动自检。

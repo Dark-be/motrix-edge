@@ -137,6 +137,7 @@ class BaseRobot:
     INDEPENDENT_CAMERA_READS = False  # 多频模式要求子类按名称独占读取单路相机
     IMAGES: dict[str, tuple[int, int]] = {name: (640, 480) for name in IMAGE_NAMES}  # 相机名 -> (w, h)
     DEPTH_CAMERAS: tuple[str, ...] = ()  # 具备深度硬件能力的 IMAGE_NAMES 子集
+    WRIST_CAMERAS: dict[str, str] = {}  # 腕部相机 -> 承载臂（装配事实；装在法兰上，随臂动）
     DEPTH_MODE_OFF = "off"
     DEPTH_MODE_STREAM_ONLY = "stream_only"
     DEPTH_MODE_ALIGNED = "aligned"
@@ -941,9 +942,9 @@ class BaseRobot:
 
     # ---- 控制：HTTP（reset/execute/rollout/safe_stop）只修改两段目标 ----------------
     def reset(self):
-        """程序复位到 home（非阻塞）：关节段 = ``init_joint``，夹爪段 = ``init_gripper``。
+        """程序复位到 home：设置关节段 = ``init_joint``、夹爪段 = ``init_gripper``。
 
-        只覆盖两段目标（关节段 = home、夹爪段 = init_gripper）。
+        目标立即生效（物理由控制循环推进）；只覆盖两段目标。
         """
         self.disable_teleop()
         self.target_action = np.concatenate(
@@ -1454,6 +1455,46 @@ class BaseRobot:
     def depth_camera_names(self) -> list[str]:
         """实际发布在线深度观测的相机名；仅 ``aligned`` 模式可非空。"""
         return list(self.depth_cameras)
+
+    def get_camera_info(self, name: str) -> dict:
+        """单个相机的静态元数据（键名与 edge adapter 契约一致）——子类按需覆盖。
+
+        缺省问 sensor 的 ``camera_information()``（尺寸 / 彩色内参 / 深度比例）；无 sensor
+        或 sensor 未提供时回退 ``IMAGES`` 的尺寸，内参为空。
+        """
+        sensor = self.sensors.get(name)
+        info = getattr(sensor, "camera_information", None)
+        if callable(info):
+            return dict(info())
+        width, height = self.IMAGES.get(name, (0, 0))
+        return {"name": name, "width": int(width), "height": int(height), "intrinsics": {}, "depth": None}
+
+    def camera_mount(self, name: str) -> tuple[str, str | None]:
+        """相机的安装方式 → ``(mount, arm)``（装配事实，取自 ``WRIST_CAMERAS``）。
+
+        - ``("wrist", "<臂名>")``：装在末端法兰上，世界位姿随臂动（外参 = ``T_flange_cam``）；
+        - ``("fixed", None)``：装在工作台 / 机身，外参是常数 ``T_world_cam``。
+        """
+        arm = self.WRIST_CAMERAS.get(name)
+        return ("wrist", str(arm)) if arm else ("fixed", None)
+
+    def camera_meta(self) -> list[dict]:
+        """各相机静态元数据（顺序 = ``IMAGE_NAMES``）——robot server 的 ``GET /v1/cameras`` 用。
+
+        深度段只对生效的深度相机保留（其余 ``depth: null``），另附安装方式（``mount`` / ``arm``）。
+        标定外参另由 ``frames``（frames.json 原样）承载。
+        """
+        depth_names = set(self.depth_camera_names())
+        infos = []
+        for name in self.IMAGE_NAMES:
+            info = self.get_camera_info(name)
+            if name not in depth_names:
+                info["depth"] = None
+            mount, arm = self.camera_mount(name)
+            info["mount"] = mount
+            info["arm"] = arm
+            infos.append(info)
+        return infos
 
     def capture_images(self) -> dict:
         """批量读取各相机并组装为契约键，供单线程调试使用。

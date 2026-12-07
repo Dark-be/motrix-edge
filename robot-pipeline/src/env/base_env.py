@@ -405,9 +405,9 @@ class BaseEnv:
 
     # ---- 控制方法（HTTP 线程调用：运动命令可等待回执；不直接碰 robot / collector）---------
     def robot_reset(self):
-        """程序复位到 home（非阻塞）：入队，由控制线程执行。"""
+        """程序复位到 home：入队并等待控制线程设置目标后返回（HTTP 200 = 已应用）。"""
         debug_print(self.robot.name, "HTTP 收到命令: reset（复位到 home）", "INFO")
-        self.commands.put(("reset", None))
+        self._queue_motion("reset", None)
 
     def _check_payload(self, action, *, layout=None, arms=None) -> None:
         """同步校验一条下发（HTTP 线程即时反馈，**不触碰 robot 状态**）。

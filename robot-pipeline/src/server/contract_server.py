@@ -48,6 +48,7 @@ from config import get_log_dir
 from env.base_env import CommandDeadlineExceeded, CommandReplyTimeout, TakeoverActiveError
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from robot.calibration.store import load_frames
 from utils.data_handler import debug_print, file_log_enabled
 from utils.logging import uvicorn_log_config
 
@@ -64,14 +65,23 @@ from motrix_edge.adapter.http_contract import (
     FIELD_ACTION_DIM,
     FIELD_ACTION_DIMS,
     FIELD_ACTION_LAYOUTS,
+    FIELD_ALIGNED_TO_COLOR,
+    FIELD_ARM,
+    FIELD_CAMERAS,
     FIELD_CAPABILITIES,
     FIELD_CONTROL_HZ,
     FIELD_DATA_DIR,
+    FIELD_DEPTH,
+    FIELD_DEPTH_SCALE,
     FIELD_DETAIL,
     FIELD_ENDPOINT,
+    FIELD_FRAMES,
     FIELD_HEAD_SKIP,
+    FIELD_HEIGHT,
+    FIELD_INTRINSICS,
     FIELD_MEASURED_HZ,
     FIELD_META,
+    FIELD_MOUNT,
     FIELD_NAME,
     FIELD_OBSERVATION_KEYS,
     FIELD_OK,
@@ -92,6 +102,9 @@ from motrix_edge.adapter.http_contract import (
     FIELD_TELEOP_FOLLOW_SPACE,
     FIELD_TELEOP_MODE,
     FIELD_TYPE,
+    FIELD_WIDTH,
+    INTRINSICS_KEYS,
+    PATH_CAMERAS,
     PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
     PATH_CAPTURE_START,
@@ -105,6 +118,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_SAFE_STOP,
     PATH_TELEOP,
     TELEOP_MODES,
+    VALUE_MOUNT_FIXED,
     VALUE_STATUS_ACCEPTED,
 )
 from motrix_edge.adapter.shm_contract import ObsShmWriter
@@ -190,6 +204,32 @@ def _robot_depth_names(robot) -> list[str]:
     return [str(name) for name in getter()] if callable(getter) else []
 
 
+def _camera_payload(info: dict) -> dict:
+    """相机元数据 → HTTP 契约形状（**键名单点在这里收口**）。
+
+    机器人层只管给值（尺寸 / 内参 / 深度比例 / 安装方式），键名与嵌套形状在服务边界按契约常量拼装：
+    多余 / 缺失的键不会漂到网络上（缺失内参 → 0.0；无深度 → ``depth: null``）。
+    标定外参**不在这里逐相机重复**：整份产物另有一个载体（响应级 ``frames``）。
+    """
+    intrinsics = info.get(FIELD_INTRINSICS) or {}
+    depth = info.get(FIELD_DEPTH) or None
+    return {
+        FIELD_NAME: str(info.get(FIELD_NAME) or ""),
+        FIELD_WIDTH: int(info.get(FIELD_WIDTH) or 0),
+        FIELD_HEIGHT: int(info.get(FIELD_HEIGHT) or 0),
+        FIELD_INTRINSICS: {key: float(intrinsics.get(key) or 0.0) for key in INTRINSICS_KEYS},
+        FIELD_DEPTH: None
+        if not depth
+        else {
+            FIELD_DEPTH_SCALE: float(depth.get(FIELD_DEPTH_SCALE) or 0.0),
+            FIELD_ALIGNED_TO_COLOR: bool(depth.get(FIELD_ALIGNED_TO_COLOR, False)),
+        },
+        # 安装方式（装配事实）：fixed = 外参常数；wrist = 随臂动（外参只能是 T_flange_cam）
+        FIELD_MOUNT: str(info.get(FIELD_MOUNT) or VALUE_MOUNT_FIXED),
+        FIELD_ARM: None if info.get(FIELD_ARM) is None else str(info.get(FIELD_ARM)),
+    }
+
+
 def _robot_observation_keys(robot) -> list[str]:
     """机器人实际发布的 standard_obs 键（discover 自描述与 SHM publisher 共用口径）。"""
     keys = [KEY_QPOS, KEY_ACTION]
@@ -218,6 +258,7 @@ def _robot_endpoints() -> list[str]:
     return [
         PATH_DISCOVER,
         PATH_HEALTH,
+        PATH_CAMERAS,
         PATH_RESET,
         PATH_EXECUTE,
         PATH_ROLLOUT,
@@ -496,10 +537,32 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             FIELD_STREAMS: h.get("streams") or {},
         }
 
+    # ---------------------------------------------------------------- 相机元数据（静态）
+    @app.get(PATH_CAMERAS)
+    def cameras():
+        """相机静态元数据 ``{cameras: [...], frames: ...}``：尺寸 / **彩色内参** / 深度比例 /
+        安装方式 + **统一坐标系外参产物**。
+
+        深度图已**对齐到彩色图**，故反投影只需这一套内参；无深度的相机 ``depth`` 为 ``null``。
+        静态数据（不随帧变，进不了共享内存的逐帧区），Edge adapter 惰性查询一次并缓存，
+        供 ``GET /v1/depth`` 把像素深度换算成米与 ``world`` 坐标。
+
+        ``frames`` = 标定产物 ``<根>/config/calibration/frames.json`` **原样**（单点形状在
+        ``motrix_edge.geometry.FrameSet``）；未标定 / 产物非法 → ``null``（坐标功能关闭，其余照常）。
+        """
+        _require_ready()
+        meta = getattr(robot, "camera_meta", None)
+        infos = meta() if callable(meta) else []
+        frames = load_frames()
+        return {
+            FIELD_CAMERAS: [_camera_payload(info) for info in infos],
+            FIELD_FRAMES: None if frames is None else frames.to_payload(),
+        }
+
     # ---------------------------------------------------------------- 指令
     @app.post(PATH_RESET)
     def reset():
-        """程序复位到 home（非阻塞）：与 execute 一样只修改唯一目标。"""
+        """程序复位到 home：等待控制线程设置 home 目标后返回（与 execute 一样只改唯一目标）。"""
         _require_ready()
         try:
             env.robot_reset()

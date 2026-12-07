@@ -117,10 +117,32 @@ class EdgeNodeView:
 
     @property
     def pose_frame(self) -> str | None:
-        """位姿坐标系名（``POSE_FRAME``）；机器人不提供位姿 → ``None``。"""
+        """位姿坐标系名（机器人**上报**优先 → 适配器类常量）；机器人不提供位姿 → ``None``。
+
+        机器人的位姿系可配（``robot.tcp``，见 ``wiki/design/robot_pipeline_tcp.md``）：真实适配器上
+        ``pose_frame()`` 是**方法**（惰性查询 + 缓存），进程未上报 / 不可达 → 回退 ``POSE_FRAME``。
+        ``env.get_env_meta.pose_frame`` 就是它——agent 据此理解位姿是哪个系，不能猜。
+        """
         if self.value_dim(ActionSpace.POSE) <= 0:
             return None
-        return str(getattr(self.adapter, "POSE_FRAME", "unknown"))
+        adapter = self.adapter
+        getter = getattr(adapter, "pose_frame", None)  # 方法（真实适配器）/ 属性（假件）都认
+        value = getter() if callable(getter) else getter
+        return str(value or getattr(adapter, "POSE_FRAME", "unknown"))
+
+    @property
+    def tcp_offset(self) -> dict[str, list[float]] | None:
+        """TCP 在**法兰系**下的位置（米，逐臂）；非 TCP 位姿系 / 机器人未上报 → ``None``。
+
+        「数值 + 帧名一起给」（与 [统一坐标系与外参](../../../../wiki/design/robot_pipeline_frames.md) 同口径）：
+        调用方不必猜这段偏移算不算在内。
+        """
+        adapter = self.adapter
+        getter = getattr(adapter, "tcp_offset_by_arm", None)
+        offsets = getter() if callable(getter) else None
+        if not offsets:
+            return None
+        return {str(arm): [float(value) for value in tuple(offset)[:3]] for arm, offset in offsets.items()}
 
     def images(self) -> dict[str, tuple[int, int]]:
         """相机 → **原生分辨率**（``IMAGES``；未声明 → ``{}``）。"""
@@ -144,6 +166,30 @@ class EdgeNodeView:
         if frame_manager is None:
             raise RpentError("frame manager not available", kind="state")
         return frame_manager.latest() or {}
+
+    def frame_revision(self) -> int | None:
+        """当前观测帧版本；旧式 / 测试缓存不提供版本时返回 ``None``。"""
+        getter = getattr(getattr(self._node, "frame_manager", None), "latest_versioned", None)
+        if not callable(getter):
+            return None
+        revision, _frame = getter()
+        return int(revision)
+
+    def wait_for_frame_update(self, after_revision: int, timeout: float) -> int:
+        """等待下一观测帧并返回版本；生产 ``FrameManager`` 由条件变量唤醒。"""
+        waiter = getattr(getattr(self._node, "frame_manager", None), "wait_for_update", None)
+        if not callable(waiter):
+            return after_revision
+        revision, _frame = waiter(after_revision, timeout=max(float(timeout), 0.0))
+        return int(revision)
+
+    def observe_interval(self) -> float:
+        """节点观测缓存刷新周期（秒）；缺失 / 非法时使用生产缺省 50 ms。"""
+        try:
+            value = float(getattr(self._node, "observe_interval", 0.05))
+        except (TypeError, ValueError):
+            return 0.05
+        return value if value > 0 else 0.05
 
     def image_size(self) -> tuple[int, int]:
         """预览缓存尺寸（``FrameManager.image_size``，WebRTC / 降采样用）；拿不到 → ``(0, 0)``。"""
