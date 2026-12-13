@@ -121,7 +121,8 @@ env **不在控制流程内自行启动采集**，故 `capture start`
 `collector.skip_until_motion.joint_eps` / `gripper_eps` 之前，recorder admission 保持关闭，
 因此 state 与所有相机流都不入队、collector 也不创建 episode。主手有效读数越过阈值时锁存触发，
 暂存随后到来的状态与相机帧；观测线程打开 recorder 后先送入暂存事件，避免两线程拍频差丢失动作起点。
-暂存量按各流录制队列容量封顶；超出时保留首个移动事件与最近事件，并计入源头丢帧。
+暂存量按各流录制队列容量封顶；超出时保留首个移动事件与最近事件，并计入该流的
+`*_buffer_overflow` 丢帧；采样失败另计入 `*_source_error`。
 首次运动后、admission 打开前的采样失败也随暂存事件计入该轮丢帧。
 本轮后续数据不再做静止过滤。
 在途采样的 admission 交接遵循 [Episode 归属](#episode-归属)。
@@ -267,7 +268,9 @@ publisher、共享内存、策略输入或 `/observe` 在线状态响应。
     `buffer_seconds: 1.0` 对应 state 100 个事件、每路相机各 30 帧；相机之间不共享容量。
 -   生产者用非阻塞入队。某个队列满时拒绝该流新事件并累计 `dropped`；已接收事件不会被覆盖，
     其它流也不受影响。recorder 状态暴露各流容量、深度、accepted、dropped、错误和上轮摘要。
--   `dropped` / `data_loss` 覆盖 recorder 拒收、写入错误和 producer 显式上报的源头读取错误。
+-   `dropped` 的裸流名（`state` / `image:<name>`）表示 recorder 队列满时拒收；
+    首段暂存与采样失败的计数键见[遥操作录制的首段静止帧跳过](#遥操作录制的首段静止帧跳过)。
+    `data_loss` 在 `dropped` 或 `errors` 非空时为真。
 -   相机队列保存 raw RGB；writer 才按 collector 的 `jpeg_quality` 编码一次并写入 MCAP，避免相机
     worker 承担 CPU/磁盘抖动。qpos 与 action 是一个 state 事件，只能一起接收或一起丢弃。
 -   每个 state / image 事件都必须携带自己的 `timestamps_ns`：qpos/action 在状态读取开始前

@@ -468,6 +468,35 @@ def test_capture_keeps_first_motion_state_and_camera_frames_before_observe_tick(
     assert collector.images == [{"frame": "first motion"}]
 
 
+def test_capture_counts_head_skip_overflow_separately_from_source_failure(tmp_path, monkeypatch):
+    collector = _Collector(tmp_path)
+    monkeypatch.setattr(env_module, "get_collector", lambda _config: collector)
+    robot = _Robot()
+    robot.teleop_enabled = True
+    robot.master_sample = (np.zeros(2), np.ones(1))
+    stream_config = {**_HEAD_SKIP_STREAM_CONFIG, "recording": {"buffer_seconds": 0.05}}
+    env = BaseEnv(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, stream_config)
+
+    env.robot_capture_start()
+    env.step_observe()
+    gate = env._head_skip
+    assert env._recorder.capacities["state"] == 2
+    robot.master_sample = (np.array([0.1, 0.0]), np.ones(1))
+    for sample in range(4):
+        assert env._buffer_head_skip_event("state", {"sample": sample}, sampled_gate=gate) is True
+    env._record_head_skip_source_drop("state", sampled_gate=gate, admission=None)
+
+    env.step_observe()
+    env.robot_capture_end()
+    env.step_observe()
+    _wait_until(lambda: env._recorder.status()["last_summary"] is not None)
+    assert collector.states == [{"sample": 0}, {"sample": 3}]
+    assert env._recorder.status()["last_summary"]["dropped"] == {
+        "state_buffer_overflow": 2,
+        "state_source_error": 1,
+    }
+
+
 @pytest.mark.parametrize(
     ("stream", "prior_motion_event"),
     [("state", True), ("image:head", True), ("state", False), ("image:head", False)],

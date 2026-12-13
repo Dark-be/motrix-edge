@@ -1297,6 +1297,9 @@ class BaseEnv:
                     for stream, count in self._head_skip["dropped"].items():
                         for _ in range(count):
                             self._recorder.record_source_drop(stream, admission=admission)
+                    for stream, count in self._head_skip["overflow"].items():
+                        for _ in range(count):
+                            self._recorder.record_buffer_overflow(stream, admission=admission)
                     for event in self._head_skip["pending"]["state"]:
                         self._recorder.publish_state(event, admission=admission)
                     for name in self.robot.IMAGE_NAMES:
@@ -1330,6 +1333,7 @@ class BaseEnv:
                 "skipped": 0,
                 "motion_seen": False,
                 "dropped": {stream: 0 for stream in self._recorder.capacities},
+                "overflow": {stream: 0 for stream in self._recorder.capacities},
                 "pending": {
                     "state": [],
                     **{f"image:{name}": [] for name in self.robot.IMAGE_NAMES},
@@ -1398,7 +1402,7 @@ class BaseEnv:
             pending = gate["pending"][stream]
             capacity = self._recorder.capacities[stream]
             if len(pending) >= capacity:
-                gate["dropped"][stream] += 1
+                gate["overflow"][stream] += 1
                 if capacity == 1:
                     return True
                 del pending[1]  # Keep the first motion event and the most recent events.

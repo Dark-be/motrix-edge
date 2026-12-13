@@ -240,12 +240,19 @@ class MultiStreamRecorder:
 
     def record_source_drop(self, kind: str, *, admission) -> bool:
         """Record one source-sampling loss while an episode is admitting events."""
+        return self._record_drop(kind, "source_error", admission=admission)
+
+    def record_buffer_overflow(self, kind: str, *, admission) -> bool:
+        """Record one event discarded while the head-skip buffer was full."""
+        return self._record_drop(kind, "buffer_overflow", admission=admission)
+
+    def _record_drop(self, kind: str, reason: str, *, admission) -> bool:
         with self._lock:
             if not self._admits_locked(admission):
                 return False
             if kind not in self.capacities:
                 raise KeyError(f"unknown recording stream {kind!r}")
-            self._dropped[f"{kind}_source_error"] += 1
+            self._dropped[f"{kind}_{reason}"] += 1
             return True
 
     def _publish(self, kind: str, observation: dict, admission) -> bool:
