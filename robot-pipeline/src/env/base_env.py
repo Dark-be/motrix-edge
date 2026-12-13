@@ -251,16 +251,20 @@ class BaseEnv:
         self._slow_observe_warn_t = 0.0  # 观测慢帧告警上次输出时刻（限流，秒）
 
     @staticmethod
-    def _positive_number(value, name: str) -> float:
+    def _validate_positive_number(value, name: str) -> float:
         if isinstance(value, bool):
-            raise ValueError(f"streams.{name} must be a positive number")
+            raise ValueError(f"{name} must be a positive number")
         try:
             value = float(value)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"streams.{name} must be a positive number") from exc
+            raise ValueError(f"{name} must be a positive number") from exc
         if not isfinite(value) or value <= 0:
-            raise ValueError(f"streams.{name} must be a positive number")
+            raise ValueError(f"{name} must be a positive number")
         return value
+
+    @classmethod
+    def _positive_number(cls, value, name: str) -> float:
+        return cls._validate_positive_number(value, f"streams.{name}")
 
     @staticmethod
     def _positive_integer(value, name: str) -> int:
@@ -280,16 +284,7 @@ class BaseEnv:
         if not isinstance(config["enabled"], bool):
             raise ValueError("collector.skip_until_motion.enabled must be a boolean")
         for key in ("joint_eps", "gripper_eps"):
-            value = config[key]
-            if isinstance(value, bool):
-                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
-            try:
-                value = float(value)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number") from exc
-            if not isfinite(value) or value <= 0:
-                raise ValueError(f"collector.skip_until_motion.{key} must be a positive number")
-            config[key] = value
+            config[key] = cls._validate_positive_number(config[key], f"collector.skip_until_motion.{key}")
         return config
 
     @staticmethod
