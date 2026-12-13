@@ -136,7 +136,7 @@ capability 命名 `<scope>/<verb>`（scope = `robot` / `capture` / `infer` / `no
 | 方法   | 路径                      | 租约          | 说明                                                                                                                                                       |
 | ------ | ------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | POST   | `/v1/captures`            | 必需          | `enter`：`session run capture`（READY → ACTIVE，选择 + 启动一步）                                                                                          |
-| GET    | `/v1/captures`            | 无            | 状态快照：node/session/adapter、**capture_status**（运行位 + 元信息 + recorder 诊断 + 数据目录）、disk、lease_id                                           |
+| GET    | `/v1/captures`            | 无            | 状态快照：node/session/adapter、**capture_status**（共享字段见 [`state.py`](../../src/motrix_edge/server/state.py)；本端点另附数据目录）、disk、lease_id   |
 | GET    | `/v1/captures/precheck`   | 无            | 只读预检：节点 / 会话 / 机器人就绪 + 磁盘 + lease_id / leasable                                                                                            |
 | GET    | `/v1/captures/meta`       | 无            | 采集元信息选项（运行根目录 `config/capture.yml` 的 `meta` 段，前端选择列表）                                                                               |
 | POST   | `/v1/captures/meta`       | 必需          | 选项管理：新增 `{key, value}`（分类不存在则创建）；重复 400                                                                                                |
@@ -213,11 +213,11 @@ correlation 中间件（必须 `async def`）。原因：handler 内部全是**�
 ## 状态读取（只读缓存）
 
 `/v1/captures` 与 `/v1/infers` 的状态快照都含「当前节点绑定的 adapter」与「机器人进程采集
-状态」两段，统一由 `server/state.py` 提供（`adapter_ref` / `adapter_state` /
+状态」两段，统一由 [`state.py`](../../src/motrix_edge/server/state.py) 提供（`adapter_ref` / `adapter_state` /
 `capture_status` / `capture_raw`）——**同一份字段定义，两个服务共用**，不再各自逐字段实现。
 
 只读 `EdgeNode` 的**缓存**字段（adapter 身份与心跳 `running` / `control_hz` / `measured_hz` /
-`streams`、遥操作位 `teleop` / `teleop_mode`、采集 `running` / `meta` / `recording`；由节点主循环
+`streams`、遥操作位 `teleop` / `teleop_mode`、采集状态；由节点主循环
 周期刷新），**不**因前端轮询触发对机器人进程的实时请求：edge 运行不依赖前端。
 
 ## 错误语义
