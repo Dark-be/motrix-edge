@@ -45,8 +45,8 @@ class FakeRobotAdapter(RobotAdapter):
     """内存态假适配器：模拟观测缓存 / 数据状态 / 健康状态，无硬件无网络。
 
     - ``observe`` 返回有限 qpos / action（含图像键，JPEG bytes）；
-    - ``capture_status`` 返回采集状态（运行位 + 元信息 + 数据目录 + recorder 诊断；数据由
-      SDK 自维护，无回合控制）；
+    - ``capture_status`` 返回 ``CaptureStatus``（字段由该类型定义；数据由 SDK 自维护，
+      无回合控制）；
     - ``health`` / ``ready`` / ``release`` 反映进程可用性（SDK 自维护硬件与连接）。
     """
 
@@ -202,7 +202,7 @@ class FakeRobotAdapter(RobotAdapter):
 
     # -- 采集状态 / 元信息同步（进程自维护；供测试断言）--------------------------
     def capture_status(self):
-        """采集状态：运行位 + 元信息 + 数据目录 + recorder 诊断。"""
+        """返回采集状态；字段定义见 ``CaptureStatus``。"""
         return CaptureStatus(
             running=self.capture_running,
             meta=dict(self.capture_meta),
