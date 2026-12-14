@@ -54,7 +54,7 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.package-data]
 # 配置随包分发：yml 是各机型的示例配置（现场值放 <根>/config），gravity/*.json 是重力参数
-config = ["*.yml", "gravity/*.json"]
+config = ["*.yml", "gravity/*.json", "calibration/*.json"]
 
 [tool.setuptools.packages.find]
 # 仅在 src/ 下发现包

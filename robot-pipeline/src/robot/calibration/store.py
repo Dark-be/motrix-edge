@@ -14,9 +14,8 @@
 
 """calibration/store —— 标定产物（``<根>/config/calibration/frames.json``）的读取与写出。
 
--   **不播种 / 不占位**：本地没有副本时**不写盘**，也不随包分发某台机器的实测外参；
-    未标定就明确返回不可用。一份属于其他台位的外参比没有外参更危险，换台位 / 动过相机后
-    必须重标并用 ``--install`` 写入本机运行目录。
+-   **本地优先、不播种**：本地没有副本时不写盘，回落到随包的实测台位产物并告警；
+    换台位 / 动过相机后必须重标并用 ``--install`` 写入本机运行目录。
 -   **不抛**：机器人进程不该因为标定产物写坏了起不来。非法产物 → **整份忽略** + 一条 WARNING，
     坐标功能视为不可用，其余链路（观测 / 采集 / 推理）照常；
 -   **缓存**：外参是静态元数据（``GET /v1/cameras`` 每次请求都会读），进程内缓存一份；
@@ -80,7 +79,7 @@ def _load(local_first: bool = True) -> tuple[FrameSet | None, str | None]:
 
 
 def load_frames(*, use_cache: bool = True) -> FrameSet | None:
-    """读标定产物：本机产物缺失或非法时返回 ``None``，并去重打印 WARNING。"""
+    """读标定产物：本地优先，缺失时回落包内产物；非法时返回 ``None``。"""
     global _cache, _loaded
     if use_cache and _loaded:
         return _cache

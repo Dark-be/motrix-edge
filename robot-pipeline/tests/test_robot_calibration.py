@@ -280,14 +280,15 @@ def test_samples_validation_failures(samples_module, mutate, match):
 # ---- 产物读写（store）--------------------------------------------------------
 
 
-def test_store_requires_local_artifact_then_local_wins(calibration, store):
-    """本地无产物时明确不可用；写出本机产物后立即生效。"""
+def test_store_uses_packaged_artifact_then_local_wins(calibration, store):
+    """本地无产物时使用包内实测产物；写出本机产物后立即覆盖。"""
     import motrix_edge.geometry as geometry
 
     store.reset_cache()
-    assert store.load_frames() is None
-    with pytest.raises(FileNotFoundError):
-        store.effective_path()
+    packaged = store.effective_path()
+    assert packaged.name == "frames.json"
+    assert packaged != store.frames_path()
+    assert store.load_frames().tool == "external-mirror"
 
     frames = geometry.FrameSet(
         arms={"left": IDENTITY},
