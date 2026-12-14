@@ -520,7 +520,11 @@ class RpentService:
                 "action_space": ActionSpace.JOINT_DELTA.value,
                 "supported": view.supports(ActionSpace.JOINT_DELTA),
             },
-            "move_to": {"input_frame": "world"},
+            "move_to": {
+                "input_frame": "world",
+                "rpy_optional": True,
+                "without_rpy": "robot_ik_grasp_pose_or_keep_target",
+            },
             "look_at": {
                 "pointing_axis": self._ego_axes.forward,
                 "roll": ROLL_FREE,
@@ -1266,7 +1270,8 @@ class RpentService:
         """``env.move_to``：把末端**移到 ``world`` 帧的给定点**（绝对目标，机器人侧 IK 解算）。
 
         ``target`` = ``world``（= 左臂基座，米）下的 xyz；``rpy`` 可选（同样是 ``world`` 帧的末端
-        姿态，不给 = 保持当前目标姿态）。这是**绝对目标点**工具，也是它跟两类增量工具的分工：
+        姿态；不给时由 Piper 机器人按 IK 与关节裕量选径向向下抓取姿态）。
+        这是**绝对目标点**工具，也是它跟两类增量工具的分工：
         ``translate_tool`` / ``rotate_tool`` 看末端语义轴，``translate_world`` 的增量看 ``world`` 固定轴，
         ``move_to`` / ``look_at`` / ``get_object_position`` 的目标点则共用 ``world``，agent 不用换算。
 
@@ -1312,6 +1317,7 @@ class RpentService:
         stride = self._qpos_stride(ActionSpace.POSE)
         command = np.asarray(pose, dtype=np.float32).copy()
         targets: list[list[float]] = []
+        selections: list[dict | None] = []
         for index in indices:
             start = index * stride
             name = str(arms[index]) if index < len(arms) else ""
@@ -1323,6 +1329,26 @@ class RpentService:
                 command[start + 3 : start + 6] = matrix_to_rpy(
                     T_world_base[:3, :3].T @ rpy_to_matrix(rpy_world)
                 ).astype(np.float32)
+                selections.append(None)
+            else:
+                suggest = getattr(_adapter, "suggest_grasp_pose", None)
+                selected = None
+                if callable(suggest):
+                    try:
+                        selected = suggest(name, point_base.tolist())
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 501:
+                            raise RpentError(f"move_to grasp pose selection failed: {exc}", kind="unreachable") from exc
+                if selected is not None:
+                    values = np.asarray(selected.get("pose"), dtype=np.float64).reshape(-1)
+                    if (
+                        values.shape != (6,)
+                        or not np.all(np.isfinite(values))
+                        or not np.allclose(values[:3], point_base, atol=1e-5)
+                    ):
+                        raise RpentError("robot returned invalid grasp pose", kind="state")
+                    command[start + 3 : start + 6] = values[3:].astype(np.float32)
+                selections.append(selected)
             targets.append([round(float(value), 6) for value in point_base])
         reply = {
             "ok": True,
@@ -1331,6 +1357,7 @@ class RpentService:
             "input_frame": "world",
             "base_source": base_source,
             "target_base": targets,  # 换算到各臂基座系后的点（与 indices 同序，便于现场核对）
+            "grasp_selections": selections,
             "target": command,
             "states": self._state_vector(frame),
         }

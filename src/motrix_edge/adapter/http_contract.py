@@ -81,6 +81,7 @@ PATH_CAMERAS = "/v1/cameras"  # 相机静态元数据
 PATH_RESET = "/v1/reset"  # 程序复位到 home
 PATH_EXECUTE = "/v1/execute"  # 直接下发 raw 动作
 PATH_ROLLOUT = "/v1/rollout"  # 推理闭环：模型 action（按 layout / arms 下发）
+PATH_SUGGEST_GRASP_POSE = "/v1/poses/grasp"  # 只读：给 xyz 选 IK 可达且关节裕量高的位姿
 PATH_TELEOP = "/v1/teleop"  # 设置遥操作（enabled=true 遥操作 / false 程控；mode 可选）
 PATH_SAFE_STOP = "/v1/safe_stop"  # 安全停止（软停：停发指令并保持位姿，不断电）
 PATH_TASK_STATUS = "/v1/task/status"  # 可选任务状态（成功判据 / 通用进度 + 任务详情）

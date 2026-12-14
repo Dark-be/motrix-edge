@@ -47,6 +47,39 @@ def _quaternion_angle(first: np.ndarray, second: np.ndarray) -> float:
     return 2.0 * float(np.arccos(np.clip(abs(float(np.dot(first, second))), -1.0, 1.0)))
 
 
+def test_radial_grasp_selection_uses_reachable_pose_with_joint_headroom(kinematics) -> None:
+    grasp = importlib.import_module("robot.kinematics.grasp_pose")
+    model = kinematics.PiperKinematics()
+    seed = np.array([0.0, 0.1, 0.0, 0.0, 0.0, 0.0])
+
+    def solve(flange, start, home):
+        return kinematics.solve_ik(model, kinematics.pose6_to_pose7(flange), start, fallback_seeds=(home,))
+
+    tcp_offset = np.array([0.0, 0.0, 0.13])
+    selected = grasp.select_grasp_pose(np.array([0.35, 0.0, 0.20]), seed, seed, tcp_offset, model.joint_limits, solve)
+    assert selected is not None
+    np.testing.assert_allclose(selected["pose"][:3], [0.35, 0.0, 0.20])
+    assert selected["joint_margin"] > 0.2
+    from robot.kinematics.tcp import from_tcp_block
+
+    assert solve(from_tcp_block(selected["pose"], tcp_offset), seed, seed).ok
+
+
+def test_radial_grasp_selection_rejects_when_every_ik_candidate_fails(kinematics) -> None:
+    grasp = importlib.import_module("robot.kinematics.grasp_pose")
+    seed = np.zeros(6)
+    failed = kinematics.IkResult(False, None, float("inf"), float("inf"), 0, "max_iters")
+    selected = grasp.select_grasp_pose(
+        np.array([0.35, 0.0, 0.20]),
+        seed,
+        seed,
+        None,
+        kinematics.PIPER_JOINT_LIMITS,
+        lambda flange, start, home: failed,
+    )
+    assert selected is None
+
+
 def _quaternion_delta_vector(current: np.ndarray, target: np.ndarray) -> np.ndarray:
     """测试用的 xyzw 相对旋转向量，仅用于有限差分校验 MotrixSim Jacobian。"""
     x1, y1, z1, w1 = target

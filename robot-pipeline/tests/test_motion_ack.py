@@ -941,6 +941,25 @@ def test_http_rollout_maps_takeover_to_conflict():
     assert response.status_code == 409
 
 
+def test_http_grasp_pose_preview_is_read_only_and_reports_unsupported():
+    env = _http_env()
+    with TestClient(create_app(env)) as client:
+        unsupported = client.post("/v1/poses/grasp", json={"arm": "left", "target": [0.3, 0.0, 0.2]})
+        assert unsupported.status_code == 501
+
+        calls = []
+
+        def suggest(arm, target):
+            calls.append((arm, target))
+            return {"pose": [*target, 0.0, 0.2, 0.0], "joint_margin": 0.2}
+
+        env.robot.suggest_grasp_pose = suggest
+        response = client.post("/v1/poses/grasp", json={"arm": "left", "target": [0.3, 0.0, 0.2]})
+    assert response.status_code == 200
+    assert calls == [("left", [0.3, 0.0, 0.2])]
+    assert response.json()["joint_margin"] == 0.2
+
+
 def test_http_execute_does_not_expose_rollout_takeover_conflict():
     with TestClient(create_app(_http_env(execute_error=TakeoverActiveError("teleop active")))) as client:
         response = client.post("/v1/execute", json={"action": [1, 2]})

@@ -41,6 +41,8 @@ from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.dynamics.gravity import validate_gravity_config
 from robot.kinematics import IK_CONFIG_KEYS
+from robot.kinematics.grasp_pose import select_grasp_pose
+from robot.kinematics.piper import PIPER_JOINT_LIMITS
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 
 
@@ -244,6 +246,33 @@ class DualPiperRobot(BaseRobot):
                 raise CartesianActionError(f"{self.name}: {arm} arm pose target rejected ({result.describe()})")
             solved[span] = np.asarray(result.q, dtype=np.float64)
         return solved
+
+    def suggest_grasp_pose(self, arm: str, target: list[float]) -> dict:
+        """Select an IK-feasible, downward radial TCP pose without moving the robot.
+
+        The radial construction comes from the world-Z button press; its task-specific
+        tilt ceiling is replaced by a bounded search scored by Piper joint headroom.
+        The normal pose action solves IK again at submission time.
+        """
+        if arm not in self.ARM_NAMES:
+            raise ValueError(f"unknown arm {arm!r}")
+        point = np.asarray(target, dtype=np.float64).reshape(-1)
+        if point.shape != (3,) or not np.all(np.isfinite(point)):
+            raise ValueError("target must contain three finite base-frame coordinates")
+        index = self.ARM_NAMES.index(arm)
+        joint_span = slice(index * self.JOINTS_PER_ARM, (index + 1) * self.JOINTS_PER_ARM)
+        joints = self._target_joints()
+        home = np.asarray(self.init_joint, dtype=np.float64)[joint_span]
+
+        def solve(flange, start, fallback):
+            return PiperController.pose_to_joint(flange, start, fallback_seeds=(fallback,), **self.ik_config)
+
+        selected = select_grasp_pose(
+            point, joints[joint_span], home, self.tcp_offset_of(arm), PIPER_JOINT_LIMITS, solve
+        )
+        if selected is None:
+            raise CartesianActionError(f"{self.name}: no IK-feasible radial grasp pose for {arm} at {point.tolist()}")
+        return selected
 
     def _create_masters(self):
         return {name: PiperController(name) for name in ("left_master", "right_master")}

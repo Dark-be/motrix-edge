@@ -91,6 +91,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_RESET,
     PATH_ROLLOUT,
     PATH_SAFE_STOP,
+    PATH_SUGGEST_GRASP_POSE,
     PATH_TELEOP,
 )
 from motrix_edge.adapter.shm_contract import ObsShmReader
@@ -429,6 +430,12 @@ class HttpShmAdapter(RobotAdapter):
         normalized = self._normalize_action_group(actions, "rollout")
         self.rollout_calls += 1
         return bool(self._submit_motion(lambda: self._post_rollout(PATH_ROLLOUT, {FIELD_ACTIONS: normalized})))
+
+    def suggest_grasp_pose(self, arm: str, target_base: list[float]) -> dict:
+        """Ask the robot's own IK for a position-only radial grasp pose; no motion."""
+        response = self._client().post(PATH_SUGGEST_GRASP_POSE, json={"arm": arm, "target": target_base})
+        response.raise_for_status()
+        return response.json()
 
     def _action_request(self, action: Action, operation: str, layout, arms) -> tuple[np.ndarray, str, dict]:
         """统一构造 execute / rollout 请求，避免两条入口的布局与作用域字段发生漂移。"""

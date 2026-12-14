@@ -48,6 +48,7 @@ from config import get_log_dir
 from env.base_env import CommandDeadlineExceeded, CommandReplyTimeout, TakeoverActiveError
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from robot.base_robot import CartesianActionError
 from robot.calibration.store import load_frames
 from utils.data_handler import debug_print, file_log_enabled
 from utils.logging import uvicorn_log_config
@@ -117,6 +118,7 @@ from motrix_edge.adapter.http_contract import (
     PATH_RESET,
     PATH_ROLLOUT,
     PATH_SAFE_STOP,
+    PATH_SUGGEST_GRASP_POSE,
     PATH_TELEOP,
     TELEOP_MODES,
     VALUE_MOUNT_FIXED,
@@ -265,6 +267,7 @@ def _robot_endpoints() -> list[str]:
         PATH_RESET,
         PATH_EXECUTE,
         PATH_ROLLOUT,
+        PATH_SUGGEST_GRASP_POSE,
         PATH_TELEOP,
         PATH_SAFE_STOP,
         PATH_CAPTURE_STATUS,
@@ -287,6 +290,14 @@ class ExecutorActionRequest(BaseModel):
     executor: str = Field(..., min_length=1, description="执行器：当前 arm/<name>；base 预留")
     layout: str = Field(..., min_length=1, description="该执行器的动作布局")
     values: list[float] = Field(..., description="按 executor/layout 解释的动作值")
+
+
+class GraspPoseRequest(BaseModel):
+    """Read-only position-only grasp pose search, in the selected arm's base frame."""
+
+    model_config = ConfigDict(extra="forbid")
+    arm: str
+    target: list[float] = Field(..., min_length=3, max_length=3)
 
 
 class ActionRequest(BaseModel):
@@ -626,6 +637,18 @@ def create_app(env, host: str | None = None, port: int | None = None) -> FastAPI
             lambda actions: env.robot_rollout_actions(actions),
             takeover_conflict=True,
         )
+
+    @app.post(PATH_SUGGEST_GRASP_POSE)
+    def suggest_grasp_pose(req: GraspPoseRequest):
+        """Search the actual Piper IK and soft limits without submitting a command."""
+        _require_ready()
+        suggest = getattr(robot, "suggest_grasp_pose", None)
+        if not callable(suggest):
+            raise HTTPException(status_code=501, detail="position-only grasp pose is unsupported")
+        try:
+            return suggest(req.arm, req.target)
+        except (ValueError, CartesianActionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post(PATH_TELEOP)
     def teleop(req: TeleopRequest):

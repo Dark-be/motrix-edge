@@ -2678,6 +2678,32 @@ def test_move_to_sends_absolute_pose_from_world_point(env, method) -> None:
     assert np.allclose(reply["target_base"][0], np.asarray(target_world) - np.asarray(offset))
 
 
+def test_move_to_uses_robot_selected_grasp_pose_when_rpy_is_omitted(env) -> None:
+    service, _node, adapter, *_ = env
+    adapter._frame_set = anchored_frames((0.0, -0.6416, 0.0))
+    calls = []
+
+    def suggest(arm, target):
+        calls.append((arm, target))
+        return {"pose": [*target, 0.2, -0.3, 0.4], "joint_margin": 0.25, "tilt_deg": 65.0}
+
+    adapter.suggest_grasp_pose = suggest
+    reply = service.call("env.move_to", kwargs={"arm": "right", "target": [0.2, 0.1, 0.3], "settle": False})
+    pushed, layout = adapter.rollout_calls[-1]
+    assert layout == "pose"
+    assert calls == [("right", pytest.approx([0.2, 0.7416, 0.3]))]
+    np.testing.assert_allclose(pushed[9:12], [0.2, -0.3, 0.4])
+    assert reply["grasp_selections"][0]["joint_margin"] == 0.25
+
+
+def test_move_to_rejects_invalid_robot_grasp_pose(env) -> None:
+    service, _node, adapter, *_ = env
+    adapter.suggest_grasp_pose = lambda arm, target: {"pose": [9.0, *target[1:], 0.0, 0.0, 0.0]}
+    with pytest.raises(RpentError, match="invalid grasp pose"):
+        service.call("env.move_to", kwargs={"arm": "left", "target": [0.2, 0.1, 0.3], "settle": False})
+    assert not adapter.rollout_calls
+
+
 @pytest.mark.parametrize("method", ("env.move_to", "env.move_to"))
 def test_move_to_converts_world_rpy_into_the_arm_base(env, method) -> None:
     """给了 ``rpy``（同样是 ``world`` 帧）→ 按 ``R_base = R_base_world · R_world`` 换算。"""
@@ -2730,6 +2756,7 @@ def test_env_meta_describes_delta_frame_and_look_at(client) -> None:
     assert meta["translate_world"] == {"input_frame": "world", "delta_axes": ["x", "y", "z"], "unit": "m"}
     assert meta["translate_tool"]["input_frame"] == "tool"
     assert meta["move_to"]["input_frame"] == "world"
+    assert meta["move_to"]["without_rpy"] == "robot_ik_grasp_pose_or_keep_target"
     assert meta["set_joint_positions"] == {"unit": "rad", "joint_dim_per_arm": 6, "mode": "absolute"}
     assert meta["offset_joints"] == {
         "unit": "rad",
