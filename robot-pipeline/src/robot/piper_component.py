@@ -19,12 +19,9 @@ from typing import Any
 
 import numpy as np
 
+from robot.arm_schemas import GRIPPER_SCHEMA, JOINT_SCHEMA, POSE_SCHEMA
 from robot.assembly import Component, Observation, Operation
 from robot.controller.piper_mit_profiles import resolve_mit_profiles
-
-JOINT_SCHEMA = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
-GRIPPER_SCHEMA = {"type": "number", "minimum": 0, "maximum": 1}
-POSE_SCHEMA = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
 
 
 class PiperArmComponent(Component):

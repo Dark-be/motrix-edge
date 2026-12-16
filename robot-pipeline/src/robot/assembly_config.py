@@ -31,24 +31,32 @@ def build_assembly(
     """Instantiate components by driver name, after machine profile merging."""
     if not isinstance(config, Mapping):
         raise ValueError("robot config must be a mapping")
-    allowed = {"name", "type", "controllers", "sensors", "teleop"}
+    allowed = {"name", "type", "controllers", "sensors", "teleop", "recording"}
     if set(config) - allowed:
         raise ValueError(f"unknown robot config keys {sorted(set(config) - allowed)}")
     name = config.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("robot.name must be a nonempty string")
     if factories is None:
+        from robot.alicia_component import AliciaLeaderComponent
         from robot.camera_component import RealsenseCameraComponent
+        from robot.cv2_camera_component import Cv2CameraComponent
         from robot.navigation.water import WaterBaseComponent
         from robot.piper_component import PiperArmComponent
 
-        factories = {"piper": PiperArmComponent, "realsense": RealsenseCameraComponent, "water": WaterBaseComponent}
+        factories = {
+            "piper": PiperArmComponent,
+            "alicia_leader": AliciaLeaderComponent,
+            "realsense": RealsenseCameraComponent,
+            "cv2_camera": Cv2CameraComponent,
+            "water": WaterBaseComponent,
+        }
 
     robot_type = config.get("type", "assembly")
-    if robot_type == "dual_piper_assembly":
-        from robot.dual_piper_assembly import DualPiperAssemblyRobot
+    if robot_type in {"dual_piper_assembly", "dual_alicia_piper_assembly", "dual_arm_teleop"}:
+        from robot.dual_arm_teleop import DualArmTeleopRobot
 
-        robot = DualPiperAssemblyRobot(name, config.get("teleop"))
+        robot = DualArmTeleopRobot(name, config.get("teleop"))
     elif robot_type == "assembly":
         if "teleop" in config:
             raise ValueError("robot.teleop requires a composition implementation")
@@ -69,4 +77,8 @@ def build_assembly(
     validate = getattr(robot, "validate_composition", None)
     if callable(validate):
         validate()
+    if "recording" in config:
+        from robot.observation_recorder import ObservationRecorder
+
+        robot.recorder = ObservationRecorder(robot, config["recording"])
     return robot

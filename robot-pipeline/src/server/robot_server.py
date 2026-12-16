@@ -216,6 +216,8 @@ def build_app(config_name: str | None = None, machine: str | None = None):
     assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") in {
         "assembly",
         "dual_piper_assembly",
+        "dual_alicia_piper_assembly",
+        "dual_arm_teleop",
     }
     if assembly_mode:
         debug_print(

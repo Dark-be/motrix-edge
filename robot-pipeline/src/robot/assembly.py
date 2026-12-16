@@ -120,6 +120,7 @@ class RobotAssembly:
         self.ready = False
         self._motion_lock = RLock()
         self._controller_locks: dict[str, RLock] = {}
+        self._sensor_locks: dict[str, RLock] = {}
 
     def add_controller(self, name: str, component: Component) -> None:
         self._add(name, component, self.controllers)
@@ -157,6 +158,8 @@ class RobotAssembly:
         destination[name] = component
         if destination is self.controllers:
             self._controller_locks[name] = RLock()
+        else:
+            self._sensor_locks[name] = RLock()
 
     def _component(self, name: str) -> Component:
         try:
@@ -197,6 +200,8 @@ class RobotAssembly:
         if not self.ready:
             return
         try:
+            if self.recorder is not None and getattr(self.recorder, "active", False):
+                self.recorder.cancel()
             self.safe_stop()
         finally:
             self.ready = False
@@ -225,7 +230,9 @@ class RobotAssembly:
         source = self._component(component)
         if observation not in {spec.name for spec in source.OBSERVATIONS}:
             raise ValueError(f"component {component!r} does not provide {observation!r}")
-        return source.read(observation)
+        lock = self._controller_locks.get(component) or self._sensor_locks[component]
+        with lock:
+            return source.read(observation)
 
     def observe_stream(self, component: str, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
         if not self.ready:
@@ -234,7 +241,9 @@ class RobotAssembly:
         spec = next((item for item in source.OBSERVATIONS if item.name == observation), None)
         if spec is None or spec.transport != "stream" or channel not in spec.channels:
             raise ValueError(f"component {component!r} does not provide stream {observation!r}/{channel!r}")
-        return source.read_stream(observation, channel)
+        lock = self._controller_locks.get(component) or self._sensor_locks[component]
+        with lock:
+            return source.read_stream(observation, channel)
 
     def task_status(self, component: str, task_id: str) -> Any:
         if not self.ready:

@@ -23,7 +23,7 @@ from robot.assembly import Operation
 from robot.base_robot import BaseRobot
 
 
-class DualPiperAssemblyRobot(BaseRobot):
+class DualArmTeleopRobot(BaseRobot):
     COMPOSITIONS = (
         Operation(
             "teleop",

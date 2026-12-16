@@ -1,0 +1,81 @@
+"""Alicia leaders and USB cameras use the same assembly contract as Piper followers."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from config import deep_merge
+from robot.alicia_component import AliciaLeaderComponent
+from robot.assembly_config import build_assembly
+from robot.cv2_camera_component import Cv2CameraComponent
+
+
+class AliciaDriver:
+    def __init__(self):
+        self.options = None
+
+    def connect(self, **options):
+        self.options = options
+
+    def disconnect(self):
+        pass
+
+    def get_joint(self):
+        return np.zeros(6)
+
+    def get_gripper(self):
+        return 0.5
+
+
+class CameraDriver:
+    def __init__(self):
+        self.options = None
+
+    def connect(self, **options):
+        self.options = options
+
+    def disconnect(self):
+        pass
+
+    def get_information(self):
+        return {"color": np.zeros((2, 2, 3), dtype=np.uint8), "timestamp_ns": 123}
+
+
+def test_alicia_and_usb_camera_components_without_hardware():
+    leader_driver, camera_driver = AliciaDriver(), CameraDriver()
+    leader = AliciaLeaderComponent("master/left", {"port": "/dev/ttyUSB0", "read_hz": 20}, driver=leader_driver)
+    camera = Cv2CameraComponent(
+        "camera/wrist",
+        {"device": "/dev/video0", "stream": {"width": 2, "height": 2, "fps": 15}},
+        driver=camera_driver,
+    )
+    leader.connect()
+    camera.connect()
+    assert leader_driver.options == {"port": "/dev/ttyUSB0", "collect_frequency_hz": 20.0}
+    assert camera_driver.options["device"] == "/dev/video0"
+    assert leader.read("joint").shape == (6,)
+    assert camera.read_stream("frame", "color")[1:] == ("image/jpeg", {"X-Timestamp-Ns": "123"})
+    assert leader.manifest()["operations"] == []
+    leader.disconnect()
+    camera.disconnect()
+
+
+def test_dual_alicia_example_requires_machine_profile_ports():
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_alicia_piper_assembly.yml"
+    model = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
+    with pytest.raises(ValueError, match="nonempty port"):
+        build_assembly(model)
+    profile = {
+        "controllers": {"master/left": {"port": "/dev/ttyUSB0"}, "master/right": {"port": "/dev/ttyUSB1"}},
+        "sensors": {
+            "camera/head": {"serial": "head-serial"},
+            "camera/left_wrist": {"device": "/dev/video0"},
+            "camera/right_wrist": {"device": "/dev/video2"},
+        },
+    }
+    robot = build_assembly(deep_merge(model, profile))
+    assert robot.manifest()["recording"] is True
+    assert robot.manifest()["compositions"][0]["name"] == "teleop"
+    assert robot.controllers["master/left"].port == "/dev/ttyUSB0"
+    assert robot.sensors["camera/right_wrist"].device == "/dev/video2"
