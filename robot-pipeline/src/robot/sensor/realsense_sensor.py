@@ -49,6 +49,7 @@ class RealsenseSensor(Sensor):
         self.devices = None
         self.pipeline = None
         self.config = None
+        self._align = None
 
     def connect(
         self,
@@ -57,6 +58,9 @@ class RealsenseSensor(Sensor):
         enable_depth=False,
         color_size=None,
         color_fps=30,
+        depth_size=None,
+        depth_fps=30,
+        depth_alignment="raw",
     ):
         """连接 RealSense，选择 color 输出格式（jpg | raw）。
 
@@ -87,6 +91,22 @@ class RealsenseSensor(Sensor):
             raise ValueError(f"Invalid color_fps: {color_fps!r}")
         color_size = tuple(int(value) for value in color_size)
         color_fps = int(color_fps)
+        if depth_size is None:
+            depth_size = (640, 480)
+        if (
+            not isinstance(depth_size, (list, tuple))
+            or len(depth_size) != 2
+            or any(type(value) is not int or value <= 0 for value in depth_size)
+        ):
+            raise ValueError(f"Invalid depth_size: {depth_size!r}")
+        if type(depth_fps) is not int or depth_fps <= 0:
+            raise ValueError(f"Invalid depth_fps: {depth_fps!r}")
+        if depth_alignment not in {"raw", "aligned_to_color"}:
+            raise ValueError(f"Invalid depth_alignment: {depth_alignment!r}")
+        if not enable_depth and depth_alignment != "raw":
+            raise ValueError("depth_alignment requires enable_depth")
+        self.depth_alignment = depth_alignment
+        self._align = rs.align(rs.stream.color) if depth_alignment == "aligned_to_color" else None
 
         self.context = rs.context()
         self.devices = list(self.context.query_devices())
@@ -128,7 +148,7 @@ class RealsenseSensor(Sensor):
         # Enable color stream only
         self.config.enable_stream(rs.stream.color, *color_size, rs.format.bgr8, color_fps)
         if enable_depth:
-            self.config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+            self.config.enable_stream(rs.stream.depth, *depth_size, rs.format.z16, depth_fps)
 
         try:
             self.pipeline.start(self.config)
@@ -157,6 +177,8 @@ class RealsenseSensor(Sensor):
         """读取完整观测，并保留同一帧组的硬件/主机采样时间。"""
         image = self._new_frame()
         frame = self.pipeline.wait_for_frames()
+        if self._align is not None:
+            frame = self._align.process(frame)
 
         times, metadata, source_frames = {}, {}, {}
         for stream in ("color", "depth") if self.enable_depth else ("color",):

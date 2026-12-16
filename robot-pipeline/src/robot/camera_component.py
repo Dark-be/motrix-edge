@@ -1,0 +1,91 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
+"""RealSense stream settings belong to the camera component."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from robot.assembly import Component, Observation
+
+
+def _resolution(value: Any, label: str) -> tuple[int, int]:
+    if not isinstance(value, dict) or set(value) != {"width", "height"}:
+        raise ValueError(f"{label} requires width and height")
+    width, height = value["width"], value["height"]
+    if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+        raise ValueError(f"{label} width and height must be positive integers")
+    return width, height
+
+
+class RealsenseCameraComponent(Component):
+    KIND = "camera"
+    OBSERVATIONS = (Observation("frame"),)
+
+    def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
+        if not isinstance(config, dict) or set(config) - {"driver", "serial", "stream"}:
+            raise ValueError(f"sensor {name!r} has invalid config")
+        self.name = name
+        self.serial = config.get("serial")
+        if not isinstance(self.serial, str) or not self.serial.strip():
+            raise ValueError(f"sensor {name!r} requires a nonempty serial")
+        stream = config.get("stream")
+        if not isinstance(stream, dict) or set(stream) - {"color", "depth"}:
+            raise ValueError(f"sensor {name!r} requires color and optional depth stream settings")
+        color = stream.get("color")
+        if not isinstance(color, dict) or set(color) != {"width", "height", "fps"}:
+            raise ValueError(f"sensor {name!r} color requires width, height and fps")
+        self.color_size = _resolution({key: color[key] for key in ("width", "height")}, "color")
+        self.color_fps = color["fps"]
+        if type(self.color_fps) is not int or self.color_fps <= 0:
+            raise ValueError("color fps must be a positive integer")
+        depth = stream.get("depth")
+        self.enable_depth = depth is not None
+        self.depth_alignment = "raw"
+        self.depth_size = (640, 480)
+        self.depth_fps = 30
+        if depth is not None:
+            if not isinstance(depth, dict) or set(depth) != {"width", "height", "fps", "alignment"}:
+                raise ValueError("depth requires width, height, fps and alignment")
+            self.depth_size = _resolution({key: depth[key] for key in ("width", "height")}, "depth")
+            self.depth_fps = depth["fps"]
+            if type(self.depth_fps) is not int or self.depth_fps <= 0:
+                raise ValueError("depth fps must be a positive integer")
+            self.depth_alignment = depth["alignment"]
+            if self.depth_alignment not in {"raw", "aligned_to_color"}:
+                raise ValueError("depth alignment must be raw or aligned_to_color")
+        if driver is None:
+            from robot.sensor.realsense_sensor import RealsenseSensor
+
+            driver = RealsenseSensor(name)
+        self.driver = driver
+
+    def connect(self) -> None:
+        self.driver.connect(
+            device=self.serial,
+            pixel_format="raw",
+            color_size=self.color_size,
+            color_fps=self.color_fps,
+            enable_depth=self.enable_depth,
+            depth_size=self.depth_size,
+            depth_fps=self.depth_fps,
+            depth_alignment=self.depth_alignment,
+        )
+
+    def disconnect(self) -> None:
+        self.driver.disconnect()
+
+    def read(self, observation: str) -> Any:
+        if observation != "frame":
+            raise ValueError(f"unknown observation {observation!r}")
+        return self.driver.get_information()
