@@ -37,7 +37,7 @@ class AssemblyClient:
     """Pass typed component intent through without an arm layout assumption."""
 
     def __init__(self, endpoint: str, *, client: httpx.Client | None = None):
-        self._client = client or httpx.Client(base_url=endpoint, timeout=5.0)
+        self._client = client or httpx.Client(base_url=endpoint, timeout=15.0)
         self._owns_client = client is None
         self._manifest: dict | None = None
 

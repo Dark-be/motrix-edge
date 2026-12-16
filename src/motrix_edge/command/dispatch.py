@@ -24,7 +24,15 @@ HTTP 唯一的差异。本层不认识 HTTP / 租约 / capability。
 """
 
 from .core import Command, CommandBus, CommandResult
-from .naming import CMD_NODE_RESET, CMD_ROBOT_ESTOP
+from .naming import (
+    CMD_COMPONENT_CANCEL,
+    CMD_COMPONENT_EXECUTE,
+    CMD_NODE_RESET,
+    CMD_ROBOT_ESTOP,
+    CMD_ROBOT_RECORDING_CANCEL,
+    CMD_ROBOT_RECORDING_END,
+    CMD_ROBOT_RECORDING_START,
+)
 from .registry import CommandRegistry, build_command_registry
 
 # push 型命令（即发即忘，只入总线不等回执）：「不能等 / 不该等」的路径 —— 全局急停与节点复位。
@@ -32,6 +40,16 @@ PUSH_COMMANDS = (CMD_ROBOT_ESTOP, CMD_NODE_RESET)
 
 # 同步等回执的缺省超时（秒）；调用方（CLI 由人在终端等）可按需放宽。
 DEFAULT_TIMEOUT = 5.0
+ASSEMBLY_COMMAND_TIMEOUT = 20.0
+ASSEMBLY_COMMANDS = frozenset(
+    (
+        CMD_COMPONENT_EXECUTE,
+        CMD_COMPONENT_CANCEL,
+        CMD_ROBOT_RECORDING_START,
+        CMD_ROBOT_RECORDING_END,
+        CMD_ROBOT_RECORDING_CANCEL,
+    )
+)
 
 
 class CommandDispatcher:
@@ -63,7 +81,8 @@ class CommandDispatcher:
         if name in PUSH_COMMANDS:
             self._bus.push(cmd)
             return CommandResult(status="accepted")
-        return self._bus.submit(cmd, timeout=DEFAULT_TIMEOUT if timeout is None else timeout)
+        default_timeout = ASSEMBLY_COMMAND_TIMEOUT if name in ASSEMBLY_COMMANDS else DEFAULT_TIMEOUT
+        return self._bus.submit(cmd, timeout=default_timeout if timeout is None else timeout)
 
 
 __all__ = ["DEFAULT_TIMEOUT", "PUSH_COMMANDS", "CommandDispatcher"]

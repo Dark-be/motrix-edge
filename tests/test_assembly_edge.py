@@ -14,6 +14,8 @@ from motrix_edge.command import (
     CMD_ROBOT_RECORDING_END,
     CMD_ROBOT_RECORDING_START,
     Command,
+    CommandDispatcher,
+    CommandResult,
     build_command_registry,
 )
 from motrix_edge.errors import ErrorCode
@@ -160,3 +162,24 @@ def test_robot_recording_commands_are_routed_by_node():
     node._dispatch(Command(CMD_ROBOT_RECORDING_CANCEL, reply_to=replies.append))
     assert calls == [("start", {"operator": "demo"}), ("end",), ("cancel",)]
     assert [reply.data["state"] for reply in replies] == ["accepted", "finished", "canceled"]
+
+
+def test_component_commands_allow_vendor_round_trip_time():
+    class Bus:
+        def __init__(self):
+            self.timeouts = []
+
+        def submit(self, command, timeout):
+            self.timeouts.append((command.name, timeout))
+            return CommandResult(status="ok")
+
+    bus = Bus()
+    dispatcher = CommandDispatcher(bus)
+    dispatcher.dispatch(CMD_COMPONENT_EXECUTE)
+    dispatcher.dispatch(CMD_ROBOT_RECORDING_END)
+    dispatcher.dispatch("robot execute")
+    assert bus.timeouts == [
+        (CMD_COMPONENT_EXECUTE, 20.0),
+        (CMD_ROBOT_RECORDING_END, 20.0),
+        ("robot execute", 5.0),
+    ]
