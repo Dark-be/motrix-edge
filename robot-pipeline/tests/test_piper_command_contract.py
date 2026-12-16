@@ -20,7 +20,7 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
-from robot.base_robot import BaseRobot, CameraReadError
+from robot.arm_robot import ArmRobot, CameraReadError
 
 
 @pytest.fixture(scope="module")
@@ -202,7 +202,7 @@ def _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, *, warns):
     robot.target_action = np.full(robot.JOINT + robot.GRIPPER, 0.5)
     expected = robot.target_action.copy()
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     assert robot.enable_teleop()
     control_state = np.zeros(robot.JOINT + robot.GRIPPER)
@@ -1097,7 +1097,7 @@ def test_dual_piper_rejects_invalid_master_state_before_applying_offset(
 ):
     _, robot_module = piper_modules
     robot = robot_module.DualPiperRobot.__new__(robot_module.DualPiperRobot)
-    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    ArmRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
     robot.controllers = {
         "left_master": _MasterController(np.zeros(6), 0.25),
         "right_master": _MasterController(np.zeros(6), 0.75),
@@ -1143,7 +1143,7 @@ def test_dual_piper_master_target_returns_separate_segments(piper_modules):
 )
 def test_dual_alicia_invalid_master_segment_keeps_target(dual_alicia_module, monkeypatch, side, joint, gripper, warns):
     robot = dual_alicia_module.DualAliciaPiperRobot.__new__(dual_alicia_module.DualAliciaPiperRobot)
-    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    ArmRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
     robot.controllers = {
         "left_master": _MasterController(np.zeros(6), 0.25),
         "right_master": _MasterController(np.zeros(6), 0.75),
@@ -1165,7 +1165,7 @@ def test_dual_alicia_invalid_master_segment_keeps_target(dual_alicia_module, mon
 )
 def test_single_piper_invalid_leader_joint_keeps_target(single_piper_module, monkeypatch, joint, warns):
     robot = single_piper_module.SinglePiperRobot.__new__(single_piper_module.SinglePiperRobot)
-    BaseRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
+    ArmRobot.__init__(robot, {"init_joint": [0.0] * robot.JOINT})
     robot.controllers = {"leader": SimpleNamespace(get_leader_joint_angles=lambda: joint)}
     _assert_invalid_teleop_input_is_ignored(robot, monkeypatch, warns=warns)
 

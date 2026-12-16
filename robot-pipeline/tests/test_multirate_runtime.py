@@ -26,7 +26,7 @@ import pytest
 import streams.recording as recording_module
 from collector.mcap_collector import ActMcapCollector
 from env.base_env import BaseEnv
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from utils.recording_contract import RECORDING_ONLY_KEYS
 
 
@@ -226,8 +226,8 @@ class _Robot:
             "timestamp_metadata": {"color": {"capture_start_ns": stamp - 1_000_000}},
         }
 
-    CAMERA_PREFIX = BaseRobot.CAMERA_PREFIX
-    frames_observation = BaseRobot.frames_observation
+    CAMERA_PREFIX = ArmRobot.CAMERA_PREFIX
+    frames_observation = ArmRobot.frames_observation
 
     def _observation_from_state(self, state, frames):
         if state is None:

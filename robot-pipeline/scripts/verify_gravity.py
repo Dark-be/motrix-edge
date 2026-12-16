@@ -51,7 +51,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from config import resolve_config_file  # noqa: E402
-from robot.base_robot import step_toward  # noqa: E402
+from robot.arm_robot import step_toward  # noqa: E402
 from robot.calibration.gravity import (  # noqa: E402
     DEFAULT_SETTLE,
     DEFAULT_WINDOW,
@@ -71,7 +71,7 @@ from utils.data_handler import debug_print  # noqa: E402
 
 DEFAULT_HZ = 30.0
 SETTLE_TIMEOUT_S = 5.0  # 单个位形的判稳上限（超时 → 丢弃该点）
-# 与 BaseRobot.step_rad 的运行时缺省值一致；部署配置覆盖后，扫掠时须通过 --max-step 传入同值。
+# 与 ArmRobot.step_rad 的运行时缺省值一致；部署配置覆盖后，扫掠时须通过 --max-step 传入同值。
 DEFAULT_MAX_COMMAND_STEP_RAD = 0.1
 
 

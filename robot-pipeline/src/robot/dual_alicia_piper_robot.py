@@ -30,7 +30,7 @@ import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
-from robot.base_robot import BaseRobot, CameraReadError
+from robot.arm_robot import ArmRobot, CameraReadError
 from robot.controller.alicia_teach_controller import AliciaTeachController  # noqa: E402
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
@@ -40,7 +40,7 @@ from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 from robot.sensor.v4l2_sensor import V4l2Sensor  # noqa: E402
 
 
-class DualAliciaPiperRobot(BaseRobot):
+class DualAliciaPiperRobot(ArmRobot):
     NAME = "dual_alicia_piper"
     # Alicia 主手 + Piper 从臂当前只实现关节 / 夹爪控制，不复用带笛卡尔能力的 dual_piper adapter。
     ADAPTER_TYPE = "dual_alicia_piper"

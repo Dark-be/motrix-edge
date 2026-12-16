@@ -28,7 +28,7 @@ import robot.sensor.test_vision_sensor as test_vision_sensor_module
 import robot.sensor.v4l2_sensor as v4l2_sensor_module
 from collector.mcap_collector import ActMcapCollector
 from mcap_ros2.reader import read_ros2_messages
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from robot.sensor.test_vision_sensor import TestVisionSensor as _TestVisionSensor
 from utils.observation_time import MAX_TIMESTAMP_SKEW_NS
 
@@ -49,7 +49,7 @@ def test_capture_reference_survives_queue_delay_and_clock_adjustment(tmp_path, m
     )
     stamp, metadata = realsense_module.RealsenseSensor._frame_time(frame, capture_ns)
     assert metadata == {"capture_start_ns": capture_ns}
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     event = robot.frames_observation(
         {
             "head": {
@@ -96,7 +96,7 @@ def test_aggregate_resolves_times_before_any_write(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("value", [True, "1790000000000000000", 1_790_000_000_000_000_000.0])
 def test_camera_assembly_rejects_invalid_timestamp_types(value):
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     with pytest.raises(ValueError, match="invalid timestamp_ns"):
         robot.frames_observation(
             {
@@ -110,7 +110,7 @@ def test_camera_assembly_rejects_invalid_timestamp_types(value):
 
 @pytest.mark.parametrize("reference", [True, "123", 1.5, -1, 2**64])
 def test_camera_assembly_rejects_invalid_capture_reference(reference):
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     with pytest.raises(ValueError, match="invalid capture_start_ns"):
         robot.frames_observation(
             {
@@ -124,7 +124,7 @@ def test_camera_assembly_rejects_invalid_capture_reference(reference):
 
 
 def test_camera_assembly_rejects_implausible_source_time():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     reference = time.time_ns()
     with pytest.raises(ValueError, match="implausible Unix"):
         robot.frames_observation(
@@ -139,7 +139,7 @@ def test_camera_assembly_rejects_implausible_source_time():
 
 
 def test_camera_assembly_rejects_time_outside_image_header_range():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     timestamp_ns = 2**31 * 1_000_000_000
     with pytest.raises(ValueError, match="header.stamp range"):
         robot.frames_observation(
@@ -154,7 +154,7 @@ def test_camera_assembly_rejects_time_outside_image_header_range():
 
 
 def test_camera_event_validation_requires_exactly_one_non_empty_image_topic():
-    topic = f"{BaseRobot.CAMERA_PREFIX}head"
+    topic = f"{ArmRobot.CAMERA_PREFIX}head"
     timestamp_ns = time.time_ns()
     metadata = {topic: {"capture_start_ns": timestamp_ns}}
 
@@ -166,13 +166,13 @@ def test_camera_event_validation_requires_exactly_one_non_empty_image_topic():
         },
         {
             topic: object(),
-            f"{BaseRobot.CAMERA_PREFIX}extra": object(),
+            f"{ArmRobot.CAMERA_PREFIX}extra": object(),
             "timestamps_ns": {topic: timestamp_ns},
             "timestamp_metadata": metadata,
         },
     ):
         with pytest.raises(ValueError, match="only one non-empty image topic"):
-            BaseRobot.validate_camera_event(event, "head")
+            ArmRobot.validate_camera_event(event, "head")
 
 
 @pytest.mark.parametrize(
@@ -183,7 +183,7 @@ def test_camera_event_validation_requires_exactly_one_non_empty_image_topic():
     ],
 )
 def test_camera_assembly_rejects_non_mapping_time_fields(field, value, message):
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     frame = {"color": np.zeros((2, 2, 3), dtype=np.uint8), "timestamp_ns": time.time_ns(), field: value}
 
     with pytest.raises(ValueError, match=message):
@@ -191,7 +191,7 @@ def test_camera_assembly_rejects_non_mapping_time_fields(field, value, message):
 
 
 def test_camera_assembly_rejects_explicit_null_stream_time_instead_of_using_frame_time():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     with pytest.raises(ValueError, match="invalid timestamp_ns"):
         robot.frames_observation(
             {
@@ -205,7 +205,7 @@ def test_camera_assembly_rejects_explicit_null_stream_time_instead_of_using_fram
 
 
 def test_camera_assembly_rejects_explicit_malformed_stream_metadata():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     with pytest.raises(ValueError, match="timestamp_metadata for color must be a mapping"):
         robot.frames_observation(
             {
@@ -220,12 +220,12 @@ def test_camera_assembly_rejects_explicit_malformed_stream_metadata():
 
 def _state_event(timestamp_ns: int) -> dict:
     return {
-        BaseRobot.KEY_QPOS: [1.0],
-        BaseRobot.KEY_ACTION: [2.0],
-        "timestamps_ns": {BaseRobot.KEY_QPOS: timestamp_ns, BaseRobot.KEY_ACTION: timestamp_ns},
+        ArmRobot.KEY_QPOS: [1.0],
+        ArmRobot.KEY_ACTION: [2.0],
+        "timestamps_ns": {ArmRobot.KEY_QPOS: timestamp_ns, ArmRobot.KEY_ACTION: timestamp_ns},
         "timestamp_metadata": {
-            BaseRobot.KEY_QPOS: {"capture_start_ns": timestamp_ns},
-            BaseRobot.KEY_ACTION: {"capture_start_ns": timestamp_ns},
+            ArmRobot.KEY_QPOS: {"capture_start_ns": timestamp_ns},
+            ArmRobot.KEY_ACTION: {"capture_start_ns": timestamp_ns},
         },
     }
 
@@ -240,29 +240,29 @@ def _state_event(timestamp_ns: int) -> dict:
         ),
         (
             lambda event: event["timestamp_metadata"].update(
-                {BaseRobot.KEY_QPOS: MappingProxyType({"capture_start_ns": event["timestamps_ns"][BaseRobot.KEY_QPOS]})}
+                {ArmRobot.KEY_QPOS: MappingProxyType({"capture_start_ns": event["timestamps_ns"][ArmRobot.KEY_QPOS]})}
             ),
             "multirate state timestamp_metadata entries must be dicts",
         ),
         (
-            lambda event: event["timestamps_ns"].pop(BaseRobot.KEY_ACTION),
+            lambda event: event["timestamps_ns"].pop(ArmRobot.KEY_ACTION),
             "qpos and action timestamps_ns must be provided together",
         ),
         (
-            lambda event: event.pop(BaseRobot.KEY_QPOS),
+            lambda event: event.pop(ArmRobot.KEY_QPOS),
             "must provide qpos and action payloads",
         ),
         (
-            lambda event: event.update({BaseRobot.KEY_ACTION: None}),
+            lambda event: event.update({ArmRobot.KEY_ACTION: None}),
             "must provide qpos and action payloads",
         ),
         (
-            lambda event: event["timestamp_metadata"][BaseRobot.KEY_QPOS].update(capture_start_ns=True),
+            lambda event: event["timestamp_metadata"][ArmRobot.KEY_QPOS].update(capture_start_ns=True),
             "invalid capture_start_ns",
         ),
         (
             lambda event: event["timestamps_ns"].update(
-                {BaseRobot.KEY_ACTION: event["timestamps_ns"][BaseRobot.KEY_QPOS] + 1}
+                {ArmRobot.KEY_ACTION: event["timestamps_ns"][ArmRobot.KEY_QPOS] + 1}
             ),
             "qpos and action timestamps_ns must match",
         ),
@@ -273,7 +273,7 @@ def test_state_event_validation_rejects_each_contract_violation(mutate, message)
     mutate(event)
 
     with pytest.raises(ValueError, match=message):
-        BaseRobot.validate_state_event(event)
+        ArmRobot.validate_state_event(event)
 
 
 @pytest.mark.parametrize("reference", [True, "123", 1.5, -1, 2**64])
@@ -718,7 +718,7 @@ def test_collect_preflights_image_timestamp_before_state_write(tmp_path):
 
 
 def test_camera_frame_keeps_hardware_time_and_capture_reference():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     frame = {
         "color": np.zeros((2, 3, 3), dtype=np.uint8),
         "timestamp_ns": 100,
@@ -734,7 +734,7 @@ def test_camera_frame_keeps_hardware_time_and_capture_reference():
 
 
 def test_default_camera_frame_keeps_capture_start(monkeypatch):
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
     robot.IMAGE_NAMES = ("head",)
     order = []
 
@@ -747,7 +747,7 @@ def test_default_camera_frame_keeps_capture_start(monkeypatch):
         return np.zeros((2, 3, 3), dtype=np.uint8)
 
     robot.get_observation_image = read
-    monkeypatch.setattr("robot.base_robot.time.time_ns", now)
+    monkeypatch.setattr("robot.arm_robot.time.time_ns", now)
 
     frame = robot.get_observation_frame("head")
 
@@ -757,7 +757,7 @@ def test_default_camera_frame_keeps_capture_start(monkeypatch):
 
 
 def test_camera_frame_without_capture_timestamp_is_rejected():
-    robot = object.__new__(BaseRobot)
+    robot = object.__new__(ArmRobot)
 
     with pytest.raises(ValueError, match="missing a capture timestamp"):
         robot.frames_observation({"head": {"color": np.zeros((2, 3, 3), dtype=np.uint8)}})

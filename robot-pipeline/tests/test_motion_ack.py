@@ -30,11 +30,11 @@ from env.base_env import (
     _MotionReceipt,
 )
 from fastapi.testclient import TestClient
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from server.contract_server import create_app
 
 
-class _Robot(BaseRobot):
+class _Robot(ArmRobot):
     JOINT = 1
     GRIPPER = 1
 

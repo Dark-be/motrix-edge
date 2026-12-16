@@ -40,7 +40,7 @@ robot server / contract_server）：
   ``wiki/design/robot_pipeline_runtime.md``「跨队列顺序（有意弱化）」）。
 
   **遥操作（人工接管）期间推理让位**：``robot_rollout`` 在 HTTP 线程同步抛
-  ``TakeoverActiveError``（server → 409），控制线程执行时 ``BaseRobot.rollout()`` 再判一次
+  ``TakeoverActiveError``（server → 409），控制线程执行时 ``ArmRobot.rollout()`` 再判一次
   （判据都是 ``robot.teleop_enabled``，**不分遥操作模式**）；``execute`` / ``reset`` / ``safe_stop``
   不受影响（程控 / 安全优先，执行即结束遥操作）。
 
@@ -61,7 +61,7 @@ from math import ceil, isfinite
 import numpy as np
 from collector import get_collector
 from collector.mcap_collector import DEFAULT_SAVE_DIR
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from streams import MultiStreamRecorder
 from utils.data_handler import debug_print
 
@@ -404,7 +404,7 @@ class BaseEnv:
     def _check_payload(self, action, *, layout=None, arms=None) -> None:
         """同步校验一条下发（HTTP 线程即时反馈，**不触碰 robot 状态**）。
 
-        无论省略还是显式传入 layout / arms，都交给 ``BaseRobot.plan_layout`` 统一校验维度、
+        无论省略还是显式传入 layout / arms，都交给 ``ArmRobot.plan_layout`` 统一校验维度、
         有限性、段名与作用域；非法 → ``ValueError``（server 映射 422）。
         """
         self.robot.plan_layout(action, layout, arms)
@@ -463,7 +463,7 @@ class BaseEnv:
     def robot_execute(self, flat_action, *, layout=None, arms=None):
         """直接下发动作指令并等待控制线程回执（同步校验维度 / 段名 / 作用域）。
 
-        ``layout`` / ``arms`` 见 ``BaseRobot.execute``（layout 缺省 = ``joint+gripper``，
+        ``layout`` / ``arms`` 见 ``ArmRobot.execute``（layout 缺省 = ``joint+gripper``，
         arms 缺省 = 全部臂）；``layout="pose"`` / ``"pose_delta"`` 由 robot 在控制线程解算，
         失败只影响该条命令且不改既有目标。
         """
@@ -475,7 +475,7 @@ class BaseEnv:
         """推理闭环：入队并等待控制线程执行（同步校验 + **遥操作中同步拒绝**）。
 
         **遥操作（人工接管，不分模式）进行中** → 抛 ``TakeoverActiveError``（server 映射 HTTP 409）：
-        从臂 target 由人工决定，推理下发必须让位；控制线程执行时 ``BaseRobot.rollout()``
+        从臂 target 由人工决定，推理下发必须让位；控制线程执行时 ``ArmRobot.rollout()``
         **再判一次**（权威）——两次判定之间遥操作状态可能变化，以控制线程为准。
         ``layout`` / ``arms`` 语义同 ``robot_execute``。
         """
@@ -494,7 +494,7 @@ class BaseEnv:
         """设置遥操作（``enabled``：True=遥操作 / False=程控；``mode``：映射模式）：入队，控制线程执行。
 
         ``mode`` 为 ``absolute``（缺省，主臂绝对位姿直连）或 ``delta``（**人工接管**：以接管
-        瞬间的主 / 从位姿为锚点，只叠加主臂增量）——具体语义与锚点采样见 ``BaseRobot``。
+        瞬间的主 / 从位姿为锚点，只叠加主臂增量）——具体语义与锚点采样见 ``ArmRobot``。
         """
         debug_print(self.robot.name, f"HTTP 收到命令: teleop enabled={bool(enabled)} mode={mode}", "INFO")
         self.commands.put(("teleop", (bool(enabled), mode)))
@@ -844,7 +844,7 @@ class BaseEnv:
                         if state_due:
                             try:
                                 state = self.robot.sample_state_event()
-                                BaseRobot.validate_state_event(state)
+                                ArmRobot.validate_state_event(state)
                             except Exception as exc:  # noqa: BLE001 下一次状态拍重试
                                 self.robot.invalidate_motion_state()
                                 state_error = exc
@@ -922,7 +922,7 @@ class BaseEnv:
                 # episode has already admitted state/other-camera events.
                 try:
                     event = self.robot.frames_observation({name: frame})
-                    BaseRobot.validate_camera_event(event, name)
+                    ArmRobot.validate_camera_event(event, name)
                 except Exception as exc:  # noqa: BLE001 failed event construction is a source loss
                     camera_error = f"camera event assembly failed for {name}: {type(exc).__name__}: {exc}"
                     with self._camera_lock:

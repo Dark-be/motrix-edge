@@ -17,7 +17,7 @@
 通过 ROBOT_REGISTRY 注册机器人实现，由 get_robot(base_cfg) 依据配置 robot.type
 选择性实例化。
 
-机器人（BaseRobot 子类）是「会动」的一层：持有 action/target_action，由 env 控制线程每拍
+机器人（ArmRobot 子类）是「会动」的一层：持有 action/target_action，由 env 控制线程每拍
 step() 推进（关节限速、夹爪直接跟随）；状态与相机可由独立 worker 采样，再由观测线程组合；与 adapter 协定的 obs/action
 形态由类常量（JOINT / GRIPPER / POSE / IMAGE_NAMES / IMAGES）固定声明，不依赖
 motrix_edge.profile。

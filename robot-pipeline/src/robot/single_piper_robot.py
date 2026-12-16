@@ -28,13 +28,13 @@
 import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.dynamics.gravity import validate_gravity_config
 
 
-class SinglePiperRobot(BaseRobot):
+class SinglePiperRobot(ArmRobot):
     NAME = "single_piper"
     ADAPTER_TYPE = "single_piper"
     ROBOT_MODEL_ID = "single-piper"

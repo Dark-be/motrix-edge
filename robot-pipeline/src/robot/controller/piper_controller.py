@@ -523,7 +523,7 @@ class PiperController(ArmController):
         )
         return True
 
-    # ---- 控制模式（采集 JSON 的单一出处：BaseRobot.control_layout() 取它）--------------------
+    # ---- 控制模式（采集 JSON 的单一出处：ArmRobot.control_layout() 取它）--------------------
     @property
     def control_mode(self) -> str:
         """本控制器的控制模式：``read_only`` / ``joint`` / ``mit+gravity`` / ``mit``。
@@ -531,7 +531,7 @@ class PiperController(ArmController):
         **先判通路再判前馈**：``joint`` 走 ``move_j``、**不下发 ``t_ff``**（重力前馈在该通路
         不生效），所以不能只看是否装载了重力模型。``read_only`` = 主手或 observer，从不由
         ``set_joint`` 下发——采集 JSON 只记录执行控制器（主手不入表，见
-        ``BaseRobot.control_layout()``）。
+        ``ArmRobot.control_layout()``）。
         """
         if self.role in {"leader", "observer"}:
             return "read_only"

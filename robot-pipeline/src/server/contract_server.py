@@ -114,7 +114,7 @@ def _robot_name(robot) -> str:
     """进程展示名：实例 ``name``（= 配置 ``robot.name`` 覆盖类常量 ``NAME``）。
 
     discover（``id`` / ``name``）、``/`` 调试端点与启动日志共用，保证「配置即上报」；
-    非 ``BaseRobot`` 的替身按 实例 ``name`` → 类常量 ``NAME`` → 类名 依次回退。
+    非 ``ArmRobot`` 的替身按 实例 ``name`` → 类常量 ``NAME`` → 类名 依次回退。
     """
     return str(getattr(robot, "name", None) or getattr(robot, "NAME", None) or type(robot).__name__)
 

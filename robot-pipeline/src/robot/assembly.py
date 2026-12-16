@@ -1,0 +1,227 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
+"""Small robot assembly core; device semantics live in the components."""
+
+from __future__ import annotations
+
+from abc import ABC
+from dataclasses import dataclass
+from threading import RLock
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Operation:
+    """An operation owned by one component, with a declared result lifecycle."""
+
+    name: str
+    task: bool = False
+    cancellable: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("operation name must be nonempty")
+        if self.cancellable and not self.task:
+            raise ValueError("only a task operation can be cancellable")
+
+
+@dataclass(frozen=True)
+class Observation:
+    name: str
+    frame_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("observation name must be nonempty")
+
+
+class Component(ABC):
+    """A controller or sensor. Implement only the advertised methods."""
+
+    KIND = "component"
+    OPERATIONS: tuple[Operation, ...] = ()
+    OBSERVATIONS: tuple[Observation, ...] = ()
+
+    def connect(self) -> None:
+        """Acquire component resources."""
+
+    def disconnect(self) -> None:
+        """Release component resources."""
+
+    def read(self, observation: str) -> Any:
+        raise NotImplementedError(f"{type(self).__name__} has no observation {observation!r}")
+
+    def execute(self, operation: str, target: Any) -> Any:
+        raise NotImplementedError(f"{type(self).__name__} has no operation {operation!r}")
+
+    def cancel(self, task_id: str) -> Any:
+        raise NotImplementedError(f"{type(self).__name__} has no cancellable tasks")
+
+    def task_status(self, task_id: str) -> Any:
+        raise NotImplementedError(f"{type(self).__name__} has no tasks")
+
+    def stop(self) -> None:
+        """Soft stop, if this component can move."""
+
+    def manifest(self) -> dict[str, Any]:
+        return {
+            "kind": self.KIND,
+            "operations": [vars(spec) for spec in self.OPERATIONS],
+            "observations": [vars(spec) for spec in self.OBSERVATIONS],
+        }
+
+
+class RobotAssembly:
+    """Owns named components, their lifetime and command admission."""
+
+    def __init__(self, name: str, *, recorder: Any = None):
+        if not name or not name.strip():
+            raise ValueError("robot name must be nonempty")
+        self.name = name.strip()
+        self.controllers: dict[str, Component] = {}
+        self.sensors: dict[str, Component] = {}
+        self.recorder = recorder
+        self.ready = False
+        self._motion_lock = RLock()
+
+    def add_controller(self, name: str, component: Component) -> None:
+        self._add(name, component, self.controllers)
+
+    def add_sensor(self, name: str, component: Component) -> None:
+        if component.OPERATIONS:
+            raise ValueError(f"sensor {name!r} cannot advertise write operations")
+        self._add(name, component, self.sensors)
+
+    def _add(self, name: str, component: Component, destination: dict[str, Component]) -> None:
+        if self.ready:
+            raise RuntimeError("cannot change a connected assembly")
+        if not name or name != name.strip() or name in self.controllers or name in self.sensors:
+            raise ValueError(f"invalid or duplicate component name {name!r}")
+        if not isinstance(component, Component):
+            raise TypeError(f"component {name!r} must implement Component")
+        operation_names = [spec.name for spec in component.OPERATIONS]
+        observation_names = [spec.name for spec in component.OBSERVATIONS]
+        if len(operation_names) != len(set(operation_names)) or len(observation_names) != len(set(observation_names)):
+            raise ValueError(f"component {name!r} has duplicate capability names")
+        if operation_names and type(component).execute is Component.execute:
+            raise TypeError(f"component {name!r} advertises operations without an execute implementation")
+        if observation_names and type(component).read is Component.read:
+            raise TypeError(f"component {name!r} advertises observations without a read implementation")
+        if (
+            any(spec.task and spec.cancellable for spec in component.OPERATIONS)
+            and type(component).cancel is Component.cancel
+        ):
+            raise TypeError(f"component {name!r} advertises cancellable tasks without a cancel implementation")
+        destination[name] = component
+
+    def _component(self, name: str) -> Component:
+        try:
+            return self.controllers[name] if name in self.controllers else self.sensors[name]
+        except KeyError as exc:
+            raise ValueError(f"unknown component {name!r}") from exc
+
+    def manifest(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "components": {
+                name: component.manifest() for name, component in {**self.controllers, **self.sensors}.items()
+            },
+            "compositions": self.compositions(),
+            "recording": self.recorder is not None,
+        }
+
+    def compositions(self) -> list[str]:
+        """Robot-specific cross-component operations, implemented by subclasses."""
+        return []
+
+    def connect(self) -> None:
+        if self.ready:
+            return
+        connected: list[Component] = []
+        try:
+            for component in (*self.controllers.values(), *self.sensors.values()):
+                component.connect()
+                connected.append(component)
+        except BaseException:
+            for component in reversed(connected):
+                component.disconnect()
+            raise
+        self.ready = True
+
+    def disconnect(self) -> None:
+        if not self.ready:
+            return
+        try:
+            self.safe_stop()
+        finally:
+            self.ready = False
+            for component in reversed([*self.controllers.values(), *self.sensors.values()]):
+                component.disconnect()
+
+    def execute(self, component: str, operation: str, target: Any) -> Any:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        controller = self.controllers.get(component)
+        if controller is None:
+            raise ValueError(f"unknown controller {component!r}")
+        if operation not in {spec.name for spec in controller.OPERATIONS}:
+            raise ValueError(f"controller {component!r} does not support {operation!r}")
+        with self._motion_lock:
+            return controller.execute(operation, target)
+
+    def observe(self, component: str, observation: str) -> Any:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        source = self._component(component)
+        if observation not in {spec.name for spec in source.OBSERVATIONS}:
+            raise ValueError(f"component {component!r} does not provide {observation!r}")
+        return source.read(observation)
+
+    def task_status(self, component: str, task_id: str) -> Any:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        controller = self.controllers.get(component)
+        if controller is None or not any(spec.task for spec in controller.OPERATIONS):
+            raise ValueError(f"controller {component!r} has no tasks")
+        return controller.task_status(task_id)
+
+    def cancel(self, component: str, task_id: str) -> Any:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        controller = self.controllers.get(component)
+        if controller is None:
+            raise ValueError(f"unknown controller {component!r}")
+        if not any(spec.task and spec.cancellable for spec in controller.OPERATIONS):
+            raise ValueError(f"controller {component!r} has no cancellable tasks")
+        with self._motion_lock:
+            return controller.cancel(task_id)
+
+    def safe_stop(self) -> None:
+        with self._motion_lock:
+            for controller in self.controllers.values():
+                controller.stop()
+
+    def recording_start(self, meta: dict[str, Any]) -> None:
+        if self.recorder is None:
+            raise RuntimeError("recording is not configured")
+        self.recorder.start(meta)
+
+    def recording_end(self) -> Any:
+        if self.recorder is None:
+            raise RuntimeError("recording is not configured")
+        return self.recorder.end()
+
+    def recording_cancel(self) -> None:
+        if self.recorder is None:
+            raise RuntimeError("recording is not configured")
+        self.recorder.cancel()

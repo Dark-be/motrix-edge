@@ -36,7 +36,7 @@ import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS, KEY_TIMESTAMPS_NS
 
-from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
+from robot.arm_robot import ArmRobot, CameraReadError, CartesianActionError
 from robot.controller.piper_controller import PiperController  # noqa: E402
 from robot.controller.piper_mit_profiles import resolve_mit_profiles  # noqa: E402
 from robot.dynamics.gravity import validate_gravity_config
@@ -44,7 +44,7 @@ from robot.kinematics import IK_CONFIG_KEYS
 from robot.sensor.realsense_sensor import RealsenseSensor  # noqa: E402
 
 
-class DualPiperRobot(BaseRobot):
+class DualPiperRobot(ArmRobot):
     NAME = "dual_piper"
     ADAPTER_TYPE = "dual_piper"
     ROBOT_MODEL_ID = "dual-piper"
@@ -79,10 +79,10 @@ class DualPiperRobot(BaseRobot):
     # 动作空间：关节（每臂 6 关节角）/ 位姿（每臂 xyz + rpy，绝对）/ 位姿增量 /
     # 夹爪（每臂 1）——位姿（增量）由控制器的静态求解器解算
     ACTION_SPACES = (
-        BaseRobot.ACTION_SPACE_JOINT,
-        BaseRobot.ACTION_SPACE_POSE,
-        BaseRobot.ACTION_SPACE_POSE_DELTA,
-        BaseRobot.ACTION_SPACE_GRIPPER,
+        ArmRobot.ACTION_SPACE_JOINT,
+        ArmRobot.ACTION_SPACE_POSE,
+        ArmRobot.ACTION_SPACE_POSE_DELTA,
+        ArmRobot.ACTION_SPACE_GRIPPER,
     )
 
     def __init__(self, robot_config: dict | None = None):

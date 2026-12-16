@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""BaseRobot 观测组装契约。"""
+"""ArmRobot 观测组装契约。"""
 
 import json
 import threading
@@ -25,7 +25,7 @@ from collector.mcap_collector import ActMcapCollector
 from env.base_env import BaseEnv
 from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
-from robot.base_robot import BaseRobot, CameraReadError
+from robot.arm_robot import ArmRobot, CameraReadError
 from robot.test_robot import TestRobot as VirtualTestRobot
 from server.contract_server import _robot_action_dims, _robot_observation_keys, _ShmPublisher, create_app
 
@@ -34,7 +34,7 @@ def _commit_now(commit):
     commit()
 
 
-class _Robot(BaseRobot):
+class _Robot(ArmRobot):
     JOINT = 2
     POSE = 6
     GRIPPER = 1
@@ -78,7 +78,7 @@ class _PoseTargetRobot(_Robot):
         return np.arange(self.POSE, dtype=float) + 10.0
 
 
-class _SingleArmRobot(BaseRobot):
+class _SingleArmRobot(ArmRobot):
     JOINT = 6
     GRIPPER = 1
 
@@ -99,7 +99,7 @@ class _SingleArmRobot(BaseRobot):
         self.applied = action.copy()
 
 
-class _ControllerBackedRobot(BaseRobot):
+class _ControllerBackedRobot(ArmRobot):
     JOINT = 2
     GRIPPER = 1
     ARM_NAMES = ("left",)
@@ -204,7 +204,7 @@ def test_multirate_state_event_includes_one_source_timestamp(monkeypatch):
     robot = _Robot({"init_joint": [0.0, 0.0]})
     order = []
     read_joints = robot.get_observation_joint
-    monkeypatch.setattr("robot.base_robot.time.time_ns", lambda: order.append("clock") or 123)
+    monkeypatch.setattr("robot.arm_robot.time.time_ns", lambda: order.append("clock") or 123)
     monkeypatch.setattr(robot, "get_observation_joint", lambda: order.append("read") or read_joints())
 
     state = robot.sample_state_event()
@@ -227,7 +227,7 @@ def test_multirate_state_is_validated_before_preview_commit(monkeypatch):
         assert robot.motion_state is previous
         raise ValueError("invalid event")
 
-    monkeypatch.setattr(BaseRobot, "_validate_state_event", reject_event)
+    monkeypatch.setattr(ArmRobot, "_validate_state_event", reject_event)
 
     with pytest.raises(ValueError, match="invalid event"):
         robot.sample_state_event()
@@ -314,7 +314,7 @@ def test_disabled_motor_telemetry_does_not_read_or_declare_signals():
 def test_unsupported_motor_telemetry_warns_and_stays_disabled(monkeypatch):
     robot = _Robot({"init_joint": [0.0, 0.0]})
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot.configure_motor_telemetry(True)
 
@@ -404,9 +404,9 @@ def test_motor_telemetry_skips_hardware_snapshot_outside_mit_mode():
 def test_motor_telemetry_warning_is_rate_limited_across_recovery(monkeypatch):
     robot = _MotorRobot()
     now = [0.0]
-    monkeypatch.setattr("robot.base_robot.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("robot.arm_robot.time.monotonic", lambda: now[0])
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
     robot.configure_motor_telemetry(True)
     robot.left_arm.last_tau_ff = None
     robot.left_arm.tau_ff_valid = False
@@ -438,8 +438,8 @@ def test_motor_telemetry_alternating_failures_share_warning_limit(monkeypatch):
     snapshot = robot.left_arm.snapshot
     warnings = []
     now = [0.0]
-    monkeypatch.setattr("robot.base_robot.time.monotonic", lambda: now[0])
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
     for tick in range(500):
         now[0] = tick / 100
         robot.left_arm.tau_ff_valid = tick % 4 != 0
@@ -656,7 +656,7 @@ def test_build_observation_timestamps_after_state_snapshot(monkeypatch):
             events.append("snapshot released")
 
     robot._motion_lock = TracedLock()
-    monkeypatch.setattr("robot.base_robot.time.time", lambda: events.append("timestamp") or 123.0)
+    monkeypatch.setattr("robot.arm_robot.time.time", lambda: events.append("timestamp") or 123.0)
 
     observation = robot.build_observation({})
 
@@ -756,7 +756,7 @@ def test_state_layout_fills_missing_value_labels_for_seven_joint_robot():
 
 def test_legacy_init_qpos_is_split_without_losing_user_home(monkeypatch):
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot = _Robot({"init_qpos": [0.1, 0.2, 0.7]})
 
@@ -786,7 +786,7 @@ def test_legacy_init_qpos_rejects_invalid_values(legacy):
 
 def test_init_gripper_is_clipped_and_warned(monkeypatch):
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot = _Robot({"init_joint": [0.0, 0.0], "init_gripper": [1.5]})
 
@@ -826,7 +826,7 @@ def test_controller_backed_observation_rejects_missing_hardware_state():
 
 
 def test_dual_arm_state_interleave_round_trip():
-    class DualArmRobot(BaseRobot):
+    class DualArmRobot(ArmRobot):
         JOINT = 4
         GRIPPER = 2
 
@@ -852,7 +852,7 @@ def test_dual_arm_state_interleave_round_trip():
     ],
 )
 def test_robot_layout_is_validated_at_construction(joint, gripper, arm_names, joints_per_arm, arm_controllers, message):
-    class InvalidLayoutRobot(BaseRobot):
+    class InvalidLayoutRobot(ArmRobot):
         JOINT = joint
         GRIPPER = gripper
         ARM_NAMES = arm_names
@@ -1253,7 +1253,7 @@ def test_exact_vector_accepts_scalar_gripper_but_rejects_matrix_feedback():
 
 
 def test_default_gripper_reader_reports_missing_arm_layout():
-    class MissingArmLayout(BaseRobot):
+    class MissingArmLayout(ArmRobot):
         pass
 
     robot = MissingArmLayout({"init_joint": [0.0] * MissingArmLayout.JOINT})
@@ -1263,7 +1263,7 @@ def test_default_gripper_reader_reports_missing_arm_layout():
 
 
 def test_default_joint_reader_reports_missing_arm_layout():
-    class MissingArmLayout(BaseRobot):
+    class MissingArmLayout(ArmRobot):
         def get_observation_joint(self):
             return self._read_joints()
 
@@ -1428,7 +1428,7 @@ def test_teleop_ignores_invalid_segment_without_repeating_warning(monkeypatch, s
     monkeypatch.setattr(robot, "_get_teleop_target", lambda: master["joint"])
     monkeypatch.setattr(robot, "_get_teleop_gripper", lambda: master["gripper"])
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     assert robot.enable_teleop()
     control_state = robot._read_control_state()
@@ -1495,7 +1495,7 @@ def test_execute_clips_gripper_with_warning_without_mutating_public_action(monke
     robot = _SingleArmRobot()
     action = np.array([0.2] * robot.JOINT + [1.5])
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot.execute(action, commit_guard=_commit_now)
     robot.execute(action, commit_guard=_commit_now)
@@ -1514,7 +1514,7 @@ def test_target_reset_starts_a_new_gripper_clipping_period(monkeypatch, operatio
     robot = _SingleArmRobot()
     action = np.array([0.2] * robot.JOINT + [1.5])
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot.execute(action, commit_guard=_commit_now)
     if operation == "clear_target":

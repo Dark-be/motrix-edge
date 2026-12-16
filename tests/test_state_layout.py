@@ -163,10 +163,10 @@ def _cartesian_test_robot(module, *, grippers=(0.2, 0.8)):
 
     class CartesianTestRobot(module.TestRobot):
         ACTION_SPACES = (
-            module.BaseRobot.ACTION_SPACE_JOINT,
-            module.BaseRobot.ACTION_SPACE_POSE,
-            module.BaseRobot.ACTION_SPACE_POSE_DELTA,
-            module.BaseRobot.ACTION_SPACE_GRIPPER,
+            module.ArmRobot.ACTION_SPACE_JOINT,
+            module.ArmRobot.ACTION_SPACE_POSE,
+            module.ArmRobot.ACTION_SPACE_POSE_DELTA,
+            module.ArmRobot.ACTION_SPACE_GRIPPER,
         )
 
     return CartesianTestRobot({"init_joint": [0.0] * 12, "init_gripper": list(grippers)})
@@ -405,7 +405,7 @@ def test_rollout_layout_block_order_follows_arms_and_warns_when_clipping_gripper
     robot = _robot(dual_piper)
     action = [1, 2, 3, 4, 5, 6, 1.5, 7, 8, 9, 10, 11, 12, -0.5]
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     assert (
         robot.rollout(
@@ -453,9 +453,9 @@ def test_reverse_segment_order_is_advertised_and_applied(dual_piper):
     ids=["missing-gripper", "duplicate-joint"],
 )
 def test_action_spaces_must_preserve_joint_gripper_compatibility(action_spaces):
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class InvalidActionSpacesRobot(base_robot.BaseRobot):
+    class InvalidActionSpacesRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         ACTION_SPACES = action_spaces
@@ -465,9 +465,9 @@ def test_action_spaces_must_preserve_joint_gripper_compatibility(action_spaces):
 
 
 def test_action_spaces_reject_unknown_extensions_at_startup():
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class UnknownActionSpaceRobot(base_robot.BaseRobot):
+    class UnknownActionSpaceRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         ACTION_SPACES = ("joint", "bogus", "gripper")
@@ -477,9 +477,9 @@ def test_action_spaces_reject_unknown_extensions_at_startup():
 
 
 def test_pose_observation_requires_hook_at_startup():
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class MissingPoseObservationRobot(base_robot.BaseRobot):
+    class MissingPoseObservationRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         POSE = 6
@@ -489,9 +489,9 @@ def test_pose_observation_requires_hook_at_startup():
 
 
 def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class ZeroPoseDimensionRobot(base_robot.BaseRobot):
+    class ZeroPoseDimensionRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         POSE = 0
@@ -505,7 +505,7 @@ def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
     with pytest.raises(ValueError, match="POSE_DIM_PER_ARM must be positive"):
         ZeroPoseDimensionRobot({"init_joint": [0.0]})
 
-    class UnsupportedPoseDimensionRobot(base_robot.BaseRobot):
+    class UnsupportedPoseDimensionRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         POSE = 7
@@ -523,7 +523,7 @@ def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
     with pytest.raises(ValueError, match=r"POSE_DIM_PER_ARM must equal 6 \(xyz \+ rpy\)"):
         UnsupportedPoseDimensionRobot({"init_joint": [0.0]})
 
-    class MissingPoseDimensionsRobot(base_robot.BaseRobot):
+    class MissingPoseDimensionsRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
         ACTION_SPACES = ("joint", "pose", "pose_delta", "gripper")
@@ -567,9 +567,9 @@ def test_cartesian_action_spaces_require_pose_dimensions_and_hooks():
 
 
 def test_complete_joint_gripper_layout_does_not_pass_uninitialized_seed():
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class SeedProbeRobot(base_robot.BaseRobot):
+    class SeedProbeRobot(base_robot.ArmRobot):
         JOINT = 1
         GRIPPER = 1
 
@@ -586,9 +586,9 @@ def test_complete_joint_gripper_layout_does_not_pass_uninitialized_seed():
 
 
 def test_arm_names_must_be_unique():
-    base_robot = _load("robot.base_robot")
+    base_robot = _load("robot.arm_robot")
 
-    class DuplicateArmNamesRobot(base_robot.BaseRobot):
+    class DuplicateArmNamesRobot(base_robot.ArmRobot):
         JOINT = 2
         GRIPPER = 2
         ARM_NAMES = ("left", "left")
@@ -622,7 +622,7 @@ def test_omitted_layout_stays_joint_gripper_when_action_space_order_is_reversed(
 def test_scoped_gripper_clipping_is_deduplicated_per_arm(dual_piper, monkeypatch):
     robot = _robot(dual_piper)
     warnings = []
-    monkeypatch.setattr("robot.base_robot.debug_print", lambda *args: warnings.append(args))
+    monkeypatch.setattr("robot.arm_robot.debug_print", lambda *args: warnings.append(args))
 
     robot.rollout([1.5], layout="gripper", arms=["left"], commit_guard=_commit_now)
     robot.rollout([0.5], layout="gripper", arms=["right"], commit_guard=_commit_now)

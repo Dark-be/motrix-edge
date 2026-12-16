@@ -15,7 +15,7 @@
 """Robot HTTP 动作布局与遥操作模式契约。"""
 
 from fastapi.testclient import TestClient
-from robot.base_robot import BaseRobot
+from robot.arm_robot import ArmRobot
 from server.contract_server import create_app
 
 from motrix_edge.adapter.http_contract import (
@@ -27,7 +27,7 @@ from motrix_edge.adapter.http_contract import (
 )
 
 
-class _Robot(BaseRobot):
+class _Robot(ArmRobot):
     ready = True
     teleop_enabled = False
     teleop_mode = None
@@ -100,7 +100,7 @@ class _Env:
 
 def test_teleop_modes_match_edge_contract():
     """robot 层保持契约无关，但两侧模式集合必须同步演进。"""
-    assert set(BaseRobot.TELEOP_MODES) == set(TELEOP_MODES)
+    assert set(ArmRobot.TELEOP_MODES) == set(TELEOP_MODES)
 
 
 def test_legacy_action_space_field_is_rejected_instead_of_silently_ignored():

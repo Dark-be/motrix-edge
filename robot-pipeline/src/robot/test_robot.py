@@ -29,12 +29,12 @@ import numpy as np
 from utils.data_handler import debug_print  # noqa: E402
 from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS
 
-from robot.base_robot import BaseRobot, CameraReadError, CartesianActionError
+from robot.arm_robot import ArmRobot, CameraReadError, CartesianActionError
 from robot.controller.test_arm_controller import TestArmController  # noqa: E402
 from robot.sensor.test_vision_sensor import TestVisionSensor  # noqa: E402
 
 
-class TestRobot(BaseRobot):
+class TestRobot(ArmRobot):
     NAME = "test_robot"
     ADAPTER_TYPE = "test_robot"
     ROBOT_MODEL_ID = "test-robot"
