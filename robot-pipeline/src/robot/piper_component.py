@@ -22,12 +22,24 @@ import numpy as np
 from robot.assembly import Component, Observation, Operation
 from robot.controller.piper_mit_profiles import resolve_mit_profiles
 
+JOINT_SCHEMA = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
+GRIPPER_SCHEMA = {"type": "number", "minimum": 0, "maximum": 1}
+POSE_SCHEMA = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6}
+
 
 class PiperArmComponent(Component):
     KIND = "arm"
     REQUIRES_TICK = True
-    OBSERVATIONS = (Observation("joint"), Observation("gripper"), Observation("pose", frame_id="arm_base"))
-    OPERATIONS = (Operation("joint_target"), Operation("gripper_target"), Operation("pose_target"))
+    OBSERVATIONS = (
+        Observation("joint", value_schema=JOINT_SCHEMA),
+        Observation("gripper", value_schema=GRIPPER_SCHEMA),
+        Observation("pose", frame_id="arm_base", value_schema=POSE_SCHEMA),
+    )
+    OPERATIONS = (
+        Operation("joint_target", target_schema=JOINT_SCHEMA),
+        Operation("gripper_target", target_schema=GRIPPER_SCHEMA),
+        Operation("pose_target", target_schema=POSE_SCHEMA),
+    )
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict):

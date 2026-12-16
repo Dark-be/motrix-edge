@@ -27,6 +27,7 @@ class Operation:
     name: str
     task: bool = False
     cancellable: bool = False
+    target_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -39,6 +40,7 @@ class Operation:
 class Observation:
     name: str
     frame_id: str | None = None
+    value_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -80,8 +82,12 @@ class Component(ABC):
     def manifest(self) -> dict[str, Any]:
         return {
             "kind": self.KIND,
-            "operations": [vars(spec) for spec in self.OPERATIONS],
-            "observations": [vars(spec) for spec in self.OBSERVATIONS],
+            "operations": [
+                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.OPERATIONS
+            ],
+            "observations": [
+                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.OBSERVATIONS
+            ],
         }
 
 
@@ -145,7 +151,9 @@ class RobotAssembly:
             "components": {
                 name: component.manifest() for name, component in {**self.controllers, **self.sensors}.items()
             },
-            "compositions": [vars(spec) for spec in self.COMPOSITIONS],
+            "compositions": [
+                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.COMPOSITIONS
+            ],
             "recording": self.recorder is not None,
         }
 

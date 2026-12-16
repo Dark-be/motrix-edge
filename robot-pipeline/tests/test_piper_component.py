@@ -91,6 +91,17 @@ def test_leader_is_read_only():
     robot.disconnect()
 
 
+def test_arm_manifest_describes_ik_and_target_shapes():
+    robot = RobotAssembly("single")
+    robot.add_controller("arm/left", PiperArmComponent("arm/left", config(1.0), driver=Driver()))
+    manifest = robot.manifest()["components"]["arm/left"]
+    operations = {item["name"]: item for item in manifest["operations"]}
+    assert operations["pose_target"]["target_schema"]["maxItems"] == 6
+    assert operations["gripper_target"]["target_schema"]["maximum"] == 1
+    observations = {item["name"]: item for item in manifest["observations"]}
+    assert observations["pose"]["frame_id"] == "arm_base"
+
+
 @pytest.mark.parametrize("speed", [0, float("nan"), True])
 def test_unsafe_speed_is_rejected(speed):
     with pytest.raises(ValueError, match="max_joint_speed_rad_s"):

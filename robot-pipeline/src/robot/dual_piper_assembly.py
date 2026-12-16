@@ -24,7 +24,17 @@ from robot.base_robot import BaseRobot
 
 
 class DualPiperAssemblyRobot(BaseRobot):
-    COMPOSITIONS = (Operation("teleop"),)
+    COMPOSITIONS = (
+        Operation(
+            "teleop",
+            target_schema={
+                "type": "object",
+                "properties": {"enabled": {"type": "boolean"}, "mode": {"enum": ["absolute", "delta"]}},
+                "required": ["enabled"],
+                "additionalProperties": False,
+            },
+        ),
+    )
 
     def __init__(self, name: str, teleop: dict[str, Any]):
         super().__init__(name)
