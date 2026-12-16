@@ -129,17 +129,43 @@ def test_duplicate_names_and_sensor_writes_are_rejected():
 
 def test_connection_failure_rolls_back_previous_components():
     class Broken(Camera):
+        def __init__(self):
+            self.cleaned = False
+
         def connect(self):
             raise RuntimeError("camera failed")
 
+        def disconnect(self):
+            self.cleaned = True
+
     base = Base()
+    broken = Broken()
     robot = RobotAssembly("mobile")
     robot.add_controller("base", base)
-    robot.add_sensor("camera/head", Broken())
+    robot.add_sensor("camera/head", broken)
     with pytest.raises(RuntimeError, match="camera failed"):
         robot.connect()
     assert not robot.ready
     assert base.events == ["connect", "disconnect"]
+    assert broken.cleaned
+
+
+def test_disconnect_releases_all_components_after_one_failure():
+    class Broken(Base):
+        def disconnect(self):
+            self.events.append("disconnect")
+            raise RuntimeError("disconnect failed")
+
+    left, right = Broken(), Base()
+    robot = RobotAssembly("mobile")
+    robot.add_controller("base/left", left)
+    robot.add_controller("base/right", right)
+    robot.connect()
+    with pytest.raises(RuntimeError, match="disconnect failed"):
+        robot.disconnect()
+    assert left.events[-1] == "disconnect"
+    assert right.events[-1] == "disconnect"
+    assert not robot.ready
 
 
 def test_advertised_operations_require_an_implementation():

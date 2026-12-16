@@ -188,11 +188,21 @@ class RobotAssembly:
         connected: list[Component] = []
         try:
             for component in (*self.controllers.values(), *self.sensors.values()):
-                component.connect()
+                try:
+                    component.connect()
+                except BaseException:
+                    try:
+                        component.disconnect()
+                    except Exception:
+                        pass  # preserve the failed connect as the primary error
+                    raise
                 connected.append(component)
         except BaseException:
             for component in reversed(connected):
-                component.disconnect()
+                try:
+                    component.disconnect()
+                except Exception:
+                    pass  # preserve the failed connect as the primary error
             raise
         self.ready = True
 
@@ -205,8 +215,15 @@ class RobotAssembly:
             self.safe_stop()
         finally:
             self.ready = False
+            first_error: Exception | None = None
             for component in reversed([*self.controllers.values(), *self.sensors.values()]):
-                component.disconnect()
+                try:
+                    component.disconnect()
+                except Exception as exc:
+                    if first_error is None:
+                        first_error = exc
+            if first_error is not None:
+                raise first_error
 
     def execute(self, component: str, operation: str, target: Any) -> Any:
         if not self.ready:
