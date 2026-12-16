@@ -73,6 +73,9 @@ class Component(ABC):
     def stop(self) -> None:
         """Soft stop, if this component can move."""
 
+    def tick(self, dt: float) -> None:
+        """Advance an active short target; task based components can ignore ticks."""
+
     def manifest(self) -> dict[str, Any]:
         return {
             "kind": self.KIND,
@@ -210,6 +213,15 @@ class RobotAssembly:
         with self._motion_lock:
             for controller in self.controllers.values():
                 controller.stop()
+
+    def tick(self, dt: float) -> None:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        if dt <= 0:
+            raise ValueError("tick dt must be positive")
+        with self._motion_lock:
+            for controller in self.controllers.values():
+                controller.tick(dt)
 
     def recording_start(self, meta: dict[str, Any]) -> None:
         if self.recorder is None:

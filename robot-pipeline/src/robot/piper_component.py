@@ -1,0 +1,138 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
+"""One Piper arm: connection, motion limits, IK and observations share one owner."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from robot.assembly import Component, Observation, Operation
+from robot.controller.piper_mit_profiles import resolve_mit_profiles
+
+
+class PiperArmComponent(Component):
+    KIND = "arm"
+    OBSERVATIONS = (Observation("joint"), Observation("gripper"), Observation("pose", frame_id="arm_base"))
+    OPERATIONS = (Operation("joint_target"), Operation("gripper_target"), Operation("pose_target"))
+
+    def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
+        if not isinstance(config, dict):
+            raise ValueError(f"controller {name!r} config must be a mapping")
+        unknown = set(config) - {"driver", "port", "role", "control"}
+        if unknown:
+            raise ValueError(f"controller {name!r} has unknown keys {sorted(unknown)}")
+        self.name = name
+        self.port = config.get("port")
+        if not isinstance(self.port, str) or not self.port.strip():
+            raise ValueError(f"controller {name!r} requires a nonempty port")
+        self.role = config.get("role", "follower")
+        if self.role not in {"leader", "follower", "observer"}:
+            raise ValueError(f"controller {name!r} has invalid role {self.role!r}")
+        control = config.get("control", {})
+        if not isinstance(control, dict) or set(control) - {"mode", "max_joint_speed_rad_s", "mit", "gravity", "ik"}:
+            raise ValueError(f"controller {name!r} has invalid control config")
+        self.mode = control.get("mode", "mit")
+        if self.mode not in {"mit", "joint"}:
+            raise ValueError(f"controller {name!r} has invalid mode {self.mode!r}")
+        speed = control.get("max_joint_speed_rad_s")
+        if isinstance(speed, bool) or not isinstance(speed, (float, int)) or not math.isfinite(speed) or speed <= 0:
+            raise ValueError(f"controller {name!r} requires positive finite max_joint_speed_rad_s")
+        self.max_joint_speed_rad_s = float(speed)
+        self.mit_profile = resolve_mit_profiles({"mit": control.get("mit", {})}, (name,))[name]
+        self.gravity = control.get("gravity")
+        self.ik_config = control.get("ik", {})
+        if not isinstance(self.ik_config, dict):
+            raise ValueError(f"controller {name!r} control.ik must be a mapping")
+        if self.role != "follower":
+            self.OPERATIONS = ()
+        if driver is None:
+            from robot.controller.piper_controller import PiperController
+
+            driver = PiperController(name)
+        self.driver = driver
+        self._target_joint: np.ndarray | None = None
+        self._commanded_joint: np.ndarray | None = None
+        self._target_gripper: float | None = None
+
+    @staticmethod
+    def _vector(value: Any, length: int, label: str) -> np.ndarray:
+        vector = np.asarray(value, dtype=np.float64)
+        if vector.shape != (length,) or not np.all(np.isfinite(vector)):
+            raise ValueError(f"{label} must contain exactly {length} finite values")
+        return vector.copy()
+
+    def connect(self) -> None:
+        self.driver.connect(
+            port=self.port,
+            role=self.role,
+            ctrl_mode=self.mode,
+            mit_profile=self.mit_profile,
+            gravity=self.gravity,
+        )
+
+    def disconnect(self) -> None:
+        self._target_joint = None
+        self._commanded_joint = None
+        self.driver.disconnect()
+
+    def read(self, observation: str) -> Any:
+        if observation == "joint":
+            return self._vector(self.driver.get_joint(), 6, "joint observation")
+        if observation == "gripper":
+            value = float(self.driver.get_gripper())
+            if not math.isfinite(value):
+                raise ValueError("gripper observation must be finite")
+            return value
+        if observation == "pose":
+            return self._vector(self.driver.joint_to_pose(self.read("joint")), 6, "pose observation")
+        raise ValueError(f"unknown observation {observation!r}")
+
+    def execute(self, operation: str, target: Any) -> dict[str, str]:
+        if operation == "joint_target":
+            self._target_joint = self._vector(target, 6, "joint target")
+        elif operation == "pose_target":
+            pose = self._vector(target, 6, "pose target")
+            seed = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
+            result = self.driver.pose_to_joint(pose, seed=seed, **self.ik_config)
+            if not result.ok or result.q is None:
+                raise ValueError(f"IK failed: {result.describe()}")
+            self._target_joint = self._vector(result.q, 6, "IK result")
+        elif operation == "gripper_target":
+            if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target):
+                raise ValueError("gripper target must be finite")
+            if not 0 <= target <= 1:
+                raise ValueError("gripper target must be within [0, 1]")
+            self._target_gripper = float(target)
+        else:
+            raise ValueError(f"unknown operation {operation!r}")
+        return {"state": "accepted"}
+
+    def tick(self, dt: float) -> None:
+        if self._target_joint is not None:
+            current = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
+            max_step = self.max_joint_speed_rad_s * dt
+            candidate = current + np.clip(self._target_joint - current, -max_step, max_step)
+            applied = self.driver.set_joint(candidate)
+            self._commanded_joint = self._vector(applied, 6, "applied joint")
+            if np.array_equal(self._commanded_joint, self._target_joint):
+                self._target_joint = None
+        if self._target_gripper is not None:
+            self.driver.set_gripper(self._target_gripper)
+            self._target_gripper = None
+
+    def stop(self) -> None:
+        self._target_joint = None
+        self._target_gripper = None
