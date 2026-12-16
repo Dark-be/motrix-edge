@@ -29,6 +29,7 @@ from .assembly_contract import (
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_TASKS,
 )
+from .base import AdapterCapability, HealthStatus, RobotCapabilities
 
 
 class AssemblyClient:
@@ -104,3 +105,61 @@ class AssemblyClient:
         response = self._client.post(PATH_ASSEMBLY_RECORDING_CANCEL)
         response.raise_for_status()
         return response.json()
+
+
+class AssemblyAdapter:
+    """Node-facing view of a discovered assembly, without a joint-vector contract."""
+
+    type = "assembly"
+
+    def __init__(self, endpoint: str, manifest: dict, *, client: AssemblyClient | None = None):
+        self.client = client or AssemblyClient(endpoint)
+        self.client._manifest = manifest
+        self.manifest = manifest
+        self.name = manifest["name"]
+
+    @property
+    def capabilities(self) -> RobotCapabilities:
+        observations = [
+            f"{component}/{item['name']}"
+            for component, descriptor in self.manifest["components"].items()
+            for item in descriptor["observations"]
+        ]
+        return RobotCapabilities(
+            observation_keys=observations,
+            action_spaces=[],
+            capabilities={
+                AdapterCapability.CAPTURE: False,
+                AdapterCapability.EXECUTE: False,
+                AdapterCapability.STREAMING: False,
+            },
+        )
+
+    def health(self) -> HealthStatus:
+        status = self.client.health()
+        return HealthStatus(ok=bool(status.get("ready")) and not status.get("error"), detail=status.get("error") or "")
+
+    def observe(self) -> None:
+        """High-rate preview is optional; component observations are queried by name."""
+        return None
+
+    def capture_status(self) -> None:
+        return None
+
+    def release(self) -> None:
+        self.client.close()
+
+    def safe_stop(self) -> None:
+        self.client.safe_stop()
+
+    def execute_operation(self, component: str, operation: str, target: object) -> dict:
+        return self.client.execute(component, operation, target)
+
+    def observe_component(self, component: str, name: str) -> object:
+        return self.client.observe(component, name)
+
+    def task_status(self, component: str, task_id: str) -> dict:
+        return self.client.task_status(component, task_id)
+
+    def cancel_task(self, component: str, task_id: str) -> dict:
+        return self.client.cancel(component, task_id)

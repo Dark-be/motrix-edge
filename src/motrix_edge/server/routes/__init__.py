@@ -25,6 +25,7 @@ from fastapi import APIRouter
 from motrix_edge.server.deps import Services
 from motrix_edge.server.routes.captures import build_router as build_captures_router
 from motrix_edge.server.routes.commands import build_router as build_commands_router
+from motrix_edge.server.routes.components import build_router as build_components_router
 from motrix_edge.server.routes.health import build_router as build_health_router
 from motrix_edge.server.routes.infers import build_router as build_infers_router
 from motrix_edge.server.routes.leases import build_router as build_leases_router
@@ -38,6 +39,7 @@ def build_routers(services: Services) -> list[APIRouter]:
         build_health_router(services),  # /v1/health + /v1/adapters/*
         build_leases_router(services),  # /v1/leases/*
         build_commands_router(services),  # /v1/commands
+        build_components_router(services),  # /v1/components/*
         build_uploads_router(services),  # /v1/uploads/*
         build_captures_router(services),  # /v1/captures/* + /v1/preview
         build_infers_router(services),  # /v1/infers/*

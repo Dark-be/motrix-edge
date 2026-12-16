@@ -42,6 +42,8 @@ from motrix_edge.command import (
     CMD_CAPTURE_META_DELETE_KEY,
     CMD_CAPTURE_META_EDIT,
     CMD_CAPTURE_META_LIST,
+    CMD_COMPONENT_CANCEL,
+    CMD_COMPONENT_EXECUTE,
     CMD_INFER_CONFIG,
     CMD_INFER_CONFIG_SET,
     CMD_INFER_MODEL,
@@ -559,7 +561,13 @@ class EdgeNode:
 
     def _handle_adapter_command(self, cmd) -> bool:
         """处理 READY / ACTIVE 共用的 adapter 控制命令并统一回执。"""
-        if cmd.name in (CMD_ROBOT_RESET, CMD_ROBOT_EXECUTE, CMD_ROBOT_TELEOP):
+        if cmd.name in (
+            CMD_ROBOT_RESET,
+            CMD_ROBOT_EXECUTE,
+            CMD_ROBOT_TELEOP,
+            CMD_COMPONENT_EXECUTE,
+            CMD_COMPONENT_CANCEL,
+        ):
             expired = expired_command_result(cmd, cmd.name)
             if expired is not None:
                 self._reply(cmd, expired)
@@ -571,6 +579,49 @@ class EdgeNode:
                 self._reply_adapter_error(cmd, "reset", exc)
                 return True
             self._reply(cmd, ok_result(node_state=self.state))
+            return True
+        if cmd.name in (CMD_COMPONENT_EXECUTE, CMD_COMPONENT_CANCEL):
+            if self.state != NodeState.READY:
+                self._reply(
+                    cmd,
+                    CommandResult(status="rejected", error="component commands require READY", code=ErrorCode.CONFLICT),
+                )
+                return True
+            operation = getattr(
+                self.adapter, "execute_operation" if cmd.name == CMD_COMPONENT_EXECUTE else "cancel_task", None
+            )
+            if not callable(operation):
+                self._reply(
+                    cmd,
+                    CommandResult(
+                        status="rejected", error="component commands unsupported", code=ErrorCode.NOT_IMPLEMENTED
+                    ),
+                )
+                return True
+            try:
+                params = cmd.params
+                expected = (
+                    {"component", "operation", "target"}
+                    if cmd.name == CMD_COMPONENT_EXECUTE
+                    else {"component", "task_id"}
+                )
+                if set(params) != expected or not isinstance(params["component"], str) or not params["component"]:
+                    raise ValueError("component command has invalid parameters")
+                if cmd.name == CMD_COMPONENT_EXECUTE:
+                    if not isinstance(params["operation"], str) or not params["operation"]:
+                        raise ValueError("operation must be a nonempty string")
+                    data = operation(params["component"], params["operation"], params["target"])
+                else:
+                    if not isinstance(params["task_id"], str) or not params["task_id"]:
+                        raise ValueError("task_id must be a nonempty string")
+                    data = operation(params["component"], params["task_id"])
+            except ValueError as exc:
+                self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
+                return True
+            except Exception as exc:
+                self._reply_adapter_error(cmd, "component command", exc)
+                return True
+            self._reply(cmd, ok_result(node_state=self.state, **data))
             return True
         if cmd.name == CMD_ROBOT_EXECUTE:
             try:

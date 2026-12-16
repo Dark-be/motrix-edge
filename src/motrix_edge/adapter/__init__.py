@@ -113,8 +113,13 @@ def discover_adapter(
             resp = client.post(PATH_DISCOVER)
             resp.raise_for_status()
             robot = resp.json().get(FIELD_ROBOT, {})
-    except Exception:  # noqa: BLE001 进程不可达 / 网络错误 → 视为未发现
-        return None
+    except Exception:  # noqa: BLE001 旧接口不可用：尝试装配式机器人发现
+        assembly = _discover_assembly(url)
+        if assembly is not None and required_capability is not None:
+            if not assembly.capabilities.supports(required_capability):
+                assembly.release()
+                return None
+        return assembly
     if not robot.get(FIELD_RUNNING, False):
         return None
     discovered = _robot_from_mapping(robot)
@@ -122,6 +127,22 @@ def discover_adapter(
         return get_adapter(discovered, required_capability=required_capability)
     except Exception as exc:  # noqa: BLE001 缺 SDK / 类型未注册 / 实例化失败 → 持续重试
         debug_print("adapter", f"discover {discovered.type} failed: {exc}", "ERROR")
+        return None
+
+
+def _discover_assembly(endpoint: str):
+    from motrix_edge.adapter.assembly_client import AssemblyAdapter
+    from motrix_edge.adapter.assembly_contract import PATH_ASSEMBLY_DISCOVER
+
+    try:
+        with httpx.Client(base_url=endpoint, timeout=1.0) as client:
+            response = client.post(PATH_ASSEMBLY_DISCOVER)
+            response.raise_for_status()
+            manifest = response.json()
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("components"), dict):
+            return None
+        return AssemblyAdapter(endpoint, manifest)
+    except Exception:  # noqa: BLE001 探测失败按未上线处理
         return None
 
 
