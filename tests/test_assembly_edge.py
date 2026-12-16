@@ -7,7 +7,15 @@ from fastapi.testclient import TestClient
 
 from motrix_edge.adapter import discover_adapter
 from motrix_edge.adapter.assembly_client import AssemblyAdapter, AssemblyClient
-from motrix_edge.command import CMD_COMPONENT_CANCEL, CMD_COMPONENT_EXECUTE, Command
+from motrix_edge.command import (
+    CMD_COMPONENT_CANCEL,
+    CMD_COMPONENT_EXECUTE,
+    CMD_ROBOT_RECORDING_CANCEL,
+    CMD_ROBOT_RECORDING_END,
+    CMD_ROBOT_RECORDING_START,
+    Command,
+    build_command_registry,
+)
 from motrix_edge.errors import ErrorCode
 from motrix_edge.node import EdgeNode, NodeState
 from motrix_edge.server import create_app
@@ -131,3 +139,24 @@ def test_component_command_and_read_routes():
     )
     assert replies.pop().code == ErrorCode.INVALID_ARGUMENT
     node._release_adapter()
+
+
+def test_robot_recording_commands_are_routed_by_node():
+    calls = []
+    adapter = SimpleNamespace(
+        recording_start=lambda meta: calls.append(("start", meta)) or {"state": "accepted"},
+        recording_end=lambda: calls.append(("end",)) or {"state": "finished"},
+        recording_cancel=lambda: calls.append(("cancel",)) or {"state": "canceled"},
+    )
+    node = EdgeNode({}, command_source=lambda: None)
+    node.initialize()
+    node.adapter = adapter
+    node.lifecycle.transition(NodeState.READY)
+    replies = []
+    names = build_command_registry().command_names
+    assert {CMD_ROBOT_RECORDING_START, CMD_ROBOT_RECORDING_END, CMD_ROBOT_RECORDING_CANCEL} <= set(names)
+    node._dispatch(Command(CMD_ROBOT_RECORDING_START, params={"meta": {"operator": "demo"}}, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_RECORDING_END, reply_to=replies.append))
+    node._dispatch(Command(CMD_ROBOT_RECORDING_CANCEL, reply_to=replies.append))
+    assert calls == [("start", {"operator": "demo"}), ("end",), ("cancel",)]
+    assert [reply.data["state"] for reply in replies] == ["accepted", "finished", "canceled"]

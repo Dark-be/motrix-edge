@@ -187,3 +187,14 @@ class AssemblyAdapter:
 
     def cancel_task(self, component: str, task_id: str) -> dict:
         return self.client.cancel(component, task_id)
+
+    def recording_start(self, meta: dict) -> dict:
+        if not self.manifest.get("recording"):
+            raise ValueError("robot recording is not configured")
+        return self.client.recording_start(meta)
+
+    def recording_end(self) -> dict:
+        return self.client.recording_end()
+
+    def recording_cancel(self) -> dict:
+        return self.client.recording_cancel()

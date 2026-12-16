@@ -41,6 +41,9 @@ CMD_ROBOT_EXECUTE = "robot execute"  # 直接下发 raw 动作（位置参数 ac
 CMD_ROBOT_TELEOP = "robot teleop"  # 设置遥操作（位置参数 enabled = true/false；可选 mode = absolute|delta 人工接管）
 CMD_COMPONENT_EXECUTE = "component execute"  # 装配式机器人：向具名组件提交操作
 CMD_COMPONENT_CANCEL = "component cancel"  # 取消具名组件的长任务
+CMD_ROBOT_RECORDING_START = "robot recording start"  # 装配式机器人录制选定的观测流
+CMD_ROBOT_RECORDING_END = "robot recording end"
+CMD_ROBOT_RECORDING_CANCEL = "robot recording cancel"
 CMD_CAPTURE_EPISODE_START = "capture episode start"  # 开始一轮采集（episode 开始）
 CMD_CAPTURE_EPISODE_END = "capture episode end"  # 结束一轮采集（episode 结束）
 CMD_CAPTURE_EPISODE_CANCEL = "capture episode cancel"  # 取消当前采集（停止且丢弃本轮文件）
