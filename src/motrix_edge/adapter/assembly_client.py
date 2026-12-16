@@ -1,0 +1,102 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
+"""Data-driven Edge client for an assembled robot."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from .assembly_contract import (
+    PATH_ASSEMBLY_COMMANDS,
+    PATH_ASSEMBLY_DISCOVER,
+    PATH_ASSEMBLY_HEALTH,
+    PATH_ASSEMBLY_OBSERVATIONS,
+    PATH_ASSEMBLY_RECORDING_CANCEL,
+    PATH_ASSEMBLY_RECORDING_END,
+    PATH_ASSEMBLY_RECORDING_START,
+    PATH_ASSEMBLY_STOP,
+    PATH_ASSEMBLY_TASKS,
+)
+
+
+class AssemblyClient:
+    """Pass typed component intent through without an arm layout assumption."""
+
+    def __init__(self, endpoint: str, *, client: httpx.Client | None = None):
+        self._client = client or httpx.Client(base_url=endpoint, timeout=5.0)
+        self._owns_client = client is None
+        self._manifest: dict | None = None
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def discover(self) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_DISCOVER)
+        response.raise_for_status()
+        self._manifest = response.json()
+        return self._manifest
+
+    def health(self) -> dict:
+        response = self._client.get(PATH_ASSEMBLY_HEALTH)
+        response.raise_for_status()
+        return response.json()
+
+    def execute(self, component: str, operation: str, target: Any) -> dict:
+        if self._manifest is None:
+            self.discover()
+        descriptor = self._manifest["components"].get(component)
+        if descriptor is None or operation not in {item["name"] for item in descriptor["operations"]}:
+            raise ValueError(f"unsupported operation {component}.{operation}")
+        response = self._client.post(
+            PATH_ASSEMBLY_COMMANDS, json={"component": component, "operation": operation, "target": target}
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def observe(self, component: str, name: str) -> Any:
+        response = self._client.get(PATH_ASSEMBLY_OBSERVATIONS, params={"component": component, "name": name})
+        response.raise_for_status()
+        return response.json()["value"]
+
+    def task_status(self, component: str, task_id: str) -> dict:
+        response = self._client.get(PATH_ASSEMBLY_TASKS, params={"component": component, "task_id": task_id})
+        response.raise_for_status()
+        return response.json()
+
+    def cancel(self, component: str, task_id: str) -> dict:
+        response = self._client.delete(PATH_ASSEMBLY_TASKS, params={"component": component, "task_id": task_id})
+        response.raise_for_status()
+        return response.json()
+
+    def safe_stop(self) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_STOP)
+        response.raise_for_status()
+        return response.json()
+
+    def recording_start(self, meta: dict) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_RECORDING_START, json={"meta": meta})
+        response.raise_for_status()
+        return response.json()
+
+    def recording_end(self) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_RECORDING_END)
+        response.raise_for_status()
+        return response.json()
+
+    def recording_cancel(self) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_RECORDING_CANCEL)
+        response.raise_for_status()
+        return response.json()

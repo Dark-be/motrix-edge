@@ -212,7 +212,14 @@ def build_app(config_name: str | None = None, machine: str | None = None):
         raise ValueError(
             f"INFO_LEVEL 必须是字符串（DEBUG / INFO / WARNING / ERROR），实际是 {type(info_level).__name__}"
         )
-    _log_startup(name, applied_machine, cfg, set_log_level(info_level))
+    level = set_log_level(info_level)
+    assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") == "assembly"
+    if assembly_mode:
+        debug_print(
+            "SERVER", f"robot assembly config={config_source(name)} machine={_machine_note(applied_machine)}", "INFO"
+        )
+    else:
+        _log_startup(name, applied_machine, cfg, level)
     server_cfg = cfg.get("server")
     if server_cfg is not None and not isinstance(server_cfg, dict):
         # 与 `robot` / `collector` 段同口径：清单已经打完，崩在 `server_cfg.get` 就是一段没有键名的
@@ -221,7 +228,16 @@ def build_app(config_name: str | None = None, machine: str | None = None):
     server_cfg = server_cfg or {}
     host = server_cfg.get("host")
     port = server_cfg.get("port")
-    app = create_app(get_env(cfg), host=host, port=port)
+    if assembly_mode:
+        from robot.assembly_config import build_assembly
+        from server.assembly_server import create_assembly_app
+
+        runtime = cfg.get("runtime", {})
+        if not isinstance(runtime, dict) or set(runtime) - {"control_hz"}:
+            raise ValueError("runtime must contain only control_hz")
+        app = create_assembly_app(build_assembly(cfg["robot"]), control_hz=runtime.get("control_hz", 100.0))
+    else:
+        app = create_app(get_env(cfg), host=host, port=port)
     app.state.host = host
     app.state.port = port
     return app

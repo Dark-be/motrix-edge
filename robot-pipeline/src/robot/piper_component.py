@@ -25,6 +25,7 @@ from robot.controller.piper_mit_profiles import resolve_mit_profiles
 
 class PiperArmComponent(Component):
     KIND = "arm"
+    REQUIRES_TICK = True
     OBSERVATIONS = (Observation("joint"), Observation("gripper"), Observation("pose", frame_id="arm_base"))
     OPERATIONS = (Operation("joint_target"), Operation("gripper_target"), Operation("pose_target"))
 

@@ -1,0 +1,16 @@
+# Example model; the machine profile must provide the local chassis address.
+INFO_LEVEL: INFO
+server:
+  host: 0.0.0.0
+  port: 8090
+robot:
+  type: assembly
+  name: rm_mobile
+  controllers:
+    base:
+      driver: water
+      host: ""
+      port: 31001
+      timeout_s: 2.0
+runtime:
+  control_hz: 100

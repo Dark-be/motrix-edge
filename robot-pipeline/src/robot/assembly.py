@@ -49,6 +49,7 @@ class Component(ABC):
     """A controller or sensor. Implement only the advertised methods."""
 
     KIND = "component"
+    REQUIRES_TICK = False
     OPERATIONS: tuple[Operation, ...] = ()
     OBSERVATIONS: tuple[Observation, ...] = ()
 
