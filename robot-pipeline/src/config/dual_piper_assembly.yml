@@ -1,0 +1,46 @@
+# Example model. Machine profiles may override each controller port and camera serial.
+INFO_LEVEL: INFO
+server:
+  host: 0.0.0.0
+  port: 8090
+robot:
+  type: dual_piper_assembly
+  name: dual_piper
+  controllers:
+    master/left:
+      { driver: piper, role: leader, port: can_master_left, control: { mode: mit, max_joint_speed_rad_s: 3.14 } }
+    master/right:
+      { driver: piper, role: leader, port: can_master_right, control: { mode: mit, max_joint_speed_rad_s: 3.14 } }
+    arm/left:
+      {
+        driver: piper,
+        role: follower,
+        port: can_left,
+        control: { mode: mit, max_joint_speed_rad_s: 3.14, mit: { profile: default } },
+      }
+    arm/right:
+      {
+        driver: piper,
+        role: follower,
+        port: can_right,
+        control: { mode: mit, max_joint_speed_rad_s: 3.14, mit: { profile: default } },
+      }
+  sensors:
+    camera/head:
+      driver: realsense
+      serial: ""
+      stream: { color: { width: 640, height: 480, fps: 30 } }
+    camera/left_wrist:
+      driver: realsense
+      serial: ""
+      stream: { color: { width: 640, height: 480, fps: 30 } }
+    camera/right_wrist:
+      driver: realsense
+      serial: ""
+      stream: { color: { width: 640, height: 480, fps: 30 } }
+  teleop:
+    pairs: { master/left: arm/left, master/right: arm/right }
+    joint_offsets: { arm/left: [0, 0.1, 0, 0, 0, 0], arm/right: [0, 0.1, 0, 0, 0, 0] }
+    read_hz: 30
+runtime:
+  control_hz: 100

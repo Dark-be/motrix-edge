@@ -213,7 +213,10 @@ def build_app(config_name: str | None = None, machine: str | None = None):
             f"INFO_LEVEL 必须是字符串（DEBUG / INFO / WARNING / ERROR），实际是 {type(info_level).__name__}"
         )
     level = set_log_level(info_level)
-    assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") == "assembly"
+    assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") in {
+        "assembly",
+        "dual_piper_assembly",
+    }
     if assembly_mode:
         debug_print(
             "SERVER", f"robot assembly config={config_source(name)} machine={_machine_note(applied_machine)}", "INFO"

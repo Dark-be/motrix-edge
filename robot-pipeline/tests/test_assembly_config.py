@@ -1,6 +1,9 @@
 """Machine profile overrides can address a single component without changing peers."""
 
+from pathlib import Path
+
 import pytest
+import yaml
 from config import deep_merge
 from robot.assembly_config import build_assembly
 
@@ -44,3 +47,19 @@ def test_default_factory_rejects_missing_port_before_hardware_import():
     config["controllers"]["arm/left"]["port"] = ""
     with pytest.raises(ValueError, match="requires a nonempty port"):
         build_assembly(config)
+
+
+def test_dual_piper_example_merges_camera_serials_from_machine_profile():
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper_assembly.yml"
+    model_config = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
+    profile = {
+        "sensors": {
+            "camera/head": {"serial": "head-1"},
+            "camera/left_wrist": {"serial": "left-2"},
+            "camera/right_wrist": {"serial": "right-3"},
+        }
+    }
+    robot = build_assembly(deep_merge(model_config, profile))
+    assert list(robot.controllers) == ["master/left", "master/right", "arm/left", "arm/right"]
+    assert robot.sensors["camera/head"].serial == "head-1"
+    assert robot.manifest()["compositions"][0]["name"] == "teleop"

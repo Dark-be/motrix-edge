@@ -57,8 +57,12 @@ class AssemblyClient:
     def execute(self, component: str, operation: str, target: Any) -> dict:
         if self._manifest is None:
             self.discover()
-        descriptor = self._manifest["components"].get(component)
-        if descriptor is None or operation not in {item["name"] for item in descriptor["operations"]}:
+        if component == "robot":
+            operations = self._manifest.get("compositions", [])
+        else:
+            descriptor = self._manifest["components"].get(component)
+            operations = [] if descriptor is None else descriptor["operations"]
+        if operation not in {item["name"] for item in operations}:
             raise ValueError(f"unsupported operation {component}.{operation}")
         response = self._client.post(
             PATH_ASSEMBLY_COMMANDS, json={"component": component, "operation": operation, "target": target}

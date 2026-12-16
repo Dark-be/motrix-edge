@@ -88,6 +88,8 @@ class Component(ABC):
 class RobotAssembly:
     """Owns named components, their lifetime and command admission."""
 
+    COMPOSITIONS: tuple[Operation, ...] = ()
+
     def __init__(self, name: str, *, recorder: Any = None):
         if not name or not name.strip():
             raise ValueError("robot name must be nonempty")
@@ -140,13 +142,12 @@ class RobotAssembly:
             "components": {
                 name: component.manifest() for name, component in {**self.controllers, **self.sensors}.items()
             },
-            "compositions": self.compositions(),
+            "compositions": [vars(spec) for spec in self.COMPOSITIONS],
             "recording": self.recorder is not None,
         }
 
-    def compositions(self) -> list[str]:
-        """Robot-specific cross-component operations, implemented by subclasses."""
-        return []
+    def execute_composition(self, operation: str, target: Any) -> Any:
+        raise ValueError(f"unsupported robot composition {operation!r}")
 
     def connect(self) -> None:
         if self.ready:
@@ -175,6 +176,11 @@ class RobotAssembly:
     def execute(self, component: str, operation: str, target: Any) -> Any:
         if not self.ready:
             raise RuntimeError("robot is not ready")
+        if component == "robot":
+            if operation not in {spec.name for spec in self.COMPOSITIONS}:
+                raise ValueError(f"robot does not support {operation!r}")
+            with self._motion_lock:
+                return self.execute_composition(operation, target)
         controller = self.controllers.get(component)
         if controller is None:
             raise ValueError(f"unknown controller {component!r}")
@@ -221,8 +227,12 @@ class RobotAssembly:
         if dt <= 0:
             raise ValueError("tick dt must be positive")
         with self._motion_lock:
+            self.prepare_tick(dt)
             for controller in self.controllers.values():
                 controller.tick(dt)
+
+    def prepare_tick(self, dt: float) -> None:
+        """Robot-specific cross-component work before each controller tick."""
 
     def recording_start(self, meta: dict[str, Any]) -> None:
         if self.recorder is None:

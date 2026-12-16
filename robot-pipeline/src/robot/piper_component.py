@@ -59,10 +59,6 @@ class PiperArmComponent(Component):
             raise ValueError(f"controller {name!r} control.ik must be a mapping")
         if self.role != "follower":
             self.OPERATIONS = ()
-        if driver is None:
-            from robot.controller.piper_controller import PiperController
-
-            driver = PiperController(name)
         self.driver = driver
         self._target_joint: np.ndarray | None = None
         self._commanded_joint: np.ndarray | None = None
@@ -76,6 +72,10 @@ class PiperArmComponent(Component):
         return vector.copy()
 
     def connect(self) -> None:
+        if self.driver is None:
+            from robot.controller.piper_controller import PiperController
+
+            self.driver = PiperController(self.name)
         self.driver.connect(
             port=self.port,
             role=self.role,

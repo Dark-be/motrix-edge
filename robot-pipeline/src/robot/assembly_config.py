@@ -31,7 +31,7 @@ def build_assembly(
     """Instantiate components by driver name, after machine profile merging."""
     if not isinstance(config, Mapping):
         raise ValueError("robot config must be a mapping")
-    allowed = {"name", "type", "controllers", "sensors"}
+    allowed = {"name", "type", "controllers", "sensors", "teleop"}
     if set(config) - allowed:
         raise ValueError(f"unknown robot config keys {sorted(set(config) - allowed)}")
     name = config.get("name")
@@ -44,7 +44,17 @@ def build_assembly(
 
         factories = {"piper": PiperArmComponent, "realsense": RealsenseCameraComponent, "water": WaterBaseComponent}
 
-    robot = BaseRobot(name)
+    robot_type = config.get("type", "assembly")
+    if robot_type == "dual_piper_assembly":
+        from robot.dual_piper_assembly import DualPiperAssemblyRobot
+
+        robot = DualPiperAssemblyRobot(name, config.get("teleop"))
+    elif robot_type == "assembly":
+        if "teleop" in config:
+            raise ValueError("robot.teleop requires a composition implementation")
+        robot = BaseRobot(name)
+    else:
+        raise ValueError(f"unknown assembly robot type {robot_type!r}")
     for section, register in (("controllers", robot.add_controller), ("sensors", robot.add_sensor)):
         declarations = config.get(section, {})
         if not isinstance(declarations, Mapping):
@@ -56,4 +66,7 @@ def build_assembly(
             if not isinstance(driver, str) or driver not in factories:
                 raise ValueError(f"robot.{section}.{component_name} has unknown driver {driver!r}")
             register(component_name, factories[driver](component_name, raw))
+    validate = getattr(robot, "validate_composition", None)
+    if callable(validate):
+        validate()
     return robot

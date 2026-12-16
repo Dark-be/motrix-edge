@@ -64,13 +64,13 @@ class RealsenseCameraComponent(Component):
             self.depth_alignment = depth["alignment"]
             if self.depth_alignment not in {"raw", "aligned_to_color"}:
                 raise ValueError("depth alignment must be raw or aligned_to_color")
-        if driver is None:
-            from robot.sensor.realsense_sensor import RealsenseSensor
-
-            driver = RealsenseSensor(name)
         self.driver = driver
 
     def connect(self) -> None:
+        if self.driver is None:
+            from robot.sensor.realsense_sensor import RealsenseSensor
+
+            self.driver = RealsenseSensor(self.name)
         self.driver.connect(
             device=self.serial,
             pixel_format="raw",
