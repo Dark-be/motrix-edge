@@ -12,7 +12,7 @@
 
 """Read-only component discovery, observation and task status for Edge clients."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from motrix_edge.errors import ErrorCode, ServiceError
 from motrix_edge.server.deps import Services
@@ -50,5 +50,14 @@ def build_router(services: Services) -> APIRouter:
             return adapter.task_status(component, task_id)
         except ValueError as exc:
             raise ServiceError(str(exc), code=ErrorCode.NOT_FOUND) from exc
+
+    @router.get("/v1/components/streams")
+    def stream(component: str, name: str, channel: str) -> Response:
+        adapter = assembly_adapter()
+        try:
+            content, media_type, headers = adapter.read_stream(component, name, channel)
+        except ValueError as exc:
+            raise ServiceError(str(exc), code=ErrorCode.INVALID_ARGUMENT) from exc
+        return Response(content=content, media_type=media_type, headers=headers)
 
     return router

@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
 from robot.base_robot import BaseRobot
 
@@ -33,6 +33,7 @@ from motrix_edge.adapter.assembly_contract import (
     PATH_ASSEMBLY_RECORDING_END,
     PATH_ASSEMBLY_RECORDING_START,
     PATH_ASSEMBLY_STOP,
+    PATH_ASSEMBLY_STREAMS,
     PATH_ASSEMBLY_TASKS,
 )
 
@@ -114,6 +115,14 @@ def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastA
         if isinstance(value, np.ndarray):
             value = value.tolist()
         return {"component": component, "name": name, "value": value}
+
+    @app.get(PATH_ASSEMBLY_STREAMS)
+    def stream(component: str, name: str, channel: str) -> Response:
+        try:
+            content, media_type, headers = robot.observe_stream(component, name, channel)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return Response(content=content, media_type=media_type, headers=headers)
 
     @app.get(PATH_ASSEMBLY_TASKS)
     def task(component: str, task_id: str) -> dict:

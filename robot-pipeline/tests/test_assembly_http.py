@@ -47,6 +47,33 @@ class Recorder:
         self.meta = None
 
 
+class Camera(Component):
+    KIND = "camera"
+    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+
+    def read_stream(self, observation, channel):
+        return b"jpeg-data", "image/jpeg", {"X-Timestamp-Ns": "123"}
+
+
+def test_binary_observation_is_available_as_stream():
+    robot = BaseRobot("camera")
+    robot.add_sensor("camera/head", Camera())
+    with TestClient(create_assembly_app(robot)) as http:
+        edge = AssemblyClient("http://testserver", client=http)
+        manifest = edge.discover()
+        assert manifest["components"]["camera/head"]["observations"][0]["channels"] == ["color"]
+        content, mime, headers = edge.read_stream("camera/head", "frame", "color")
+        assert content == b"jpeg-data"
+        assert mime == "image/jpeg"
+        assert headers["x-timestamp-ns"] == "123"
+        assert (
+            http.get(
+                "/v2/streams", params={"component": "camera/head", "name": "frame", "channel": "depth"}
+            ).status_code
+            == 422
+        )
+
+
 def test_base_only_http_discovery_navigation_and_robot_recording():
     recorder = Recorder()
     robot = BaseRobot("mobile", recorder=recorder)

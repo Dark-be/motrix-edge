@@ -41,10 +41,16 @@ class Observation:
     name: str
     frame_id: str | None = None
     value_schema: dict[str, Any] | None = None
+    transport: str = "json"
+    channels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("observation name must be nonempty")
+        if self.transport not in {"json", "stream"}:
+            raise ValueError("observation transport must be json or stream")
+        if self.transport == "json" and self.channels:
+            raise ValueError("only stream observations can declare channels")
 
 
 class Component(ABC):
@@ -63,6 +69,9 @@ class Component(ABC):
 
     def read(self, observation: str) -> Any:
         raise NotImplementedError(f"{type(self).__name__} has no observation {observation!r}")
+
+    def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        raise NotImplementedError(f"{type(self).__name__} has no stream {observation!r}")
 
     def execute(self, operation: str, target: Any) -> Any:
         raise NotImplementedError(f"{type(self).__name__} has no operation {operation!r}")
@@ -86,7 +95,12 @@ class Component(ABC):
                 {key: value for key, value in vars(spec).items() if value is not None} for spec in self.OPERATIONS
             ],
             "observations": [
-                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.OBSERVATIONS
+                {
+                    key: value
+                    for key, value in vars(spec).items()
+                    if value is not None and not (key == "transport" and value == "json") and value != ()
+                }
+                for spec in self.OBSERVATIONS
             ],
         }
 
@@ -128,8 +142,13 @@ class RobotAssembly:
             raise ValueError(f"component {name!r} has duplicate capability names")
         if operation_names and type(component).execute is Component.execute:
             raise TypeError(f"component {name!r} advertises operations without an execute implementation")
-        if observation_names and type(component).read is Component.read:
+        if any(item.transport == "json" for item in component.OBSERVATIONS) and type(component).read is Component.read:
             raise TypeError(f"component {name!r} advertises observations without a read implementation")
+        if (
+            any(item.transport == "stream" for item in component.OBSERVATIONS)
+            and type(component).read_stream is Component.read_stream
+        ):
+            raise TypeError(f"component {name!r} advertises streams without a read_stream implementation")
         if (
             any(spec.task and spec.cancellable for spec in component.OPERATIONS)
             and type(component).cancel is Component.cancel
@@ -207,6 +226,15 @@ class RobotAssembly:
         if observation not in {spec.name for spec in source.OBSERVATIONS}:
             raise ValueError(f"component {component!r} does not provide {observation!r}")
         return source.read(observation)
+
+    def observe_stream(self, component: str, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        source = self._component(component)
+        spec = next((item for item in source.OBSERVATIONS if item.name == observation), None)
+        if spec is None or spec.transport != "stream" or channel not in spec.channels:
+            raise ValueError(f"component {component!r} does not provide stream {observation!r}/{channel!r}")
+        return source.read_stream(observation, channel)
 
     def task_status(self, component: str, task_id: str) -> Any:
         if not self.ready:

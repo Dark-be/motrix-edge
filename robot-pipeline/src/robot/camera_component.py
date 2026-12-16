@@ -16,6 +16,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import cv2
+import numpy as np
+
 from robot.assembly import Component, Observation
 
 
@@ -30,7 +33,7 @@ def _resolution(value: Any, label: str) -> tuple[int, int]:
 
 class RealsenseCameraComponent(Component):
     KIND = "camera"
-    OBSERVATIONS = (Observation("frame"),)
+    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "serial", "stream"}:
@@ -64,6 +67,13 @@ class RealsenseCameraComponent(Component):
             self.depth_alignment = depth["alignment"]
             if self.depth_alignment not in {"raw", "aligned_to_color"}:
                 raise ValueError("depth alignment must be raw or aligned_to_color")
+        self.OBSERVATIONS = (
+            Observation(
+                "frame",
+                transport="stream",
+                channels=("color", "depth") if self.enable_depth else ("color",),
+            ),
+        )
         self.driver = driver
 
     def connect(self) -> None:
@@ -89,3 +99,25 @@ class RealsenseCameraComponent(Component):
         if observation != "frame":
             raise ValueError(f"unknown observation {observation!r}")
         return self.driver.get_information()
+
+    def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if observation != "frame" or channel not in self.OBSERVATIONS[0].channels:
+            raise ValueError(f"unknown camera stream {observation!r}/{channel!r}")
+        frame = self.read("frame")
+        pixels = frame[channel]
+        if channel == "color":
+            if not isinstance(pixels, np.ndarray) or pixels.ndim != 3 or pixels.shape[2] != 3:
+                raise ValueError("camera color frame must be RGB")
+            encoded = cv2.imencode(".jpg", cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR))[1]
+            mime = "image/jpeg"
+        else:
+            if not isinstance(pixels, np.ndarray) or pixels.dtype != np.uint16 or pixels.ndim != 2:
+                raise ValueError("camera depth frame must be uint16")
+            encoded = cv2.imencode(".png", pixels)[1]
+            mime = "image/png"
+        timestamp = frame.get("timestamps_ns", {}).get(channel, frame.get("timestamp_ns"))
+        headers = {"X-Timestamp-Ns": str(timestamp)} if timestamp is not None else {}
+        if channel == "depth":
+            headers["X-Depth-Alignment"] = self.depth_alignment
+            headers["X-Depth-Encoding"] = "16UC1"
+        return encoded.tobytes(), mime, headers

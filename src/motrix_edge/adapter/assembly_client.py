@@ -27,6 +27,7 @@ from .assembly_contract import (
     PATH_ASSEMBLY_RECORDING_END,
     PATH_ASSEMBLY_RECORDING_START,
     PATH_ASSEMBLY_STOP,
+    PATH_ASSEMBLY_STREAMS,
     PATH_ASSEMBLY_TASKS,
 )
 from .base import AdapterCapability, HealthStatus, RobotCapabilities
@@ -75,6 +76,26 @@ class AssemblyClient:
         response = self._client.get(PATH_ASSEMBLY_OBSERVATIONS, params={"component": component, "name": name})
         response.raise_for_status()
         return response.json()["value"]
+
+    def read_stream(self, component: str, name: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if self._manifest is None:
+            self.discover()
+        descriptor = self._manifest["components"].get(component)
+        streams = [] if descriptor is None else descriptor["observations"]
+        if not any(
+            item["name"] == name and item.get("transport") == "stream" and channel in item.get("channels", [])
+            for item in streams
+        ):
+            raise ValueError(f"unsupported stream {component}.{name}/{channel}")
+        response = self._client.get(
+            PATH_ASSEMBLY_STREAMS, params={"component": component, "name": name, "channel": channel}
+        )
+        response.raise_for_status()
+        return response.content, response.headers.get("content-type", "application/octet-stream"), {
+            key: value
+            for key, value in response.headers.items()
+            if key.lower() in {"x-timestamp-ns", "x-depth-alignment", "x-depth-encoding"}
+        }
 
     def task_status(self, component: str, task_id: str) -> dict:
         response = self._client.get(PATH_ASSEMBLY_TASKS, params={"component": component, "task_id": task_id})
@@ -157,6 +178,9 @@ class AssemblyAdapter:
 
     def observe_component(self, component: str, name: str) -> object:
         return self.client.observe(component, name)
+
+    def read_stream(self, component: str, name: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        return self.client.read_stream(component, name, channel)
 
     def task_status(self, component: str, task_id: str) -> dict:
         return self.client.task_status(component, task_id)

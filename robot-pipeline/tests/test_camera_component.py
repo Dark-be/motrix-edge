@@ -1,5 +1,7 @@
 """Camera stream settings are applied by its component."""
 
+import cv2
+import numpy as np
 import pytest
 from robot.assembly import RobotAssembly
 from robot.camera_component import RealsenseCameraComponent
@@ -63,3 +65,41 @@ def test_camera_rejects_invalid_alignment():
             },
             driver=Driver(),
         )
+
+
+def test_camera_stream_encodes_color_and_depth_with_metadata():
+    class FrameDriver(Driver):
+        def get_information(self):
+            return {
+                "color": np.full((2, 2, 3), [255, 0, 0], dtype=np.uint8),
+                "depth": np.full((2, 2), 1234, dtype=np.uint16),
+                "timestamps_ns": {"color": 11, "depth": 12},
+            }
+
+    camera = RealsenseCameraComponent(
+        "camera/head",
+        {
+            "serial": "camera-123",
+            "stream": {
+                "color": {"width": 2, "height": 2, "fps": 30},
+                "depth": {"width": 2, "height": 2, "fps": 30, "alignment": "aligned_to_color"},
+            },
+        },
+        driver=FrameDriver(),
+    )
+    robot = RobotAssembly("camera-only")
+    robot.add_sensor("camera/head", camera)
+    robot.connect()
+    color, color_type, color_headers = robot.observe_stream("camera/head", "frame", "color")
+    depth, depth_type, depth_headers = robot.observe_stream("camera/head", "frame", "depth")
+    assert color_type == "image/jpeg"
+    assert color_headers["X-Timestamp-Ns"] == "11"
+    assert cv2.imdecode(np.frombuffer(color, dtype=np.uint8), cv2.IMREAD_COLOR).shape == (2, 2, 3)
+    assert depth_type == "image/png"
+    assert depth_headers == {
+        "X-Timestamp-Ns": "12",
+        "X-Depth-Alignment": "aligned_to_color",
+        "X-Depth-Encoding": "16UC1",
+    }
+    assert np.all(cv2.imdecode(np.frombuffer(depth, dtype=np.uint8), cv2.IMREAD_UNCHANGED) == 1234)
+    robot.disconnect()
