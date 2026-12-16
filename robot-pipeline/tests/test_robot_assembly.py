@@ -1,5 +1,7 @@
 """Device-neutral assembly contract, including a robot without any arm state."""
 
+import threading
+
 import pytest
 from robot.assembly import Component, Observation, Operation, RobotAssembly
 
@@ -76,6 +78,44 @@ def test_unsupported_operation_is_rejected_before_dispatch():
     with pytest.raises(ValueError, match="does not provide"):
         robot.observe("base", "joint")
     robot.disconnect()
+
+
+def test_slow_base_request_does_not_block_arm_tick():
+    entered = threading.Event()
+    release = threading.Event()
+
+    class SlowBase(Base):
+        def execute(self, operation, target):
+            entered.set()
+            assert release.wait(2)
+            return super().execute(operation, target)
+
+    class Arm(Component):
+        REQUIRES_TICK = True
+
+        def __init__(self):
+            self.ticked = threading.Event()
+
+        def tick(self, dt):
+            self.ticked.set()
+
+    robot = RobotAssembly("mobile_arm")
+    robot.add_controller("base", SlowBase())
+    arm = Arm()
+    robot.add_controller("arm", arm)
+    robot.connect()
+    request = threading.Thread(target=lambda: robot.execute("base", "navigate_to_pose", {}))
+    request.start()
+    control = threading.Thread(target=lambda: robot.tick(0.01))
+    try:
+        assert entered.wait(1)
+        control.start()
+        assert arm.ticked.wait(0.5)
+    finally:
+        release.set()
+        request.join(timeout=2)
+        control.join(timeout=2)
+        robot.disconnect()
 
 
 def test_duplicate_names_and_sensor_writes_are_rejected():

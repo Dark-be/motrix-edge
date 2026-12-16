@@ -77,9 +77,10 @@ class DualPiperAssemblyRobot(BaseRobot):
         return {"state": "accepted", "enabled": enabled, "mode": mode}
 
     def execute(self, component: str, operation: str, target: Any) -> Any:
-        if self.teleop_enabled and component in self.pairs.values():
-            raise RuntimeError(f"teleop owns controller {component!r}")
-        return super().execute(component, operation, target)
+        with self._motion_lock:
+            if self.teleop_enabled and component in self.pairs.values():
+                raise RuntimeError(f"teleop owns controller {component!r}")
+            return super().execute(component, operation, target)
 
     def prepare_tick(self, dt: float) -> None:
         if not self.teleop_enabled:
@@ -105,10 +106,12 @@ class DualPiperAssemblyRobot(BaseRobot):
                 target = follower_ref + leader_joint - leader_ref
             else:
                 target = leader_joint + self.offsets[follower]
-            self.controllers[follower].execute("joint_target", target)
-            self.controllers[follower].execute("gripper_target", leader_gripper)
+            with self._controller_locks[follower]:
+                self.controllers[follower].execute("joint_target", target)
+                self.controllers[follower].execute("gripper_target", leader_gripper)
 
     def safe_stop(self) -> None:
-        self.teleop_enabled = False
-        self._anchors.clear()
-        super().safe_stop()
+        with self._motion_lock:
+            self.teleop_enabled = False
+            self._anchors.clear()
+            super().safe_stop()

@@ -99,6 +99,7 @@ class RobotAssembly:
         self.recorder = recorder
         self.ready = False
         self._motion_lock = RLock()
+        self._controller_locks: dict[str, RLock] = {}
 
     def add_controller(self, name: str, component: Component) -> None:
         self._add(name, component, self.controllers)
@@ -129,6 +130,8 @@ class RobotAssembly:
         ):
             raise TypeError(f"component {name!r} advertises cancellable tasks without a cancel implementation")
         destination[name] = component
+        if destination is self.controllers:
+            self._controller_locks[name] = RLock()
 
     def _component(self, name: str) -> Component:
         try:
@@ -186,7 +189,7 @@ class RobotAssembly:
             raise ValueError(f"unknown controller {component!r}")
         if operation not in {spec.name for spec in controller.OPERATIONS}:
             raise ValueError(f"controller {component!r} does not support {operation!r}")
-        with self._motion_lock:
+        with self._controller_locks[component]:
             return controller.execute(operation, target)
 
     def observe(self, component: str, observation: str) -> Any:
@@ -213,13 +216,14 @@ class RobotAssembly:
             raise ValueError(f"unknown controller {component!r}")
         if not any(spec.task and spec.cancellable for spec in controller.OPERATIONS):
             raise ValueError(f"controller {component!r} has no cancellable tasks")
-        with self._motion_lock:
+        with self._controller_locks[component]:
             return controller.cancel(task_id)
 
     def safe_stop(self) -> None:
         with self._motion_lock:
-            for controller in self.controllers.values():
-                controller.stop()
+            for name, controller in self.controllers.items():
+                with self._controller_locks[name]:
+                    controller.stop()
 
     def tick(self, dt: float) -> None:
         if not self.ready:
@@ -228,7 +232,10 @@ class RobotAssembly:
             raise ValueError("tick dt must be positive")
         with self._motion_lock:
             self.prepare_tick(dt)
-            for controller in self.controllers.values():
+        for name, controller in self.controllers.items():
+            if not controller.REQUIRES_TICK:
+                continue
+            with self._controller_locks[name]:
                 controller.tick(dt)
 
     def prepare_tick(self, dt: float) -> None:
