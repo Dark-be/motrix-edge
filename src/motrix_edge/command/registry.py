@@ -35,7 +35,6 @@ from .naming import (
     CMD_CAPTURE_META_EDIT,
     CMD_CAPTURE_META_LIST,
     CMD_CAPTURE_SYNC,
-    CMD_COMPONENT_CANCEL,
     CMD_COMPONENT_EXECUTE,
     CMD_INFER_CONFIG,
     CMD_INFER_CONFIG_SET,
@@ -51,9 +50,6 @@ from .naming import (
     CMD_NODE_RESET,
     CMD_ROBOT_ESTOP,
     CMD_ROBOT_EXECUTE,
-    CMD_ROBOT_RECORDING_CANCEL,
-    CMD_ROBOT_RECORDING_END,
-    CMD_ROBOT_RECORDING_START,
     CMD_ROBOT_RESET,
     CMD_ROBOT_TELEOP,
     CMD_SESSION_QUIT,
@@ -172,10 +168,6 @@ def build_command_registry() -> CommandRegistry:
         CommandSpec(name=CMD_ROBOT_EXECUTE, positional=("action", "layout")),  # execute <action> [layout]
         CommandSpec(name=CMD_ROBOT_TELEOP, positional=("enabled", "mode")),  # robot teleop <true|false> [mode]
         CommandSpec(name=CMD_COMPONENT_EXECUTE, positional=("component", "operation", "target")),
-        CommandSpec(name=CMD_COMPONENT_CANCEL, positional=("component", "task_id")),
-        CommandSpec(name=CMD_ROBOT_RECORDING_START, positional=("meta",)),
-        CommandSpec(name=CMD_ROBOT_RECORDING_END),
-        CommandSpec(name=CMD_ROBOT_RECORDING_CANCEL),
         CommandSpec(name=CMD_CAPTURE_EPISODE_START),  # capture episode start
         CommandSpec(name=CMD_CAPTURE_EPISODE_END),  # capture episode end
         CommandSpec(name=CMD_CAPTURE_EPISODE_CANCEL),  # capture episode cancel

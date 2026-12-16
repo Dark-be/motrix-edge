@@ -31,7 +31,7 @@ def build_assembly(
     """Instantiate components by driver name, after machine profile merging."""
     if not isinstance(config, Mapping):
         raise ValueError("robot config must be a mapping")
-    allowed = {"name", "type", "controllers", "sensors", "teleop", "recording"}
+    allowed = {"name", "type", "controllers", "sensors", "teleop"}
     if set(config) - allowed:
         raise ValueError(f"unknown robot config keys {sorted(set(config) - allowed)}")
     name = config.get("name")
@@ -77,8 +77,4 @@ def build_assembly(
     validate = getattr(robot, "validate_composition", None)
     if callable(validate):
         validate()
-    if "recording" in config:
-        from robot.observation_recorder import ObservationRecorder
-
-        robot.recorder = ObservationRecorder(robot, config["recording"])
     return robot

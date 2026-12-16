@@ -75,7 +75,7 @@ def test_dual_alicia_example_requires_machine_profile_ports():
         },
     }
     robot = build_assembly(deep_merge(model, profile))
-    assert robot.manifest()["recording"] is True
+    assert "recording" not in robot.manifest()
     assert robot.manifest()["compositions"][0]["name"] == "teleop"
     assert robot.controllers["master/left"].port == "/dev/ttyUSB0"
     assert robot.sensors["camera/right_wrist"].device == "/dev/video2"

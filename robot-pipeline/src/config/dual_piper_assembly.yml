@@ -42,13 +42,9 @@ robot:
     pairs: { master/left: arm/left, master/right: arm/right }
     joint_offsets: { arm/left: [0, 0.1, 0, 0, 0, 0], arm/right: [0, 0.1, 0, 0, 0, 0] }
     read_hz: 30
-  recording:
-    save_dir: ./data/dual_piper
-    streams:
-      - { component: arm/left, observation: joint, hz: 30 }
-      - { component: arm/right, observation: joint, hz: 30 }
-      - { component: camera/head, observation: frame, channel: color, hz: 10 }
-      - { component: camera/left_wrist, observation: frame, channel: color, hz: 10 }
-      - { component: camera/right_wrist, observation: frame, channel: color, hz: 10 }
 runtime:
   control_hz: 100
+collector:
+  type: act_mcap
+  save_dir: ./data/dual_piper
+  jpeg_quality: 90

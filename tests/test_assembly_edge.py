@@ -7,16 +7,12 @@ from fastapi.testclient import TestClient
 
 from motrix_edge.adapter import discover_adapter
 from motrix_edge.adapter.assembly_client import AssemblyAdapter, AssemblyClient
+from motrix_edge.adapter.base import AdapterCapability
 from motrix_edge.command import (
-    CMD_COMPONENT_CANCEL,
     CMD_COMPONENT_EXECUTE,
-    CMD_ROBOT_RECORDING_CANCEL,
-    CMD_ROBOT_RECORDING_END,
-    CMD_ROBOT_RECORDING_START,
     Command,
     CommandDispatcher,
     CommandResult,
-    build_command_registry,
 )
 from motrix_edge.errors import ErrorCode
 from motrix_edge.node import EdgeNode, NodeState
@@ -27,8 +23,8 @@ MANIFEST = {
     "components": {
         "base": {
             "kind": "base",
-            "operations": [{"name": "navigate_to_pose", "task": True, "cancellable": True}],
-            "observations": [{"name": "map_pose", "frame_id": "map"}],
+            "operations": [{"name": "navigate_to_pose"}, {"name": "stop"}],
+            "observations": [{"name": "map_pose", "frame_id": "map"}, {"name": "navigation_status"}],
         },
         "camera/head": {
             "kind": "camera",
@@ -37,7 +33,6 @@ MANIFEST = {
         },
     },
     "compositions": [],
-    "recording": False,
 }
 
 
@@ -71,19 +66,17 @@ def test_discover_assembly_after_legacy_endpoint_returns_404(monkeypatch):
     assert isinstance(adapter, AssemblyAdapter)
     assert calls == ["/v1/discover", "/v2/discover"]
     assert adapter.capabilities.action_spaces == []
-    assert adapter.capabilities.observation_keys == ["base/map_pose", "camera/head/frame"]
+    assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
     adapter.release()
 
 
 def test_component_command_and_read_routes():
     def respond(request):
         if request.url.path == "/v2/commands":
-            return httpx.Response(200, json={"task_id": "nav-1", "state": "accepted"})
-        if request.url.path == "/v2/tasks" and request.method == "DELETE":
-            return httpx.Response(200, json={"task_id": "nav-1", "state": "canceled"})
-        if request.url.path == "/v2/tasks":
-            return httpx.Response(200, json={"task_id": "nav-1", "state": "running"})
+            return httpx.Response(200, json={"state": "accepted"})
         if request.url.path == "/v2/observations":
+            if request.url.params["name"] == "navigation_status":
+                return httpx.Response(200, json={"value": {"state": "running"}})
             return httpx.Response(200, json={"value": {"frame_id": "map", "valid": True}})
         if request.url.path == "/v2/streams":
             return httpx.Response(
@@ -107,11 +100,15 @@ def test_component_command_and_read_routes():
             reply_to=replies.append,
         )
     )
-    assert replies.pop().data["task_id"] == "nav-1"
+    assert replies.pop().data["state"] == "accepted"
     node._dispatch(
-        Command(CMD_COMPONENT_CANCEL, params={"component": "base", "task_id": "nav-1"}, reply_to=replies.append)
+        Command(
+            CMD_COMPONENT_EXECUTE,
+            params={"component": "base", "operation": "stop", "target": None},
+            reply_to=replies.append,
+        )
     )
-    assert replies.pop().data["state"] == "canceled"
+    assert replies.pop().data["state"] == "accepted"
 
     app = create_app({"identity": {"edge_id": "test", "edge_name": "test", "edge_version": "1"}}, node=node)
     with TestClient(app) as edge:
@@ -122,8 +119,11 @@ def test_component_command_and_read_routes():
             ]
             == "map"
         )
+
         assert (
-            edge.get("/v1/components/tasks", params={"component": "base", "task_id": "nav-1"}).json()["state"]
+            edge.get("/v1/components/observations", params={"component": "base", "name": "navigation_status"}).json()[
+                "value"
+            ]["state"]
             == "running"
         )
         stream = edge.get(
@@ -143,25 +143,39 @@ def test_component_command_and_read_routes():
     node._release_adapter()
 
 
-def test_robot_recording_commands_are_routed_by_node():
-    calls = []
-    adapter = SimpleNamespace(
-        recording_start=lambda meta: calls.append(("start", meta)) or {"state": "accepted"},
-        recording_end=lambda: calls.append(("end",)) or {"state": "finished"},
-        recording_cancel=lambda: calls.append(("cancel",)) or {"state": "canceled"},
-    )
-    node = EdgeNode({}, command_source=lambda: None)
-    node.initialize()
-    node.adapter = adapter
-    node.lifecycle.transition(NodeState.READY)
-    replies = []
-    names = build_command_registry().command_names
-    assert {CMD_ROBOT_RECORDING_START, CMD_ROBOT_RECORDING_END, CMD_ROBOT_RECORDING_CANCEL} <= set(names)
-    node._dispatch(Command(CMD_ROBOT_RECORDING_START, params={"meta": {"operator": "demo"}}, reply_to=replies.append))
-    node._dispatch(Command(CMD_ROBOT_RECORDING_END, reply_to=replies.append))
-    node._dispatch(Command(CMD_ROBOT_RECORDING_CANCEL, reply_to=replies.append))
-    assert calls == [("start", {"operator": "demo"}), ("end",), ("cancel",)]
-    assert [reply.data["state"] for reply in replies] == ["accepted", "finished", "canceled"]
+def test_capture_capability_uses_existing_edge_capture_methods():
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        if request.url.path == "/v2/health":
+            return httpx.Response(200, json={"ready": True, "error": None})
+        if request.url.path == "/v1/capture/status":
+            return httpx.Response(
+                200,
+                json={"running": True, "meta": {"operator": "tester"}, "data_dir": "/tmp/capture", "recording": {}},
+            )
+        return httpx.Response(200, json={"status": "accepted"})
+
+    http = httpx.Client(base_url="http://pipeline", transport=httpx.MockTransport(respond))
+    manifest = {**MANIFEST, "capture": True}
+    adapter = AssemblyAdapter("http://pipeline", manifest, client=AssemblyClient("http://pipeline", client=http))
+    assert adapter.capabilities.supports(AdapterCapability.CAPTURE)
+    adapter.reset()
+    assert adapter.ready
+    adapter.sync_capture_meta({"operator": "tester"})
+    adapter.start_capture()
+    assert adapter.capture_status().meta["operator"] == "tester"
+    adapter.end_capture()
+    adapter.cancel_capture()
+    assert paths == [
+        "/v2/health",
+        "/v1/capture/sync",
+        "/v1/capture/start",
+        "/v1/capture/status",
+        "/v1/capture/end",
+        "/v1/capture/cancel",
+    ]
 
 
 def test_component_commands_allow_vendor_round_trip_time():
@@ -176,10 +190,8 @@ def test_component_commands_allow_vendor_round_trip_time():
     bus = Bus()
     dispatcher = CommandDispatcher(bus)
     dispatcher.dispatch(CMD_COMPONENT_EXECUTE)
-    dispatcher.dispatch(CMD_ROBOT_RECORDING_END)
     dispatcher.dispatch("robot execute")
     assert bus.timeouts == [
         (CMD_COMPONENT_EXECUTE, 20.0),
-        (CMD_ROBOT_RECORDING_END, 20.0),
         ("robot execute", 5.0),
     ]

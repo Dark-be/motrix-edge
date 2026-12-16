@@ -1,9 +1,18 @@
-"""Dual Piper owns leader mapping; the generic robot has no teleop policy."""
+"""Dual Piper owns leader mapping and the standard MCAP capture mapping."""
 
+import json
+import time
+
+import cv2
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
+from mcap_ros2.reader import read_ros2_messages
+from robot.assembly import Component, Observation
 from robot.assembly_config import build_assembly
+from robot.dual_arm_capture import DualArmMcapCapture
 from robot.piper_component import PiperArmComponent
+from server.assembly_server import create_assembly_app
 
 
 class Driver:
@@ -31,6 +40,21 @@ class Driver:
 
     def set_gripper(self, value):
         self.gripper = value
+
+    @property
+    def control_detail(self):
+        return {"mode": "mit", "role": "follower"}
+
+
+class Camera(Component):
+    KIND = "camera"
+    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+    color_fps = 30
+
+    def read_stream(self, observation, channel):
+        ok, image = cv2.imencode(".jpg", np.zeros((8, 8, 3), dtype=np.uint8))
+        assert ok
+        return image.tobytes(), "image/jpeg", {}
 
 
 def config():
@@ -105,3 +129,43 @@ def test_missing_follower_rejects_composition_at_build_time():
         build_assembly(
             model, factories={"piper": lambda name, section: PiperArmComponent(name, section, driver=Driver([0] * 6))}
         )
+
+
+def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
+    robot, _ = build()
+    for name in ("camera/head", "camera/left_wrist", "camera/right_wrist"):
+        robot.add_sensor(name, Camera())
+    robot.capture = DualArmMcapCapture(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    with TestClient(create_assembly_app(robot)) as http:
+        assert http.post("/v2/discover").json()["capture"] is True
+        assert http.post("/v1/capture/sync", json={"meta": {"operator": "tester"}}).status_code == 200
+        assert http.post("/v1/capture/start").status_code == 200
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            accepted = http.get("/v1/capture/status").json()["recording"]["accepted"]
+            if accepted.get("state", 0) and all(accepted.get(f"image:{name}", 0) for name in robot.sensors):
+                break
+            time.sleep(0.01)
+        assert accepted.get("state", 0) > 0
+        assert all(accepted.get(f"image:{name}", 0) > 0 for name in robot.sensors)
+        assert http.post("/v1/capture/end").status_code == 200
+        assert http.get("/v1/capture/status").json()["running"] is False
+        assert http.post("/v1/capture/end").status_code == 409
+        assert http.post("/v1/capture/start").status_code == 200
+        assert http.post("/v1/capture/cancel").status_code == 200
+
+    paths = list(tmp_path.glob("*.mcap"))
+    assert len(paths) == 1
+    assert list(tmp_path.glob("*.json")) == [paths[0].with_suffix(".json")]
+    metadata = json.loads(paths[0].with_suffix(".json").read_text(encoding="utf-8"))
+    assert metadata["schema_version"] == 1
+    assert metadata["task"]["operator"] == "tester"
+    assert len(metadata["vector_layout"]["dims"]) == 14
+    assert set(metadata["control"]) == {"left", "right"}
+    assert {message.channel.topic for message in read_ros2_messages(paths[0])} == {
+        "observations/qpos",
+        "action",
+        "observations/images/cam_head",
+        "observations/images/cam_left_wrist",
+        "observations/images/cam_right_wrist",
+    }

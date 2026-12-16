@@ -12,39 +12,23 @@ from motrix_edge.adapter.assembly_client import AssemblyClient
 
 class Base(Component):
     KIND = "base"
-    OPERATIONS = (Operation("navigate_to_pose", task=True, cancellable=True),)
-    OBSERVATIONS = (Observation("map_pose", frame_id="map"),)
+    OPERATIONS = (Operation("navigate_to_pose"), Operation("stop"))
+    OBSERVATIONS = (Observation("map_pose", frame_id="map"), Observation("navigation_status"))
 
     def __init__(self):
-        self.task = None
+        self.navigation_status = {"state": "idle"}
 
     def read(self, name):
+        if name == "navigation_status":
+            return self.navigation_status
         return {"frame_id": "map", "pose": {"x": 0.0, "y": 0.0, "theta": 0.0}, "valid": True}
 
     def execute(self, operation, target):
-        self.task = {"task_id": "nav-1", "state": "accepted", "goal": target}
-        return self.task
-
-    def task_status(self, task_id):
-        return self.task
-
-    def cancel(self, task_id):
-        self.task["state"] = "canceled"
-        return self.task
-
-
-class Recorder:
-    def __init__(self):
-        self.meta = None
-
-    def start(self, meta):
-        self.meta = meta
-
-    def end(self):
-        return {"episodes": 1}
-
-    def cancel(self):
-        self.meta = None
+        if operation == "stop":
+            self.navigation_status["state"] = "canceled"
+        else:
+            self.navigation_status = {"state": "running", "goal": target}
+        return {"state": "accepted"}
 
 
 class Camera(Component):
@@ -74,24 +58,23 @@ def test_binary_observation_is_available_as_stream():
         )
 
 
-def test_base_only_http_discovery_navigation_and_robot_recording():
-    recorder = Recorder()
-    robot = BaseRobot("mobile", recorder=recorder)
+def test_base_only_http_discovery_and_navigation():
+    robot = BaseRobot("mobile")
     robot.add_controller("base", Base())
     with TestClient(create_assembly_app(robot)) as http:
         edge = AssemblyClient("http://testserver", client=http)
         manifest = edge.discover()
         assert set(manifest["components"]) == {"base"}
+        assert manifest["capture"] is False
+        assert http.post("/v1/capture/start").status_code == 404
         assert "qpos" not in str(manifest)
         assert edge.health()["ready"] is True
         assert edge.observe("base", "map_pose")["frame_id"] == "map"
         goal = {"map_id": "shelf", "floor": 1, "x": 1.0, "y": 0.0, "yaw": 0.0, "timeout_s": 10.0}
-        task = edge.execute("base", "navigate_to_pose", goal)
-        assert edge.task_status("base", task["task_id"])["goal"] == goal
-        assert edge.cancel("base", task["task_id"])["state"] == "canceled"
-        edge.recording_start({"operator": "demo"})
-        assert recorder.meta == {"operator": "demo"}
-        assert edge.recording_end()["result"] == {"episodes": 1}
+        assert edge.execute("base", "navigate_to_pose", goal) == {"state": "accepted"}
+        assert edge.observe("base", "navigation_status")["goal"] == goal
+        assert edge.execute("base", "stop", None) == {"state": "accepted"}
+        assert edge.observe("base", "navigation_status")["state"] == "canceled"
     assert not robot.ready
 
 

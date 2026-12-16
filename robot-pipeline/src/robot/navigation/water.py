@@ -155,11 +155,10 @@ class WaterNavigation:
             if status["move_status"] == "running" or str(status["current_floor"]) != str(floor):
                 raise ValueError("chassis is busy or localized on another floor")
             try:
-                response = self.api.request("/api/move", location=f"{x},{y},{yaw}")
+                self.api.request("/api/move", location=f"{x},{y},{yaw}")
             except (OSError, WaterProtocolError):
                 # A lost reply does not prove that the chassis rejected the goal.
                 self._task = {
-                    "task_id": uuid.uuid4().hex,
                     "state": "unconfirmed",
                     "map_id": map_id,
                     "floor": floor,
@@ -172,8 +171,6 @@ class WaterNavigation:
                 self.cancel(reason="move_reply_lost")
                 raise
             self._task = {
-                "task_id": uuid.uuid4().hex,
-                "vendor_task_id": response.get("task_id"),
                 "state": "accepted",
                 "map_id": map_id,
                 "floor": floor,
@@ -183,11 +180,11 @@ class WaterNavigation:
             }
             self._deadline = self._clock() + timeout_s
             self._launch_guard()
-            return dict(self._task)
+            return {"state": "accepted"}
 
     def _launch_guard(self) -> None:
-        task_id = self._task["task_id"]
-        self._guard = threading.Thread(target=self._watch, args=(task_id,), daemon=True, name="water-navigation")
+        goal = self._task
+        self._guard = threading.Thread(target=self._watch, args=(goal,), daemon=True, name="water-navigation")
         self._guard.start()
 
     def status(self) -> dict:
@@ -222,11 +219,11 @@ class WaterNavigation:
         with self._lock:
             return self._task is not None and self._task["state"] in self.ACTIVE | {"unconfirmed"}
 
-    def _watch(self, task_id: str) -> None:
+    def _watch(self, goal: dict) -> None:
         while True:
             self.status()
             with self._lock:
-                if self._task is None or self._task["task_id"] != task_id or self._task["state"] in self.TERMINAL:
+                if self._task is not goal or self._task["state"] in self.TERMINAL:
                     return
                 unconfirmed = self._task["state"] == "unconfirmed"
                 remaining = self._deadline - self._clock()
@@ -246,8 +243,6 @@ class WaterBaseComponent(Component):
     OPERATIONS = (
         Operation(
             "navigate_to_pose",
-            task=True,
-            cancellable=True,
             target_schema={
                 "type": "object",
                 "properties": {
@@ -262,12 +257,13 @@ class WaterBaseComponent(Component):
                 "additionalProperties": False,
             },
         ),
+        Operation("stop", target_schema={"type": "null"}),
     )
     OBSERVATIONS = (
         Observation("map_pose", frame_id="map"),
         Observation("maps"),
         Observation("current_map", frame_id="map"),
-        Observation("navigation_task"),
+        Observation("navigation_status"),
     )
 
     def __init__(self, name: str, config: dict, *, navigation: WaterNavigation | None = None):
@@ -296,24 +292,19 @@ class WaterBaseComponent(Component):
             return self.navigation.maps()
         if observation == "current_map":
             return self.navigation.current_map()
-        if observation == "navigation_task":
+        if observation == "navigation_status":
             return self.navigation.status()
         raise ValueError(f"unknown observation {observation!r}")
 
     def execute(self, operation: str, target: dict) -> dict:
+        if operation == "stop":
+            if target is not None:
+                raise ValueError("stop requires a null target")
+            self.stop()
+            return {"state": "accepted"}
         if operation != "navigate_to_pose" or not isinstance(target, dict):
             raise ValueError("navigate_to_pose requires a goal mapping")
         return self.navigation.start(**target)
-
-    def task_status(self, task_id: str) -> dict:
-        status = self.navigation.status()
-        if status.get("task_id") != task_id:
-            raise ValueError(f"unknown navigation task {task_id!r}")
-        return status
-
-    def cancel(self, task_id: str) -> dict:
-        self.task_status(task_id)
-        return self.navigation.cancel(reason="requested")
 
     def stop(self) -> None:
         if self.navigation.active():

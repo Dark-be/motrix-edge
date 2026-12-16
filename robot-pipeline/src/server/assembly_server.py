@@ -29,12 +29,15 @@ from motrix_edge.adapter.assembly_contract import (
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
-    PATH_ASSEMBLY_RECORDING_CANCEL,
-    PATH_ASSEMBLY_RECORDING_END,
-    PATH_ASSEMBLY_RECORDING_START,
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_STREAMS,
-    PATH_ASSEMBLY_TASKS,
+)
+from motrix_edge.adapter.http_contract import (
+    PATH_CAPTURE_CANCEL,
+    PATH_CAPTURE_END,
+    PATH_CAPTURE_START,
+    PATH_CAPTURE_STATUS,
+    PATH_CAPTURE_SYNC,
 )
 
 
@@ -45,9 +48,9 @@ class CommandRequest(BaseModel):
     target: Any
 
 
-class RecordingStartRequest(BaseModel):
+class CaptureSyncRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    meta: dict[str, Any]
+    meta: dict
 
 
 def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastAPI:
@@ -73,6 +76,12 @@ def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastA
     async def lifespan(_app: FastAPI):
         nonlocal worker
         robot.connect()
+        try:
+            if robot.capture is not None:
+                robot.capture.connected()
+        except Exception:
+            robot.disconnect()
+            raise
         stop_event.clear()
         if any(component.REQUIRES_TICK for component in robot.controllers.values()):
             worker = threading.Thread(target=control_loop, name=f"{robot.name}-control", daemon=True)
@@ -124,47 +133,47 @@ def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastA
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return Response(content=content, media_type=media_type, headers=headers)
 
-    @app.get(PATH_ASSEMBLY_TASKS)
-    def task(component: str, task_id: str) -> dict:
-        try:
-            return robot.task_status(component, task_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    @app.delete(PATH_ASSEMBLY_TASKS)
-    def cancel(component: str, task_id: str) -> dict:
-        try:
-            return robot.cancel(component, task_id)
-        except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
     @app.post(PATH_ASSEMBLY_STOP)
     def stop() -> dict:
         robot.safe_stop()
         return {"state": "accepted"}
 
-    @app.post(PATH_ASSEMBLY_RECORDING_START)
-    def recording_start(request: RecordingStartRequest) -> dict:
-        try:
-            robot.recording_start(request.meta)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return {"state": "accepted"}
+    def capture():
+        if robot.capture is None:
+            raise HTTPException(status_code=404, detail="robot does not support capture")
+        return robot.capture
 
-    @app.post(PATH_ASSEMBLY_RECORDING_END)
-    def recording_end() -> dict:
+    @app.post(PATH_CAPTURE_START)
+    def capture_start() -> dict:
         try:
-            result = robot.recording_end()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return {"state": "finished", "result": result}
+            capture().start()
+        except (RuntimeError, TimeoutError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"status": "accepted"}
 
-    @app.post(PATH_ASSEMBLY_RECORDING_CANCEL)
-    def recording_cancel() -> dict:
+    @app.post(PATH_CAPTURE_END)
+    def capture_end() -> dict:
         try:
-            robot.recording_cancel()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return {"state": "canceled"}
+            capture().finish()
+        except (RuntimeError, TimeoutError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"status": "accepted"}
+
+    @app.post(PATH_CAPTURE_CANCEL)
+    def capture_cancel() -> dict:
+        capture().cancel()
+        return {"status": "accepted"}
+
+    @app.post(PATH_CAPTURE_SYNC)
+    def capture_sync(request: CaptureSyncRequest) -> dict:
+        try:
+            capture().sync(request.meta)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"status": "accepted"}
+
+    @app.get(PATH_CAPTURE_STATUS)
+    def capture_status() -> dict:
+        return capture().status()
 
     return app

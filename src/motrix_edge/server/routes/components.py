@@ -10,7 +10,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""Read-only component discovery, observation and task status for Edge clients."""
+"""Read-only component discovery, observation and streams for Edge clients."""
 
 from fastapi import APIRouter, Response
 
@@ -42,14 +42,6 @@ def build_router(services: Services) -> APIRouter:
         except ValueError as exc:
             raise ServiceError(str(exc), code=ErrorCode.INVALID_ARGUMENT) from exc
         return {"component": component, "name": name, "value": value}
-
-    @router.get("/v1/components/tasks")
-    def task(component: str, task_id: str) -> dict:
-        adapter = assembly_adapter()
-        try:
-            return adapter.task_status(component, task_id)
-        except ValueError as exc:
-            raise ServiceError(str(exc), code=ErrorCode.NOT_FOUND) from exc
 
     @router.get("/v1/components/streams")
     def stream(component: str, name: str, channel: str) -> Response:

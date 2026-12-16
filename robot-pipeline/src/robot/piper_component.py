@@ -72,6 +72,7 @@ class PiperArmComponent(Component):
         self._target_joint: np.ndarray | None = None
         self._commanded_joint: np.ndarray | None = None
         self._target_gripper: float | None = None
+        self._commanded_gripper: float | None = None
 
     @staticmethod
     def _vector(value: Any, length: int, label: str) -> np.ndarray:
@@ -96,7 +97,19 @@ class PiperArmComponent(Component):
     def disconnect(self) -> None:
         self._target_joint = None
         self._commanded_joint = None
+        self._commanded_gripper = None
         self.driver.disconnect()
+
+    def capture_sample(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return measured state and last successfully submitted command for recording."""
+        joint = self.read("joint")
+        gripper = self.read("gripper")
+        state = np.append(joint, gripper)
+        command = np.append(
+            self._commanded_joint if self._commanded_joint is not None else joint,
+            self._commanded_gripper if self._commanded_gripper is not None else gripper,
+        )
+        return state, command
 
     def read(self, observation: str) -> Any:
         if observation == "joint":
@@ -141,6 +154,7 @@ class PiperArmComponent(Component):
                 self._target_joint = None
         if self._target_gripper is not None:
             self.driver.set_gripper(self._target_gripper)
+            self._commanded_gripper = self._target_gripper
             self._target_gripper = None
 
     def stop(self) -> None:

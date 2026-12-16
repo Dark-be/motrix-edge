@@ -8,8 +8,8 @@ from robot.assembly import Component, Observation, Operation, RobotAssembly
 
 class Base(Component):
     KIND = "base"
-    OPERATIONS = (Operation("navigate_to_pose", task=True, cancellable=True),)
-    OBSERVATIONS = (Observation("map_pose", frame_id="map"),)
+    OPERATIONS = (Operation("navigate_to_pose"), Operation("stop"))
+    OBSERVATIONS = (Observation("map_pose", frame_id="map"), Observation("navigation_status"))
 
     def __init__(self):
         self.events = []
@@ -25,17 +25,12 @@ class Base(Component):
 
     def execute(self, operation, target):
         self.events.append((operation, target))
-        return {"task_id": "nav-1", "state": "accepted"}
+        return {"state": "accepted"}
 
     def read(self, observation):
+        if observation == "navigation_status":
+            return {"state": "running"}
         return {"frame_id": "map", "pose": {"x": 1.0, "y": 2.0, "yaw": 0.0}}
-
-    def cancel(self, task_id):
-        self.events.append(("cancel", task_id))
-        return {"state": "canceled"}
-
-    def task_status(self, task_id):
-        return {"task_id": task_id, "state": "running"}
 
 
 class Camera(Component):
@@ -54,17 +49,18 @@ def test_pure_base_has_no_arm_requirements():
     manifest = robot.manifest()
     assert list(manifest["components"]) == ["base", "camera/head"]
     assert manifest["components"]["base"]["operations"] == [
-        {"name": "navigate_to_pose", "task": True, "cancellable": True}
+        {"name": "navigate_to_pose"},
+        {"name": "stop"},
     ]
     assert "qpos" not in str(manifest)
 
     robot.connect()
     goal = {"map_id": "warehouse", "x": 1.0, "y": 2.0, "yaw": 0.0}
-    assert robot.execute("base", "navigate_to_pose", goal)["task_id"] == "nav-1"
+    assert robot.execute("base", "navigate_to_pose", goal)["state"] == "accepted"
     assert robot.observe("base", "map_pose")["pose"]["x"] == 1.0
     assert robot.observe("camera/head", "image") == b"frame"
-    assert robot.task_status("base", "nav-1")["state"] == "running"
-    assert robot.cancel("base", "nav-1")["state"] == "canceled"
+    assert robot.observe("base", "navigation_status")["state"] == "running"
+    assert robot.execute("base", "stop", None)["state"] == "accepted"
     robot.disconnect()
     assert base.events[-2:] == ["stop", "disconnect"]
 

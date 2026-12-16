@@ -52,7 +52,7 @@ class FakeWater:
             self.move_status = "running"
             if self.move_reply_lost:
                 raise WaterProtocolError("lost")
-            return {"task_id": "vendor-id"}
+            return {}
         if path == "/api/move/cancel":
             if self.cancel_fails:
                 raise WaterProtocolError("lost")
@@ -111,8 +111,7 @@ def test_water_api_ignores_unrelated_packets(monkeypatch):
 def test_navigation_has_single_active_goal_until_confirmed_cancel():
     api = FakeWater()
     navigation = WaterNavigation(api)
-    task = navigation.start(**GOAL)
-    assert task["state"] == "accepted" and task["vendor_task_id"] == "vendor-id"
+    assert navigation.start(**GOAL) == {"state": "accepted"}
     assert navigation.status()["state"] == "running"
     with pytest.raises(RuntimeError, match="already active"):
         navigation.start(**GOAL)
@@ -163,14 +162,16 @@ def test_water_base_is_a_peer_component_without_arm_vector():
     )
     assert set(robot.manifest()["components"]) == {"base"}
     assert [operation["name"] for operation in robot.manifest()["components"]["base"]["operations"]] == [
-        "navigate_to_pose"
+        "navigate_to_pose",
+        "stop",
     ]
     robot.connect()
     assert navigation.api.calls[0][0] == "/api/robot_status"
     assert robot.observe("base", "map_pose")["frame_id"] == "map"
-    task = robot.execute("base", "navigate_to_pose", GOAL)
-    assert robot.task_status("base", task["task_id"])["task_id"] == task["task_id"]
-    assert robot.cancel("base", task["task_id"])["state"] == "canceled"
+    assert robot.execute("base", "navigate_to_pose", GOAL) == {"state": "accepted"}
+    assert robot.observe("base", "navigation_status")["state"] == "running"
+    assert robot.execute("base", "stop", None) == {"state": "accepted"}
+    assert robot.observe("base", "navigation_status")["state"] == "canceled"
     robot.disconnect()
 
 

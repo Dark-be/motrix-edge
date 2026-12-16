@@ -23,14 +23,17 @@ from .assembly_contract import (
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
-    PATH_ASSEMBLY_RECORDING_CANCEL,
-    PATH_ASSEMBLY_RECORDING_END,
-    PATH_ASSEMBLY_RECORDING_START,
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_STREAMS,
-    PATH_ASSEMBLY_TASKS,
 )
-from .base import AdapterCapability, HealthStatus, RobotCapabilities
+from .base import AdapterCapability, CaptureStatus, HealthStatus, RobotCapabilities
+from .http_contract import (
+    PATH_CAPTURE_CANCEL,
+    PATH_CAPTURE_END,
+    PATH_CAPTURE_START,
+    PATH_CAPTURE_STATUS,
+    PATH_CAPTURE_SYNC,
+)
 
 
 class AssemblyClient:
@@ -91,39 +94,29 @@ class AssemblyClient:
             PATH_ASSEMBLY_STREAMS, params={"component": component, "name": name, "channel": channel}
         )
         response.raise_for_status()
-        return response.content, response.headers.get("content-type", "application/octet-stream"), {
-            key: value
-            for key, value in response.headers.items()
-            if key.lower() in {"x-timestamp-ns", "x-depth-alignment", "x-depth-encoding"}
-        }
-
-    def task_status(self, component: str, task_id: str) -> dict:
-        response = self._client.get(PATH_ASSEMBLY_TASKS, params={"component": component, "task_id": task_id})
-        response.raise_for_status()
-        return response.json()
-
-    def cancel(self, component: str, task_id: str) -> dict:
-        response = self._client.delete(PATH_ASSEMBLY_TASKS, params={"component": component, "task_id": task_id})
-        response.raise_for_status()
-        return response.json()
+        return (
+            response.content,
+            response.headers.get("content-type", "application/octet-stream"),
+            {
+                key: value
+                for key, value in response.headers.items()
+                if key.lower() in {"x-timestamp-ns", "x-depth-alignment", "x-depth-encoding"}
+            },
+        )
 
     def safe_stop(self) -> dict:
         response = self._client.post(PATH_ASSEMBLY_STOP)
         response.raise_for_status()
         return response.json()
 
-    def recording_start(self, meta: dict) -> dict:
-        response = self._client.post(PATH_ASSEMBLY_RECORDING_START, json={"meta": meta})
+    def capture_command(self, path: str, payload: dict | None = None) -> None:
+        response = self._client.post(path, json=payload)
+        if response.status_code == 422:
+            raise ValueError(response.json().get("detail", "invalid capture metadata"))
         response.raise_for_status()
-        return response.json()
 
-    def recording_end(self) -> dict:
-        response = self._client.post(PATH_ASSEMBLY_RECORDING_END)
-        response.raise_for_status()
-        return response.json()
-
-    def recording_cancel(self) -> dict:
-        response = self._client.post(PATH_ASSEMBLY_RECORDING_CANCEL)
+    def capture_status(self) -> dict:
+        response = self._client.get(PATH_CAPTURE_STATUS)
         response.raise_for_status()
         return response.json()
 
@@ -150,7 +143,7 @@ class AssemblyAdapter:
             observation_keys=observations,
             action_spaces=[],
             capabilities={
-                AdapterCapability.CAPTURE: False,
+                AdapterCapability.CAPTURE: bool(self.manifest.get("capture")),
                 AdapterCapability.EXECUTE: False,
                 AdapterCapability.STREAMING: False,
             },
@@ -160,12 +153,46 @@ class AssemblyAdapter:
         status = self.client.health()
         return HealthStatus(ok=bool(status.get("ready")) and not status.get("error"), detail=status.get("error") or "")
 
+    @property
+    def ready(self) -> bool:
+        return self.health().ok
+
+    def reset(self) -> None:
+        """The assembled robot is connected by the process lifespan."""
+
+    def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
+        self.execute_operation("robot", "teleop", {"enabled": enabled, "mode": mode or "absolute"})
+
     def observe(self) -> None:
         """High-rate preview is optional; component observations are queried by name."""
         return None
 
-    def capture_status(self) -> None:
-        return None
+    def capture_status(self) -> CaptureStatus | None:
+        if not self.manifest.get("capture"):
+            return None
+        try:
+            body = self.client.capture_status()
+        except httpx.HTTPError:
+            return None
+        return CaptureStatus(
+            running=bool(body.get("running")),
+            meta=dict(body.get("meta") or {}),
+            data_dir=body.get("data_dir"),
+            recording=dict(body.get("recording") or {}),
+            head_skip=body.get("head_skip"),
+        )
+
+    def start_capture(self) -> None:
+        self.client.capture_command(PATH_CAPTURE_START)
+
+    def end_capture(self) -> None:
+        self.client.capture_command(PATH_CAPTURE_END)
+
+    def cancel_capture(self) -> None:
+        self.client.capture_command(PATH_CAPTURE_CANCEL)
+
+    def sync_capture_meta(self, meta: dict) -> None:
+        self.client.capture_command(PATH_CAPTURE_SYNC, {"meta": meta})
 
     def release(self) -> None:
         self.client.close()
@@ -181,20 +208,3 @@ class AssemblyAdapter:
 
     def read_stream(self, component: str, name: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
         return self.client.read_stream(component, name, channel)
-
-    def task_status(self, component: str, task_id: str) -> dict:
-        return self.client.task_status(component, task_id)
-
-    def cancel_task(self, component: str, task_id: str) -> dict:
-        return self.client.cancel(component, task_id)
-
-    def recording_start(self, meta: dict) -> dict:
-        if not self.manifest.get("recording"):
-            raise ValueError("robot recording is not configured")
-        return self.client.recording_start(meta)
-
-    def recording_end(self) -> dict:
-        return self.client.recording_end()
-
-    def recording_cancel(self) -> dict:
-        return self.client.recording_cancel()

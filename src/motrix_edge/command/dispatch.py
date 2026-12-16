@@ -25,13 +25,9 @@ HTTP 唯一的差异。本层不认识 HTTP / 租约 / capability。
 
 from .core import Command, CommandBus, CommandResult
 from .naming import (
-    CMD_COMPONENT_CANCEL,
     CMD_COMPONENT_EXECUTE,
     CMD_NODE_RESET,
     CMD_ROBOT_ESTOP,
-    CMD_ROBOT_RECORDING_CANCEL,
-    CMD_ROBOT_RECORDING_END,
-    CMD_ROBOT_RECORDING_START,
 )
 from .registry import CommandRegistry, build_command_registry
 
@@ -41,15 +37,7 @@ PUSH_COMMANDS = (CMD_ROBOT_ESTOP, CMD_NODE_RESET)
 # 同步等回执的缺省超时（秒）；调用方（CLI 由人在终端等）可按需放宽。
 DEFAULT_TIMEOUT = 5.0
 ASSEMBLY_COMMAND_TIMEOUT = 20.0
-ASSEMBLY_COMMANDS = frozenset(
-    (
-        CMD_COMPONENT_EXECUTE,
-        CMD_COMPONENT_CANCEL,
-        CMD_ROBOT_RECORDING_START,
-        CMD_ROBOT_RECORDING_END,
-        CMD_ROBOT_RECORDING_CANCEL,
-    )
-)
+ASSEMBLY_COMMANDS = frozenset((CMD_COMPONENT_EXECUTE,))
 
 
 class CommandDispatcher:

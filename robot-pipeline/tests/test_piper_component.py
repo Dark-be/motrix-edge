@@ -81,6 +81,24 @@ def test_invalid_target_preserves_previous_joint_target():
     robot.disconnect()
 
 
+def test_capture_sample_uses_submitted_joint_and_gripper_values():
+    robot = RobotAssembly("single")
+    driver = Driver()
+    component = PiperArmComponent("arm/left", config(1.0), driver=driver)
+    robot.add_controller("arm/left", component)
+    robot.connect()
+    state, command = component.capture_sample()
+    assert state == pytest.approx([0] * 6 + [0.5])
+    assert command == pytest.approx(state)
+    robot.execute("arm/left", "joint_target", [1] * 6)
+    robot.execute("arm/left", "gripper_target", 0.7)
+    robot.tick(0.1)
+    state, command = component.capture_sample()
+    assert command == pytest.approx([0.1] * 6 + [0.7])
+    assert state[-1] == 0.5  # fake driver does not update the measured gripper
+    robot.disconnect()
+
+
 def test_leader_is_read_only():
     robot = RobotAssembly("single")
     robot.add_controller("master/left", PiperArmComponent("master/left", config(1.0, role="leader"), driver=Driver()))

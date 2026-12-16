@@ -240,7 +240,18 @@ def build_app(config_name: str | None = None, machine: str | None = None):
         runtime = cfg.get("runtime", {})
         if not isinstance(runtime, dict) or set(runtime) - {"control_hz"}:
             raise ValueError("runtime must contain only control_hz")
-        app = create_assembly_app(build_assembly(cfg["robot"]), control_hz=runtime.get("control_hz", 100.0))
+        robot = build_assembly(cfg["robot"])
+        if "collector" in cfg:
+            from robot.dual_arm_capture import DualArmMcapCapture
+            from robot.dual_arm_teleop import DualArmTeleopRobot
+
+            if not isinstance(robot, DualArmTeleopRobot):
+                raise ValueError("collector is supported only by a dual-arm assembly")
+            robot_type = cfg["robot"]["type"].removesuffix("_assembly")
+            robot.capture = DualArmMcapCapture(
+                robot, cfg["collector"], state_hz=runtime.get("control_hz", 100.0), robot_type=robot_type
+            )
+        app = create_assembly_app(robot, control_hz=runtime.get("control_hz", 100.0))
     else:
         app = create_app(get_env(cfg), host=host, port=port)
     app.state.host = host

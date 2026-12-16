@@ -42,7 +42,6 @@ from motrix_edge.command import (
     CMD_CAPTURE_META_DELETE_KEY,
     CMD_CAPTURE_META_EDIT,
     CMD_CAPTURE_META_LIST,
-    CMD_COMPONENT_CANCEL,
     CMD_COMPONENT_EXECUTE,
     CMD_INFER_CONFIG,
     CMD_INFER_CONFIG_SET,
@@ -55,9 +54,6 @@ from motrix_edge.command import (
     CMD_NODE_RESET,
     CMD_ROBOT_ESTOP,
     CMD_ROBOT_EXECUTE,
-    CMD_ROBOT_RECORDING_CANCEL,
-    CMD_ROBOT_RECORDING_END,
-    CMD_ROBOT_RECORDING_START,
     CMD_ROBOT_RESET,
     CMD_ROBOT_TELEOP,
     CMD_SESSION_QUIT,
@@ -569,10 +565,6 @@ class EdgeNode:
             CMD_ROBOT_EXECUTE,
             CMD_ROBOT_TELEOP,
             CMD_COMPONENT_EXECUTE,
-            CMD_COMPONENT_CANCEL,
-            CMD_ROBOT_RECORDING_START,
-            CMD_ROBOT_RECORDING_END,
-            CMD_ROBOT_RECORDING_CANCEL,
         ):
             expired = expired_command_result(cmd, cmd.name)
             if expired is not None:
@@ -586,16 +578,14 @@ class EdgeNode:
                 return True
             self._reply(cmd, ok_result(node_state=self.state))
             return True
-        if cmd.name in (CMD_COMPONENT_EXECUTE, CMD_COMPONENT_CANCEL):
+        if cmd.name == CMD_COMPONENT_EXECUTE:
             if self.state != NodeState.READY:
                 self._reply(
                     cmd,
                     CommandResult(status="rejected", error="component commands require READY", code=ErrorCode.CONFLICT),
                 )
                 return True
-            operation = getattr(
-                self.adapter, "execute_operation" if cmd.name == CMD_COMPONENT_EXECUTE else "cancel_task", None
-            )
+            operation = getattr(self.adapter, "execute_operation", None)
             if not callable(operation):
                 self._reply(
                     cmd,
@@ -606,21 +596,12 @@ class EdgeNode:
                 return True
             try:
                 params = cmd.params
-                expected = (
-                    {"component", "operation", "target"}
-                    if cmd.name == CMD_COMPONENT_EXECUTE
-                    else {"component", "task_id"}
-                )
+                expected = {"component", "operation", "target"}
                 if set(params) != expected or not isinstance(params["component"], str) or not params["component"]:
                     raise ValueError("component command has invalid parameters")
-                if cmd.name == CMD_COMPONENT_EXECUTE:
-                    if not isinstance(params["operation"], str) or not params["operation"]:
-                        raise ValueError("operation must be a nonempty string")
-                    data = operation(params["component"], params["operation"], params["target"])
-                else:
-                    if not isinstance(params["task_id"], str) or not params["task_id"]:
-                        raise ValueError("task_id must be a nonempty string")
-                    data = operation(params["component"], params["task_id"])
+                if not isinstance(params["operation"], str) or not params["operation"]:
+                    raise ValueError("operation must be a nonempty string")
+                data = operation(params["component"], params["operation"], params["target"])
             except ValueError as exc:
                 self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
                 return True
@@ -629,43 +610,6 @@ class EdgeNode:
                 return True
             except Exception as exc:
                 self._reply_adapter_error(cmd, "component command", exc)
-                return True
-            self._reply(cmd, ok_result(node_state=self.state, **data))
-            return True
-        recording_methods = {
-            CMD_ROBOT_RECORDING_START: "recording_start",
-            CMD_ROBOT_RECORDING_END: "recording_end",
-            CMD_ROBOT_RECORDING_CANCEL: "recording_cancel",
-        }
-        if cmd.name in recording_methods:
-            if self.state != NodeState.READY:
-                self._reply(
-                    cmd, CommandResult(status="rejected", error="recording requires READY", code=ErrorCode.CONFLICT)
-                )
-                return True
-            method = getattr(self.adapter, recording_methods[cmd.name], None)
-            if not callable(method):
-                self._reply(
-                    cmd, CommandResult(status="rejected", error="recording unsupported", code=ErrorCode.NOT_IMPLEMENTED)
-                )
-                return True
-            try:
-                if cmd.name == CMD_ROBOT_RECORDING_START:
-                    if set(cmd.params) != {"meta"} or not isinstance(cmd.params["meta"], dict):
-                        raise ValueError("recording start requires a meta object")
-                    data = method(cmd.params["meta"])
-                else:
-                    if cmd.params:
-                        raise ValueError("recording end/cancel does not take parameters")
-                    data = method()
-            except ValueError as exc:
-                self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
-                return True
-            except RuntimeError as exc:
-                self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.CONFLICT))
-                return True
-            except Exception as exc:
-                self._reply_adapter_error(cmd, "robot recording", exc)
                 return True
             self._reply(cmd, ok_result(node_state=self.state, **data))
             return True

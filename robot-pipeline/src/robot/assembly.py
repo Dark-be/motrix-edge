@@ -22,18 +22,14 @@ from typing import Any
 
 @dataclass(frozen=True)
 class Operation:
-    """An operation owned by one component, with a declared result lifecycle."""
+    """A target accepted by one component; completion is observed separately."""
 
     name: str
-    task: bool = False
-    cancellable: bool = False
     target_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("operation name must be nonempty")
-        if self.cancellable and not self.task:
-            raise ValueError("only a task operation can be cancellable")
 
 
 @dataclass(frozen=True)
@@ -76,12 +72,6 @@ class Component(ABC):
     def execute(self, operation: str, target: Any) -> Any:
         raise NotImplementedError(f"{type(self).__name__} has no operation {operation!r}")
 
-    def cancel(self, task_id: str) -> Any:
-        raise NotImplementedError(f"{type(self).__name__} has no cancellable tasks")
-
-    def task_status(self, task_id: str) -> Any:
-        raise NotImplementedError(f"{type(self).__name__} has no tasks")
-
     def stop(self) -> None:
         """Soft stop, if this component can move."""
 
@@ -110,13 +100,13 @@ class RobotAssembly:
 
     COMPOSITIONS: tuple[Operation, ...] = ()
 
-    def __init__(self, name: str, *, recorder: Any = None):
+    def __init__(self, name: str):
         if not name or not name.strip():
             raise ValueError("robot name must be nonempty")
         self.name = name.strip()
         self.controllers: dict[str, Component] = {}
         self.sensors: dict[str, Component] = {}
-        self.recorder = recorder
+        self.capture = None
         self.ready = False
         self._motion_lock = RLock()
         self._controller_locks: dict[str, RLock] = {}
@@ -150,11 +140,6 @@ class RobotAssembly:
             and type(component).read_stream is Component.read_stream
         ):
             raise TypeError(f"component {name!r} advertises streams without a read_stream implementation")
-        if (
-            any(spec.task and spec.cancellable for spec in component.OPERATIONS)
-            and type(component).cancel is Component.cancel
-        ):
-            raise TypeError(f"component {name!r} advertises cancellable tasks without a cancel implementation")
         destination[name] = component
         if destination is self.controllers:
             self._controller_locks[name] = RLock()
@@ -176,7 +161,7 @@ class RobotAssembly:
             "compositions": [
                 {key: value for key, value in vars(spec).items() if value is not None} for spec in self.COMPOSITIONS
             ],
-            "recording": self.recorder is not None,
+            "capture": self.capture is not None,
         }
 
     def execute_composition(self, operation: str, target: Any) -> Any:
@@ -210,9 +195,11 @@ class RobotAssembly:
         if not self.ready:
             return
         try:
-            if self.recorder is not None and getattr(self.recorder, "active", False):
-                self.recorder.cancel()
-            self.safe_stop()
+            try:
+                if self.capture is not None:
+                    self.capture.cancel()
+            finally:
+                self.safe_stop()
         finally:
             self.ready = False
             first_error: Exception | None = None
@@ -262,25 +249,6 @@ class RobotAssembly:
         with lock:
             return source.read_stream(observation, channel)
 
-    def task_status(self, component: str, task_id: str) -> Any:
-        if not self.ready:
-            raise RuntimeError("robot is not ready")
-        controller = self.controllers.get(component)
-        if controller is None or not any(spec.task for spec in controller.OPERATIONS):
-            raise ValueError(f"controller {component!r} has no tasks")
-        return controller.task_status(task_id)
-
-    def cancel(self, component: str, task_id: str) -> Any:
-        if not self.ready:
-            raise RuntimeError("robot is not ready")
-        controller = self.controllers.get(component)
-        if controller is None:
-            raise ValueError(f"unknown controller {component!r}")
-        if not any(spec.task and spec.cancellable for spec in controller.OPERATIONS):
-            raise ValueError(f"controller {component!r} has no cancellable tasks")
-        with self._controller_locks[component]:
-            return controller.cancel(task_id)
-
     def safe_stop(self) -> None:
         with self._motion_lock:
             for name, controller in self.controllers.items():
@@ -302,18 +270,3 @@ class RobotAssembly:
 
     def prepare_tick(self, dt: float) -> None:
         """Robot-specific cross-component work before each controller tick."""
-
-    def recording_start(self, meta: dict[str, Any]) -> None:
-        if self.recorder is None:
-            raise RuntimeError("recording is not configured")
-        self.recorder.start(meta)
-
-    def recording_end(self) -> Any:
-        if self.recorder is None:
-            raise RuntimeError("recording is not configured")
-        return self.recorder.end()
-
-    def recording_cancel(self) -> None:
-        if self.recorder is None:
-            raise RuntimeError("recording is not configured")
-        self.recorder.cancel()
