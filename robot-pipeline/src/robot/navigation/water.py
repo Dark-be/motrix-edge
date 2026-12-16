@@ -283,6 +283,9 @@ class WaterBaseComponent(Component):
         self.name = name
         self.navigation = navigation or WaterNavigation(WaterApi(host, port, timeout_s=float(timeout_s)))
 
+    def connect(self) -> None:
+        self.navigation.state()  # bounded vendor round trip; READY must not describe an unreachable chassis
+
     def disconnect(self) -> None:
         self.stop()
 

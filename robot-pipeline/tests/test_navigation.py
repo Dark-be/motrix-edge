@@ -166,8 +166,23 @@ def test_water_base_is_a_peer_component_without_arm_vector():
         "navigate_to_pose"
     ]
     robot.connect()
+    assert navigation.api.calls[0][0] == "/api/robot_status"
     assert robot.observe("base", "map_pose")["frame_id"] == "map"
     task = robot.execute("base", "navigate_to_pose", GOAL)
     assert robot.task_status("base", task["task_id"])["task_id"] == task["task_id"]
     assert robot.cancel("base", task["task_id"])["state"] == "canceled"
     robot.disconnect()
+
+
+def test_unreachable_base_cannot_make_assembly_ready():
+    class Offline(FakeWater):
+        def request(self, path, **params):
+            raise OSError("chassis offline")
+
+    robot = RobotAssembly("mobile")
+    robot.add_controller(
+        "base", WaterBaseComponent("base", {"host": "192.0.2.1", "port": 31001}, navigation=WaterNavigation(Offline()))
+    )
+    with pytest.raises(OSError, match="offline"):
+        robot.connect()
+    assert not robot.ready

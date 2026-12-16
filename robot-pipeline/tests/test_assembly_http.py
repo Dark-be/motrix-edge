@@ -113,6 +113,9 @@ def test_main_robot_server_selects_assembly_runtime(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(root))
+    from robot.navigation.water import WaterBaseComponent
+
+    monkeypatch.setattr(WaterBaseComponent, "connect", lambda self: None)
     with TestClient(build_app("mobile.yml")) as http:
         manifest = http.post("/v2/discover").json()
         assert manifest["name"] == "mobile"
