@@ -18,12 +18,6 @@ robot:
       host: ""
       port: 31001
       timeout_s: 2.0
-  sensors:
-    camera/wrist:
-      driver: realsense
-      serial: ""
-      stream:
-        color: { width: 640, height: 480, fps: 30 }
-        depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
+  sensors: {} # 腕部 D435 可在机器档案中添加，先独立验收机械臂与底盘
 runtime:
   control_hz: 30

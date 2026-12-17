@@ -28,6 +28,39 @@ bash scripts/start.sh test_robot
 uv run python src/server/robot_server.py --config mobile_base --machine rm01
 ```
 
+单臂移动机器人可将现场接线写在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/rm01.yml`：
+
+```yaml
+robot:
+    controllers:
+        arm: { host: 192.168.10.18, port: 8080, udp_port: 8089 }
+        base: { host: 192.168.10.20, port: 31001 }
+    # 启用腕部 D435 时再添加以下传感器；序列号换成现场值。
+    sensors:
+        camera/wrist:
+            driver: realsense
+            serial: "<D435 serial>"
+            stream:
+                color: { width: 640, height: 480, fps: 30 }
+                depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
+```
+
+上述地址仅示意。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
+
+机器人进程本地调试示例（用 `current_map` 和 `map_pose` 的实测值替换导航目标）：
+
+```bash
+curl 'http://127.0.0.1:8090/v2/observations?component=base&name=current_map'
+curl 'http://127.0.0.1:8090/v2/observations?component=arm&name=joint'
+curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
+  -d '{"component":"arm","operation":"joint_target","target":[0,-1.5708,0,0,0,0]}'
+curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
+  -d '{"component":"base","operation":"navigate_to_pose","target":{"map_id":"<current_map.map_name>","floor":1,"x":0.5,"y":0.5,"yaw":0,"timeout_s":30}}'
+curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_status'
+```
+
+关节示例只说明报文形式，执行前应使用当前关节读数设置小幅目标；导航坐标和楼层必须取现场地图中的有效值。
+
 必须显式选择机型；交互终端可直接运行 `bash scripts/start.sh` 从菜单选择。服务器和 Edge 使用相同主机与端口配置。`MOTRIX_ROBOT_PIPELINE_CFG` 可设置默认机型，`MOTRIX_ROBOT_PIPELINE_MACHINE` 可设置机器档案。
 
 默认不输出逐请求的 Uvicorn access 日志（包括高频 `/v2/health` 探测），启动与错误日志仍显示在终端。设置 `MOTRIX_EDGE_LOG_FILE=1` 后，access 日志写入运行目录的 `logs/uvicorn.log`，不会刷终端。
