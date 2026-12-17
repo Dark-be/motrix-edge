@@ -29,6 +29,11 @@ DualPiperRobot / DualAliciaPiperRobot / SinglePiperRobot (TeleopRobot)
 MobileBaseRobot (BaseRobot)
 └── controllers["base"] → WaterBaseController
 
+SingleRmMobileRobot (BaseRobot)
+├── controllers["arm"]  → RmController (TCP JSON + UDP 状态、限速、IK)
+├── controllers["base"] → WaterBaseController
+└── sensors["camera/wrist"] → RealsenseCameraSensor（可选）
+
 TestRobot (BaseRobot)
 ├── controllers["arm/left", "arm/right"] → TestArmController
 └── sensors["camera/head", "camera/left_wrist", "camera/right_wrist"] → TestVisionSensor

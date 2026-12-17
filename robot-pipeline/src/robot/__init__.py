@@ -23,6 +23,7 @@ ROBOT_MODELS = {
     "dual_alicia_piper": ("robot.dual_alicia_piper_robot", "DualAliciaPiperRobot"),
     "single_piper": ("robot.single_piper_robot", "SinglePiperRobot"),
     "rm_mobile": ("robot.mobile_base_robot", "MobileBaseRobot"),
+    "single_rm_mobile": ("robot.single_rm_mobile_robot", "SingleRmMobileRobot"),
     "test_robot": ("robot.test_robot", "TestRobot"),
 }
 

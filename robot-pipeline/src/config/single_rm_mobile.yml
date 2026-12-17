@@ -1,0 +1,29 @@
+# RM65 arm + WATER base. Set site addresses and camera serial in a machine profile.
+INFO_LEVEL: INFO
+server:
+  host: 0.0.0.0
+  port: 8090
+robot:
+  type: single_rm_mobile
+  name: single_rm_mobile
+  controllers:
+    arm:
+      driver: rm65
+      host: ""
+      port: 8080
+      udp_port: 8089
+      control: { max_joint_speed_rad_s: 1.5 }
+    base:
+      driver: water
+      host: ""
+      port: 31001
+      timeout_s: 2.0
+  sensors:
+    camera/wrist:
+      driver: realsense
+      serial: ""
+      stream:
+        color: { width: 640, height: 480, fps: 30 }
+        depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
+runtime:
+  control_hz: 30
