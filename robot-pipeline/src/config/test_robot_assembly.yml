@@ -1,0 +1,17 @@
+# Offline dual-arm robot with three synthetic cameras; no machine profile required.
+INFO_LEVEL: INFO
+server:
+  host: 127.0.0.1
+  port: 8090
+robot:
+  type: test_robot
+  name: test_robot
+  controllers:
+    arm/left: { driver: virtual, control: { max_joint_speed_rad_s: 1.0 } }
+    arm/right: { driver: virtual, control: { max_joint_speed_rad_s: 1.0 } }
+  sensors:
+    camera/head: { driver: virtual, seed: 0, stream: { width: 640, height: 480, fps: 15, depth: true } }
+    camera/left_wrist: { driver: virtual, seed: 1, stream: { width: 640, height: 480, fps: 15 } }
+    camera/right_wrist: { driver: virtual, seed: 2, stream: { width: 640, height: 480, fps: 15 } }
+runtime:
+  control_hz: 100
