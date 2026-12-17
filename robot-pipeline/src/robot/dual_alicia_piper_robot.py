@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.alicia_leader_controller import AliciaLeaderController
-from robot.controller.piper_arm_controller import PiperArmController
+from robot.controller.piper_controller import PiperController
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 from robot.teleop_capture import TeleopMcapCapture
@@ -26,7 +26,7 @@ from robot.teleop_robot import TeleopRobot
 class DualAliciaPiperRobot(TeleopRobot):
     def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
         controllers = {
-            name: (AliciaLeaderController if name.startswith("master/") else PiperArmController)(name, settings)
+            name: (AliciaLeaderController if name.startswith("master/") else PiperController)(name, settings)
             for name, settings in config["controllers"].items()
         }
         sensors = {

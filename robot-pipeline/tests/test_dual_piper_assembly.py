@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
-from robot.controller.piper_arm_controller import PiperArmController
+from robot.controller.piper_controller import PiperController
 from robot.sensor.sensor import Sensor
 from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
@@ -44,6 +44,30 @@ class Driver:
     @property
     def control_detail(self):
         return {"mode": "mit", "role": "follower"}
+
+
+class FakePiper(PiperController):
+    def __init__(self, name, config, driver):
+        super().__init__(name, config)
+        self.fake = driver
+
+    def connect(self):
+        self.fake.connect()
+
+    def disconnect(self):
+        self.fake.disconnect()
+
+    def get_joint(self):
+        return self.fake.get_joint()
+
+    def get_gripper(self):
+        return self.fake.get_gripper()
+
+    def set_joint(self, value):
+        return self.fake.set_joint(value)
+
+    def set_gripper(self, value):
+        self.fake.set_gripper(value)
 
 
 class Camera(Sensor):
@@ -98,7 +122,7 @@ def build():
     }
     model = config()
     controllers = {
-        name: PiperArmController(name, section, driver=drivers[name]) for name, section in model["controllers"].items()
+        name: FakePiper(name, section, driver=drivers[name]) for name, section in model["controllers"].items()
     }
     robot = TeleopRobot(model["name"], model["teleop"], controllers=controllers)
     robot.validate_composition()
@@ -139,8 +163,7 @@ def test_missing_follower_rejects_composition_at_build_time():
             model["name"],
             model["teleop"],
             controllers={
-                name: PiperArmController(name, section, driver=Driver([0] * 6))
-                for name, section in model["controllers"].items()
+                name: FakePiper(name, section, driver=Driver([0] * 6)) for name, section in model["controllers"].items()
             },
         )
         robot.validate_composition()
@@ -187,12 +210,12 @@ def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
 
 
 def test_single_arm_capture_keeps_standard_state_and_action_topics(tmp_path):
-    leader = PiperArmController(
+    leader = FakePiper(
         "master",
         {"port": "can0", "role": "leader", "control": {"max_joint_speed_rad_s": 1.0}},
         driver=Driver([0] * 6),
     )
-    follower = PiperArmController(
+    follower = FakePiper(
         "arm",
         {"port": "can1", "control": {"max_joint_speed_rad_s": 1.0}},
         driver=Driver([0] * 6),

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from robot.base_robot import BaseRobot
-from robot.controller.piper_arm_controller import PiperArmController
+from robot.controller.piper_controller import PiperController
 
 
 class Driver:
@@ -45,6 +45,52 @@ class Driver:
         self.commands.append(("gripper", value))
 
 
+class FakePiper(PiperController):
+    def __init__(self, name, config, driver):
+        super().__init__(name, config)
+        self.fake = driver
+        self.last_tau_ff = getattr(driver, "last_tau_ff", None)
+        self.tau_ff_valid = getattr(driver, "tau_ff_valid", False)
+
+    def connect(self):
+        self.fake.connect(
+            port=self.port,
+            role=self.role,
+            firmware=self.firmware,
+            ctrl_mode=self.configured_mode,
+            mit_profile=self.configured_mit_profile,
+            gravity=self.configured_gravity,
+        )
+
+    def disconnect(self):
+        self.fake.disconnect()
+
+    def get_joint(self):
+        return self.fake.get_joint()
+
+    def get_gripper(self):
+        return self.fake.get_gripper()
+
+    def joint_to_pose(self, joint):
+        return self.fake.joint_to_pose(joint)
+
+    def pose_to_joint(self, pose, seed, **kwargs):
+        return self.fake.pose_to_joint(pose, seed, **kwargs)
+
+    def set_joint(self, joint):
+        return self.fake.set_joint(joint)
+
+    def set_gripper(self, value):
+        self.fake.set_gripper(value)
+
+    @property
+    def control_detail(self):
+        return self.fake.control_detail
+
+    def get_motor_telemetry_snapshot(self):
+        return self.fake.get_motor_telemetry_snapshot()
+
+
 def config(speed, *, role="follower", port="can0"):
     return {
         "driver": "piper",
@@ -57,10 +103,8 @@ def config(speed, *, role="follower", port="can0"):
 def test_each_arm_owns_speed_and_connection_settings():
     robot = BaseRobot("dual")
     left, right = Driver(), Driver()
-    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0, port="can_left"), driver=left))
-    robot.controllers.__setitem__(
-        "arm/right", PiperArmController("arm/right", config(2.0, port="can_right"), driver=right)
-    )
+    robot.controllers.__setitem__("arm/left", FakePiper("arm/left", config(1.0, port="can_left"), driver=left))
+    robot.controllers.__setitem__("arm/right", FakePiper("arm/right", config(2.0, port="can_right"), driver=right))
     robot.connect()
     assert left.connect_args["port"] == "can_left"
     assert right.connect_args["port"] == "can_right"
@@ -75,7 +119,7 @@ def test_each_arm_owns_speed_and_connection_settings():
 def test_invalid_target_preserves_previous_joint_target():
     robot = BaseRobot("single")
     driver = Driver()
-    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0), driver=driver))
+    robot.controllers.__setitem__("arm/left", FakePiper("arm/left", config(1.0), driver=driver))
     robot.connect()
     robot.execute("arm/left", "joint_target", [1] * 6)
     with pytest.raises(ValueError, match="six finite|6 finite"):
@@ -88,7 +132,7 @@ def test_invalid_target_preserves_previous_joint_target():
 def test_capture_sample_uses_submitted_joint_and_gripper_values():
     robot = BaseRobot("single")
     driver = Driver()
-    component = PiperArmController("arm/left", config(1.0), driver=driver)
+    component = FakePiper("arm/left", config(1.0), driver=driver)
     robot.controllers.__setitem__("arm/left", component)
     robot.connect()
     state, command = component.capture_sample()
@@ -105,9 +149,7 @@ def test_capture_sample_uses_submitted_joint_and_gripper_values():
 
 def test_leader_is_read_only():
     robot = BaseRobot("single")
-    robot.controllers.__setitem__(
-        "master/left", PiperArmController("master/left", config(1.0, role="leader"), driver=Driver())
-    )
+    robot.controllers.__setitem__("master/left", FakePiper("master/left", config(1.0, role="leader"), driver=Driver()))
     assert robot.manifest()["components"]["master/left"]["operations"] == []
     robot.connect()
     with pytest.raises(ValueError, match="unsupported operation"):
@@ -117,7 +159,7 @@ def test_leader_is_read_only():
 
 def test_arm_manifest_lists_operations_and_observations():
     robot = BaseRobot("single")
-    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0), driver=Driver()))
+    robot.controllers.__setitem__("arm/left", FakePiper("arm/left", config(1.0), driver=Driver()))
     manifest = robot.manifest()["components"]["arm/left"]
     assert {item["name"] for item in manifest["operations"]} == {
         "joint_target",
@@ -133,14 +175,14 @@ def test_arm_manifest_lists_operations_and_observations():
 @pytest.mark.parametrize("speed", [0, float("nan"), True])
 def test_unsafe_speed_is_rejected(speed):
     with pytest.raises(ValueError, match="max_joint_speed_rad_s"):
-        PiperArmController("arm/left", config(speed), driver=Driver())
+        FakePiper("arm/left", config(speed), driver=Driver())
 
 
 def test_delta_targets_use_pending_target_and_firmware_reaches_driver():
     driver = Driver()
     settings = config(100.0)
     settings["firmware"] = "v189"
-    arm = PiperArmController("arm", settings, driver=driver)
+    arm = FakePiper("arm", settings, driver=driver)
     arm.connect()
     assert driver.connect_args["firmware"] == "v189"
     arm.execute("joint_target", [0.2] * 6)
@@ -159,7 +201,7 @@ def test_controller_exposes_control_and_motor_telemetry():
     driver.get_motor_telemetry_snapshot = lambda: SimpleNamespace(q=np.zeros(6), vel=np.ones(6), tau=np.full(6, 2.0))
     driver.last_tau_ff = np.full(6, 0.5)
     driver.tau_ff_valid = True
-    arm = PiperArmController("arm", config(1.0), driver=driver)
+    arm = FakePiper("arm", config(1.0), driver=driver)
     assert arm.read("control") == {"mode": "mit+gravity"}
     assert arm.read("motor_telemetry") == {
         "position": [0.0] * 6,

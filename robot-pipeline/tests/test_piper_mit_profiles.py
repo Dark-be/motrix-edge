@@ -95,6 +95,7 @@ def test_piper_control_detail_records_resolved_profile_without_gravity(monkeypat
     sys.modules["pyAgxArm"] = sdk
     try:
         controller_module = importlib.import_module("robot.controller.piper_controller")
+        monkeypatch.setattr(controller_module, "ArmModel", sdk.ArmModel)
         controller = controller_module.PiperController("test")
 
         detail = controller.control_detail

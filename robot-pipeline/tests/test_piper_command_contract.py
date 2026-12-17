@@ -34,6 +34,10 @@ def piper_modules():
     sys.modules["pyAgxArm"] = sdk
     try:
         controller_module = importlib.import_module("robot.controller.piper_controller")
+        controller_module.AgxArmFactory = sdk.AgxArmFactory
+        controller_module.ArmModel = sdk.ArmModel
+        controller_module.create_agx_arm_config = sdk.create_agx_arm_config
+        controller_module.PiperFW = sdk.PiperFW
         robot_module = importlib.import_module("robot.dual_piper_robot")
         yield controller_module, robot_module
     finally:

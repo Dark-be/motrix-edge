@@ -13,12 +13,12 @@
 # in compliance with the license file.
 
 import functools
+import math
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 from config import resolve_config_file
-from pyAgxArm import AgxArmFactory, ArmModel, PiperFW, create_agx_arm_config
 from utils.data_handler import debug_print, set_log_level
 from utils.recording_contract import recording_real_array
 
@@ -32,8 +32,13 @@ from robot.dynamics.gravity import (
 )
 from robot.kinematics import IkResult, PiperKinematics, pose6_to_pose7, pose7_to_pose6, solve_ik
 
-from .arm_controller import ArmController
-from .piper_mit_profiles import DEFAULT_MIT_PROFILE, MitProfile
+from .controller import Controller
+from .piper_mit_profiles import DEFAULT_MIT_PROFILE, MitProfile, resolve_mit_profiles
+
+# The hardware SDK is optional for configuration, discovery and offline control tests.
+AgxArmFactory = None
+ArmModel = None
+create_agx_arm_config = None
 
 # 单个共享 MotrixSim MJCF 模型：位姿→关节解算、关节→位姿正解和下发前裁切共用它。
 # SceneData 按线程隔离，因此双臂的观察线程与控制线程不会共享可变仿真状态。
@@ -89,40 +94,67 @@ def _require_robot(method):
     return wrapper
 
 
-class PiperController(ArmController):
-    """Piper 单臂控制器：**关节 / 夹爪读写 + 限位把关**；运动学是**无状态静态函数**。
+class PiperController(Controller):
+    """Piper component: route targets, tick rate limits, and communicate with the SDK.
 
-    对外只有三类：
-
-    - ``get_joint`` / ``set_joint``：唯一的一条关节通路（``set_joint`` 只给 MIT 的 ``p_des``，
-      ``kp`` / ``kd`` / ``t_ff`` 来自启动时选定的 MIT profile）；
-    - ``get_gripper`` / ``set_gripper``：夹爪；
-    - ``joint_to_pose(q)`` / ``pose_to_joint(pose, seed)``：**静态**运动学转换——robot 层把
-      ``pose`` 目标解成关节角后，与 ``joint`` 目标走同一条控制通路（解算不进控制拍）。
-
-    **限位只有一份**：上述静态转换与 ``set_joint`` 的裁切共用 ``_KINEMATICS.joint_limits``
-    （= ``PIPER_JOINT_LIMITS``），无需任何注入；SDK 侧 ``set_joint_limits_enabled(True)``
-    对越界值会报错并打印，先裁掉就不给它报错的机会。
-
-    **保留 SDK 位姿兼容接口**：``get_position()`` 继续返回 ``get_flange_pose()``；``set_pose()`` /
-    ``set_position()`` 继续把米 / 弧度位姿交给 ``move_p()``。它们供既有调用方与现场标定使用；
-    新运行时位姿观测 / 目标则用上述同源 FK / IK，不通过 ``move_p`` 下发。
-
-    **重力前馈（可选）**：MIT profile 本身缺省只有 P/D（``t_ref = 0``、``vel_ref = 0``），不补
-    重力 / 科氏 / 摩擦；装载 ``robot.gravity`` 后每拍的 ``t_ff`` 改为 ``α·τ̂_g(q_meas)``（仍受固件
-    ±16 N·m 限幅与异常降级）。显式装载全 0 占位参数时 ``t_ff`` 恒为 0，行为与未装载一致；因此
-    ``τ_gravity / kp`` 那条平衡点描述只在**未装载 / 占位 / 降级**时成立。标定与设计见
-    ``wiki/design/robot_pipeline_impedance.md``。
+    Pose targets use the same FK/IK model and joint command path as joint targets.
+    ``set_joint`` applies joint limits and optional MIT gravity feed-forward.
     """
 
-    def __init__(self, name="piper_controller"):
+    KIND = "arm"
+    REQUIRES_TICK = True
+    OBSERVATIONS = ("joint", "gripper", "pose", "control", "motor_telemetry")
+    FRAMES = {"pose": "arm_base"}
+    OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta")
+
+    def __init__(self, name="piper_controller", config: dict[str, Any] | None = None):
         super().__init__(name)
+        self._assembly_config = config
+        if config is not None:
+            if not isinstance(config, dict) or set(config) - {"driver", "port", "role", "firmware", "control"}:
+                raise ValueError(f"controller {name!r} has invalid config")
+            port = config.get("port")
+            if not isinstance(port, str) or not port.strip():
+                raise ValueError(f"controller {name!r} requires a nonempty port")
+            role = config.get("role", "follower")
+            self.firmware = config.get("firmware", "v188")
+            if role not in {"leader", "follower", "observer"}:
+                raise ValueError(f"controller {name!r} has invalid role {role!r}")
+            control = config.get("control", {})
+            if not isinstance(control, dict) or set(control) - {
+                "mode",
+                "max_joint_speed_rad_s",
+                "mit",
+                "gravity",
+                "ik",
+            }:
+                raise ValueError(f"controller {name!r} has invalid control config")
+            self.configured_mode = control.get("mode", "mit")
+            if self.configured_mode not in {"mit", "joint"}:
+                raise ValueError(f"controller {name!r} has invalid mode {self.configured_mode!r}")
+            speed = control.get("max_joint_speed_rad_s")
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed <= 0:
+                raise ValueError(f"controller {name!r} requires positive finite max_joint_speed_rad_s")
+            self.max_joint_speed_rad_s = float(speed)
+            self.configured_mit_profile = resolve_mit_profiles({"mit": control.get("mit", {})}, (name,))[name]
+            self.configured_gravity = control.get("gravity")
+            self.ik_config = control.get("ik", {})
+            if not isinstance(self.ik_config, dict):
+                raise ValueError(f"controller {name!r} control.ik must be a mapping")
+            if role != "follower":
+                self.OPERATIONS = ()
+        else:
+            self.ik_config = {}
+        self._target_joint: np.ndarray | None = None
+        self._commanded_joint: np.ndarray | None = None
+        self._target_gripper: float | None = None
+        self._commanded_gripper: float | None = None
         self.robot = None
         self.gripper = None
-        self.port: str = "can0"
+        self.port: str = port if config is not None else "can0"
         self.ctrl_mode: str = "mit"  # 下发通路：``mit``（缺省，力矩环）或 ``joint``（SDK 位置速度模式）
         self.mit_profile: MitProfile = DEFAULT_MIT_PROFILE
-        self.role: str = "follower"  # leader / follower / observer（只读，不切模式或使能）
+        self.role: str = role if config is not None else "follower"
         self._limit_warned: tuple[int, ...] | None = None  # 限位告警去重（同一组超限关节只打一条）
         # 重力前馈（可选，缺省 None = 纯位置环）：装载见 enable_gravity_compensation()
         self.gravity: GravityCompensator | None = None
@@ -136,10 +168,17 @@ class PiperController(ArmController):
         port: str = "can0",
         ctrl_mode: str = "mit",
         role: str = "follower",
-        firmware: str = PiperFW.V188,
+        firmware: str = "v188",
         mit_profile: MitProfile = DEFAULT_MIT_PROFILE,
         gravity: dict | None = None,
     ):
+        if self._assembly_config is not None:
+            port = self.port
+            ctrl_mode = self.configured_mode
+            role = self.role
+            firmware = self.firmware
+            mit_profile = self.configured_mit_profile
+            gravity = self.configured_gravity
         if role not in {"leader", "follower", "observer"}:
             raise ValueError(f"Unknown Piper role {role!r}; expected leader, follower or observer")
         if ctrl_mode not in {"mit", "joint"}:
@@ -158,6 +197,13 @@ class PiperController(ArmController):
         if gravity is not None and role == "follower":
             self.enable_gravity_compensation(gravity)
 
+        global AgxArmFactory, ArmModel, create_agx_arm_config
+        if AgxArmFactory is None:
+            from pyAgxArm import AgxArmFactory as factory
+            from pyAgxArm import ArmModel as model
+            from pyAgxArm import create_agx_arm_config as create_config
+
+            AgxArmFactory, ArmModel, create_agx_arm_config = factory, model, create_config
         cfg = create_agx_arm_config(robot=ArmModel.PIPER, firmeware_version=firmware, channel=port)
         self.robot = AgxArmFactory.create_arm(cfg)
         try:
@@ -236,6 +282,10 @@ class PiperController(ArmController):
         return self.robot.get_arm_status()
 
     def disconnect(self):
+        self._target_joint = None
+        self._commanded_joint = None
+        self._target_gripper = None
+        self._commanded_gripper = None
         self.tau_ff_valid = False
         if self.robot is not None:
             robot = self.robot
@@ -243,6 +293,95 @@ class PiperController(ArmController):
             self.robot = None
             self.gripper = None
             debug_print(self.name, f"Disconnected from Piper on port {self.port}", "INFO")
+
+    @staticmethod
+    def _vector(value: Any, length: int, label: str) -> np.ndarray:
+        vector = np.asarray(value, dtype=np.float64)
+        if vector.shape != (length,) or not np.all(np.isfinite(vector)):
+            raise ValueError(f"{label} must contain exactly {length} finite values")
+        return vector.copy()
+
+    def capture_sample(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return measured state and the most recently submitted command."""
+        joint = self.read("joint")
+        gripper = self.read("gripper")
+        state = np.append(joint, gripper)
+        command = np.append(
+            self._commanded_joint if self._commanded_joint is not None else joint,
+            self._commanded_gripper if self._commanded_gripper is not None else gripper,
+        )
+        return state, command
+
+    def read(self, observation: str) -> Any:
+        if observation == "joint":
+            return self._vector(self.get_joint(), 6, "joint observation")
+        if observation == "gripper":
+            value = float(self.get_gripper())
+            if not math.isfinite(value):
+                raise ValueError("gripper observation must be finite")
+            return value
+        if observation == "pose":
+            return self._vector(self.joint_to_pose(self.read("joint")), 6, "pose observation")
+        if observation == "control":
+            return self.control_detail
+        if observation == "motor_telemetry":
+            snapshot = self.get_motor_telemetry_snapshot()
+            if snapshot is None:
+                return None
+            tau_ff = self.last_tau_ff if self.tau_ff_valid else None
+            return {
+                "position": snapshot.q.tolist(),
+                "velocity": snapshot.vel.tolist(),
+                "torque": snapshot.tau.tolist(),
+                "tau_ff": None if tau_ff is None else tau_ff.tolist(),
+            }
+        raise ValueError(f"unknown observation {observation!r}")
+
+    def execute(self, operation: str, target: Any) -> dict[str, str]:
+        if operation not in self.OPERATIONS:
+            raise ValueError(f"unknown operation {operation!r}")
+        if operation == "joint_target":
+            self._target_joint = self._vector(target, 6, "joint target")
+        elif operation == "joint_delta":
+            current = self._target_joint if self._target_joint is not None else self.read("joint")
+            self._target_joint = current + self._vector(target, 6, "joint delta")
+        elif operation in {"pose_target", "pose_delta"}:
+            pose = self._vector(target, 6, "pose target")
+            seed = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
+            if operation == "pose_delta":
+                base_joint = self._target_joint if self._target_joint is not None else seed
+                pose += self._vector(self.joint_to_pose(base_joint), 6, "target pose")
+                pose[3:] = (pose[3:] + np.pi) % (2 * np.pi) - np.pi
+                seed = base_joint
+            result = self.pose_to_joint(pose, seed=seed, **self.ik_config)
+            if not result.ok or result.q is None:
+                raise ValueError(f"IK failed: {result.describe()}")
+            self._target_joint = self._vector(result.q, 6, "IK result")
+        elif operation == "gripper_target":
+            if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target):
+                raise ValueError("gripper target must be finite")
+            if not 0 <= target <= 1:
+                raise ValueError("gripper target must be within [0, 1]")
+            self._target_gripper = float(target)
+        return {"state": "accepted"}
+
+    def tick(self, dt: float) -> None:
+        if self._target_joint is not None:
+            current = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
+            max_step = self.max_joint_speed_rad_s * dt
+            candidate = current + np.clip(self._target_joint - current, -max_step, max_step)
+            applied = self.set_joint(candidate)
+            self._commanded_joint = self._vector(applied, 6, "applied joint")
+            if np.array_equal(self._commanded_joint, self._target_joint):
+                self._target_joint = None
+        if self._target_gripper is not None:
+            self.set_gripper(self._target_gripper)
+            self._commanded_gripper = self._target_gripper
+            self._target_gripper = None
+
+    def stop(self) -> None:
+        self._target_joint = None
+        self._target_gripper = None
 
     @_require_robot
     def get_joint(self):

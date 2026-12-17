@@ -25,7 +25,7 @@ import numpy as np
 from collector.mcap_collector import ActMcapCollector
 from streams.recording import MultiStreamRecorder
 
-from robot.controller.piper_arm_controller import PiperArmController
+from robot.controller.piper_controller import PiperController
 
 if TYPE_CHECKING:
     from robot.teleop_robot import TeleopRobot
@@ -43,7 +43,7 @@ class TeleopMcapCapture:
         self.state_hz = state_hz
         self.arms = tuple(robot.pairs.values())
         for name in self.arms:
-            if not isinstance(robot.controllers[name], PiperArmController):
+            if not isinstance(robot.controllers[name], PiperController):
                 raise ValueError(f"capture follower {name!r} must be a Piper arm")
         self.cameras = {
             name: sensor for name, sensor in robot.sensors.items() if "color" in sensor.STREAMS.get("frame", ())
@@ -90,11 +90,7 @@ class TeleopMcapCapture:
     def connected(self) -> None:
         """Snapshot the control mode after Piper drivers have connected."""
         self.recorder.set_control_layout(
-            {
-                "arms": {
-                    name.rsplit("/", 1)[-1]: self.robot.controllers[name].driver.control_detail for name in self.arms
-                }
-            }
+            {"arms": {name.rsplit("/", 1)[-1]: self.robot.controllers[name].control_detail for name in self.arms}}
         )
 
     def start(self) -> None:
