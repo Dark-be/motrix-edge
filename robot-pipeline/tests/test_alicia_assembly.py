@@ -81,7 +81,7 @@ def test_alicia_and_usb_camera_components_without_hardware():
 
 
 def test_dual_alicia_example_requires_machine_profile_ports():
-    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_alicia_piper_assembly.yml"
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_alicia_piper.yml"
     model = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
     with pytest.raises(ValueError, match="nonempty port"):
         build_robot(model)

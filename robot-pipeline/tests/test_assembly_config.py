@@ -45,7 +45,7 @@ def test_default_factory_rejects_missing_port_before_hardware_import():
 
 
 def test_dual_piper_example_merges_camera_serials_from_machine_profile():
-    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper_assembly.yml"
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper.yml"
     model_config = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
     profile = {
         "sensors": {
@@ -62,7 +62,7 @@ def test_dual_piper_example_merges_camera_serials_from_machine_profile():
 
 
 def test_dual_piper_model_owns_capture_mapping(tmp_path):
-    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper_assembly.yml"
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper.yml"
     model_config = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
     model = deep_merge(
         model_config,

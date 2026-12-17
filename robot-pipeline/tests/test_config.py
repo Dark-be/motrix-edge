@@ -22,7 +22,7 @@ def test_runtime_paths_prefer_env(monkeypatch, tmp_path):
     assert get_root_dir() == tmp_path
     assert get_config_dir() == tmp_path / "config"
     assert get_log_dir() == tmp_path / "logs"
-    assert config_path("dual_piper_assembly.yml") == tmp_path / "config" / "dual_piper_assembly.yml"
+    assert config_path("dual_piper.yml") == tmp_path / "config" / "dual_piper.yml"
 
 
 def test_runtime_paths_default_under_cwd(monkeypatch, tmp_path):
@@ -34,21 +34,21 @@ def test_runtime_paths_default_under_cwd(monkeypatch, tmp_path):
 def test_load_config_falls_back_without_writing(monkeypatch, tmp_path):
     runtime_dir = tmp_path / "runtime"
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(runtime_dir))
-    assert load_config("dual_piper_assembly.yml")["robot"]["type"] == "dual_piper"
+    assert load_config("dual_piper.yml")["robot"]["type"] == "dual_piper"
     assert not runtime_dir.exists()
 
 
 def test_load_config_prefers_runtime_config(monkeypatch, tmp_path):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    (config_dir / "dual_piper_assembly.yml").write_text("robot:\n  type: local_robot\n", encoding="utf-8")
+    (config_dir / "dual_piper.yml").write_text("robot:\n  type: local_robot\n", encoding="utf-8")
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
-    assert load_config("dual_piper_assembly.yml")["robot"]["type"] == "local_robot"
+    assert load_config("dual_piper.yml")["robot"]["type"] == "local_robot"
 
 
 def test_dual_piper_capture_profile_is_per_device(monkeypatch, tmp_path):
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path / "runtime"))
-    config = load_config("dual_piper_assembly.yml")
+    config = load_config("dual_piper.yml")
     assert set(config["robot"]["sensors"]) == {"camera/head", "camera/left_wrist", "camera/right_wrist"}
     assert all(
         camera["stream"]["color"] == {"width": 640, "height": 480, "fps": 30}

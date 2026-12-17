@@ -12,7 +12,7 @@ from server.robot_server import build_app
 
 
 def test_virtual_arm_and_cameras_use_assembly_contract():
-    path = Path(__file__).resolve().parents[1] / "src/config/test_robot_assembly.yml"
+    path = Path(__file__).resolve().parents[1] / "src/config/test_robot.yml"
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     robot = build_robot(config["robot"])
     robot.connect()
@@ -47,7 +47,7 @@ def test_virtual_arm_and_cameras_use_assembly_contract():
 
 
 def test_virtual_robot_starts_from_packaged_config():
-    app = build_app("test_robot_assembly")
+    app = build_app("test_robot")
     with TestClient(app) as client:
         assert client.get("/v2/health").json() == {"ready": True, "error": None}
         manifest = client.post("/v2/discover").json()

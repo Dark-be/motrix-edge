@@ -3,7 +3,7 @@
 #
 # 用法:
 #   bash scripts/start.sh                                  # 交互菜单选择机型
-#   bash scripts/start.sh dual_piper_assembly --machine pc16
+#   bash scripts/start.sh dual_piper --machine pc16
 #   bash scripts/start.sh --help                           # 查看 server 参数说明
 #
 # 说明:
@@ -239,10 +239,10 @@ if [ -z "$CONFIG_NAME" ]; then
         # 那样会把 `my robot.yml` 截成 `my`。
         all="$(list_config_names)"
         [ -n "$all" ] || exit 0 # 一个都没有：数组留空，由下面统一报错
-        if printf '%s\n' "$all" | grep -qx 'dual_piper_assembly.yml'; then
-            printf '%s\n' 'dual_piper_assembly.yml' # 现场最常用，排首位
+        if printf '%s\n' "$all" | grep -qx 'dual_piper.yml'; then
+            printf '%s\n' 'dual_piper.yml' # 现场最常用，排首位
         fi
-        printf '%s\n' "$all" | grep -vx 'dual_piper_assembly.yml' | sort || true
+        printf '%s\n' "$all" | grep -vx 'dual_piper.yml' | sort || true
     )
     if [ "${#AVAILABLE_CFGS[@]}" -eq 0 ]; then
         echo "错误：$CONFIG_DIR 与 src/config/ 下都没有可用的 *.yml 配置" >&2

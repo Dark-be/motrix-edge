@@ -75,7 +75,7 @@ def test_robot_server_uses_access_log_config(monkeypatch, tmp_path, file_enabled
 
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
     monkeypatch.setenv("MOTRIX_EDGE_LOG_FILE", "1" if file_enabled else "0")
-    monkeypatch.setattr(sys, "argv", ["robot_server.py", "--config", "test_robot_assembly"])
+    monkeypatch.setattr(sys, "argv", ["robot_server.py", "--config", "test_robot"])
     monkeypatch.setattr(
         robot_server, "build_app", lambda *_: SimpleNamespace(state=SimpleNamespace(host="127.0.0.1", port=8090))
     )
