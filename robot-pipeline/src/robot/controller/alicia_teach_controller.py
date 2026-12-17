@@ -12,30 +12,40 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
+import math
 import time
 from multiprocessing import Event, Process, shared_memory
+from typing import Any
 
 import numpy as np
 from utils.data_handler import debug_print
 
-from .alicia_controller import AliciaController
-from .arm_controller import ArmController
+from .controller import Controller
 
 
 # 利用共享内存和多进程实现 Alicia 示教臂的状态采集，避免SDK状态采集阻塞主线程，确保数据采集的实时性和稳定性。
-class AliciaTeachController(ArmController):
-    """Alicia 示教臂 Controller。
+class AliciaTeachController(Controller):
+    """Read Alicia leader joint and gripper state through a sampling process."""
 
-    - 读取：完全参考 third_party/Alicia-D-SDK/examples/03_demo_read_state.py
-      使用 robot.get_robot_state("joint_gripper") 获取 state.angles
-    - 控制：仅支持关节角度（6 DoF, 弧度）下发，不做任何 IK / pose 解算
-    """
+    KIND = "arm_leader"
+    OBSERVATIONS = ("joint", "gripper")
 
-    def __init__(self, name="alicia_teach_controller"):
+    def __init__(self, name="alicia_teach_controller", config: dict[str, Any] | None = None):
         super().__init__(name)
-        self.robot = None
-        self.port: str | None = None  # 由 connect() 从配置注入（不内置现场默认值）
-
+        if config is not None:
+            if not isinstance(config, dict) or set(config) - {"driver", "port", "read_hz"}:
+                raise ValueError(f"controller {name!r} has invalid Alicia config")
+            port = config.get("port")
+            read_hz = config.get("read_hz", 30)
+            if not isinstance(port, str) or not port.strip():
+                raise ValueError(f"controller {name!r} requires a nonempty port")
+            if type(read_hz) not in (int, float) or not math.isfinite(read_hz) or read_hz <= 0:
+                raise ValueError(f"controller {name!r} read_hz must be positive and finite")
+            self.port = port
+            self.collect_frequency_hz = float(read_hz)
+        else:
+            self.port = None
+            self.collect_frequency_hz = 30.0
         self.collect_process = None
         self.stop_event = Event()
 
@@ -45,16 +55,14 @@ class AliciaTeachController(ArmController):
         self.shm_name: str | None = None
         self.shared_array = None
 
-        self.state = {
-            "joint": None,
-            "gripper": None,
-            "pose": None,
-        }  # 机械臂状态信息，包含关节位置、末端位置和夹爪状态等
-
-    def connect(self, port: str, collect_frequency_hz: float = 30.0):
+    def connect(self, port: str | None = None, collect_frequency_hz: float | None = None):
         """连接示教臂：创建状态共享内存 + 拉起采集子进程；失败则回滚（不留残段）。"""
-        self.port = port
-        self.collect_frequency_hz = collect_frequency_hz
+        if port is not None:
+            self.port = port
+        if collect_frequency_hz is not None:
+            self.collect_frequency_hz = collect_frequency_hz
+        if self.port is None:
+            raise ValueError(f"controller {self.name!r} requires a port")
 
         if self.shm is None:  # 重复 connect 复用已有段，不叠加创建
             self.shm = shared_memory.SharedMemory(create=True, size=np.dtype(np.float32).itemsize * 13)
@@ -80,6 +88,19 @@ class AliciaTeachController(ArmController):
 
     def get_position(self):
         return self._get_state()["pose"]
+
+    def read(self, observation: str) -> Any:
+        if observation == "joint":
+            value = np.asarray(self.get_joint(), dtype=np.float64)
+            if value.shape != (6,) or not np.all(np.isfinite(value)):
+                raise ValueError("Alicia joint reading requires six finite values")
+            return value.copy()
+        if observation == "gripper":
+            value = float(self.get_gripper())
+            if not math.isfinite(value):
+                raise ValueError("Alicia gripper reading must be finite")
+            return value
+        raise ValueError(f"unknown Alicia observation {observation!r}")
 
     def _get_state(self):
         if self.shared_array is None:  # 未 connect：不返回全零（会被误读为「手臂在零位」）
@@ -112,6 +133,8 @@ class AliciaTeachController(ArmController):
 
 
 def collect_alicia(shm_name, name, port, hz, stop_event):
+    from .alicia_controller import AliciaController
+
     alicia = None
     shm = shared_memory.SharedMemory(name=shm_name)
     try:

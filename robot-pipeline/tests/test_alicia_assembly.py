@@ -7,7 +7,7 @@ import pytest
 import yaml
 from config import deep_merge
 from robot import build_robot
-from robot.controller.alicia_leader_controller import AliciaLeaderController
+from robot.controller.alicia_teach_controller import AliciaTeachController
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 
 
@@ -28,6 +28,24 @@ class AliciaDriver:
         return 0.5
 
 
+class FakeAlicia(AliciaTeachController):
+    def __init__(self, name, config, driver):
+        super().__init__(name, config)
+        self.fake = driver
+
+    def connect(self):
+        self.fake.connect(port=self.port, collect_frequency_hz=self.collect_frequency_hz)
+
+    def disconnect(self):
+        self.fake.disconnect()
+
+    def get_joint(self):
+        return self.fake.get_joint()
+
+    def get_gripper(self):
+        return self.fake.get_gripper()
+
+
 class CameraDriver:
     def __init__(self):
         self.options = None
@@ -44,7 +62,7 @@ class CameraDriver:
 
 def test_alicia_and_usb_camera_components_without_hardware():
     leader_driver, camera_driver = AliciaDriver(), CameraDriver()
-    leader = AliciaLeaderController("master/left", {"port": "/dev/ttyUSB0", "read_hz": 20}, driver=leader_driver)
+    leader = FakeAlicia("master/left", {"port": "/dev/ttyUSB0", "read_hz": 20}, driver=leader_driver)
     camera = Cv2CameraSensor(
         "camera/wrist",
         {"device": "/dev/video0", "stream": {"width": 2, "height": 2, "fps": 15}},

@@ -15,9 +15,11 @@
 
 ```text
 BaseRobot
-├── controllers["arm/left"] → PiperArmController → PiperController (硬件驱动)
+├── controllers["arm/left"] → PiperController (关节目标、限速、IK、硬件通信)
 ├── controllers["base"]     → WaterBaseController → WaterNavigation (厂商导航)
 └── sensors["camera/head"] → RealsenseCameraSensor → RealsenseSensor (采样驱动)
+
+AliciaTeachController → 采样子进程 → AliciaController (SDK 通信)
 
 DualPiperRobot / DualAliciaPiperRobot / SinglePiperRobot (TeleopRobot)
 ├── controllers / sensors: 在机型构造函数中直接装配
@@ -29,6 +31,8 @@ MobileBaseRobot (BaseRobot)
 ```
 
 `BaseRobot` 只负责字典、连接与断开、具名路由、批量目标提交、控制拍和软停。设备参数、限速、IK、导航和相机流设置由设备类解释。机型类直接选择并实例化设备；工厂只根据 `robot.type` 选择机型，不维护第二份 driver 注册表。遥操作的采样与映射可由单臂和双臂机型共享，但配对拓扑属于具体机型配置。
+
+Piper 控制器直接保存目标并执行限速控制拍，同时保留 CAN SDK、IK、MIT 和重力前馈能力；不再另设机械臂组件包装类。Alicia 示教臂控制器直接暴露观测，其采样子进程独立持有 SDK 客户端，避免阻塞机器人控制线程。
 
 控制器声明操作与 JSON 观测名，传感器声明 JSON 观测和流通道。这些名称只供进程间路由使用，目标格式由实现代码持有。机器人子类可以声明少量机器人级操作，例如 `teleop`。不提供 `Operation`、`Observation` 或通用 `Component` 对象，也不提供给 LLM 的参数描述 JSON。
 

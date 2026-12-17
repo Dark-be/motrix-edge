@@ -17,15 +17,13 @@ import numpy as np
 from alicia_d_sdk.utils.logger import BeautyLogger, LogLevel
 from utils.data_handler import debug_print
 
-from .arm_controller import ArmController
-
 # 只显示 ERROR 级别的日志
 logger = BeautyLogger(log_dir="logs", log_name="app.log", min_level=LogLevel.ERROR)
 
 
-class AliciaController(ArmController):
+class AliciaController:
     def __init__(self, name="alicia_controller"):
-        super().__init__(name)
+        self.name = name
         self.robot = None
         self.port: str | None = None  # 由 connect() 从配置注入（不内置现场默认值）
 
