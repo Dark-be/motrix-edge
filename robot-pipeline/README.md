@@ -6,10 +6,11 @@
 
 包内示例位于 `src/config/`：
 
-- `dual_piper_assembly.yml`：双 Piper 主从臂与三个 RealSense 相机；支持 ACT MCAP 录制。
-- `dual_alicia_piper_assembly.yml`：双 Alicia 主臂、双 Piper 从臂及三个相机；支持 ACT MCAP 录制。
-- `single_piper_assembly.yml`：单 Piper 主从臂。
-- `mobile_base_assembly.yml`：WATER 轮式底盘导航。
+-   `dual_piper_assembly.yml`：双 Piper 主从臂与三个 RealSense 相机；支持 ACT MCAP 录制。
+-   `dual_alicia_piper_assembly.yml`：双 Alicia 主臂、双 Piper 从臂及三个相机；支持 ACT MCAP 录制。
+-   `single_piper_assembly.yml`：单 Piper 主从臂。
+-   `mobile_base_assembly.yml`：WATER 轮式底盘导航。
+-   `test_robot_assembly.yml`：无需硬件的双臂三相机演示机型，头部相机提供合成深度。
 
 `robot.controllers` 和 `robot.sensors` 以组件名为键。每个控制器自行解析端口、MIT、重力、IK 和限速配置；每个相机自行解析分辨率、帧率及深度对齐设置。机器档案放在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/<machine>.yml`，按配置树深合并，适合填入现场端口和相机序列号。缺少必需连接参数时启动会报错。
 
@@ -20,6 +21,8 @@
 ```bash
 uv sync
 bash scripts/start.sh dual_piper_assembly --machine pc16
+# 离线演示：无需机器档案或硬件
+bash scripts/start.sh test_robot_assembly
 # 或
 uv run python src/server/robot_server.py --config mobile_base_assembly --machine rm01
 ```

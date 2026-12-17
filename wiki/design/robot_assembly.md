@@ -6,10 +6,10 @@
 
 ## 目标
 
-- 单臂、轮式底盘、双臂及其组合使用同一种机器人底座；底座不预设关节、相机或导航。
-- 设备配置与能力在对应控制器或传感器内定义，不另设 `Component` 包装层或空的机器人继承层。
-- 机型直接持有两个字典，按名称索引设备；跨设备逻辑和采集映射属于机型。
-- 采集机型继续生成既有 ACT MCAP 话题及 JSON 元信息；导航不自动参与采集。单臂和双臂遥操机型各自选择录制映射。
+-   单臂、轮式底盘、双臂及其组合使用同一种机器人底座；底座不预设关节、相机或导航。
+-   设备配置与能力在对应控制器或传感器内定义，不另设 `Component` 包装层或空的机器人继承层。
+-   机型直接持有两个字典，按名称索引设备；跨设备逻辑和采集映射属于机型。
+-   采集机型继续生成既有 ACT MCAP 话题及 JSON 元信息；导航不自动参与采集。单臂和双臂遥操机型各自选择录制映射。
 
 ## 结构
 
@@ -28,9 +28,15 @@ DualPiperRobot / DualAliciaPiperRobot / SinglePiperRobot (TeleopRobot)
 
 MobileBaseRobot (BaseRobot)
 └── controllers["base"] → WaterBaseController
+
+TestRobot (BaseRobot)
+├── controllers["arm/left", "arm/right"] → TestArmController
+└── sensors["camera/head", "camera/left_wrist", "camera/right_wrist"] → TestVisionSensor
 ```
 
 `BaseRobot` 只负责字典、连接与断开、具名路由、批量目标提交、控制拍和软停。设备参数、限速、IK、导航和相机流设置由设备类解释。机型类直接选择并实例化设备；工厂只根据 `robot.type` 选择机型，不维护第二份 driver 注册表。遥操作的采样与映射可由单臂和双臂机型共享，但配对拓扑属于具体机型配置。
+
+离线演示机型使用同一装配和 HTTP 契约。虚拟臂保存确定性的关节、夹爪状态，并在控制拍内按配置限速趋近目标；虚拟相机生成随帧变化的彩色图像，头部相机可提供与彩色图像对齐的合成深度。它不模拟硬件噪声或真实动力学，也不伪装成可录制的遥操作机型。
 
 Piper 控制器直接保存目标并执行限速控制拍，同时保留 CAN SDK、IK、MIT 和重力前馈能力；不再另设机械臂组件包装类。Alicia 示教臂控制器直接暴露观测，其采样子进程独立持有 SDK 客户端，避免阻塞机器人控制线程。
 
