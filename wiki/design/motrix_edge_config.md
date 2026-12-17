@@ -70,7 +70,6 @@
 | ----------------------------------- | --------------------------------------------------------------------- |
 | `motrix-edge run`                   | 启动节点（阻塞式主循环 + 内嵌 web 线程）；`--config` 指定配置文件路径 |
 | `motrix-edge adapters list`         | 列出所有已注册的机器人 / 策略适配器（不触发 SDK 导入）                |
-| `motrix-edge adapters detail`       | 列出已注册机器人适配器的能力详情（静态，不探活）                      |
 | `motrix-edge version` / `--version` | 显示版本号（单一来源 `pyproject.toml [project].version`）             |
 | `motrix-edge --help`                | 查看帮助与可用子命令                                                  |
 

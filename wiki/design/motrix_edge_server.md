@@ -66,7 +66,6 @@ flowchart TD
 | 方法            | 路径                                                                                                                                              | 说明                                                                                                                               | 服务               |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
 | GET             | `/v1/health`                                                                                                                                      | 版本 / identity / 已绑定 adapter / 磁盘 / 时钟；`adapters.policies[].config_items` = 各策略的配置项 schema（前端据此动态渲染表单） | —（内建）          |
-| GET             | `/v1/adapters`                                                                                                                                    | 静态列出全部注册适配器（不 discover / 不探活）                                                                                     | —（内建）          |
 | GET/POST        | `/v1/adapters/config`、`/v1/adapters/current`                                                                                                     | 运行时 adapter 能力配置（启用臂 / 相机；POST 须租约）                                                                              | EdgeNode           |
 | POST            | `/v1/commands`                                                                                                                                    | 受控命令（capability 映射，须租约）                                                                                                | CommandService     |
 | POST/GET        | `/v1/leases`、`/v1/leases/{id}:renew·revoke`、`/v1/leases/{id}`                                                                                   | Edge 级租约（Console 签发镜像）                                                                                                    | LeaseManager       |
@@ -93,7 +92,7 @@ correlation 中间件：`X-Correlation-Id` 贯穿请求与响应（缺省自动�
 | GET  | `/v1/adapters/current` | 无   | 当前绑定 adapter **实际生效**的启用臂 / 相机 / 动作维度 / 位姿坐标系 / home；**未绑定 → 404**（无机型信息，不猜默认） |
 
 > 也可经命令走 `/v1/commands`（同一条实现路径）：`adapter config` / `adapter config set <json>` /
-> `adapter config current`。`GET /v1/adapters`（静态注册表）见「端点总览」。
+> `adapter config current`。运行中机器人的组件清单由 `/v1/components` 提供。
 
 ## /v1/commands（受控命令）
 
