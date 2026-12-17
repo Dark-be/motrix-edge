@@ -1,5 +1,6 @@
 """Alicia leaders and USB cameras use the same assembly contract as Piper followers."""
 
+from multiprocessing import shared_memory
 from pathlib import Path
 
 import numpy as np
@@ -97,3 +98,27 @@ def test_dual_alicia_example_requires_machine_profile_ports():
     assert robot.manifest()["compositions"][0]["name"] == "teleop"
     assert robot.controllers["master/left"].port == "/dev/ttyUSB0"
     assert robot.sensors["camera/right_wrist"].device == "/dev/video2"
+
+
+def test_alicia_shared_state_requires_first_sample_and_live_sampler():
+    leader = AliciaTeachController("leader")
+    leader.shm = shared_memory.SharedMemory(create=True, size=14 * np.dtype(np.float32).itemsize)
+    leader.shm_name = leader.shm.name
+    leader.shared_array = np.ndarray((14,), dtype=np.float32, buffer=leader.shm.buf)
+    leader.shared_array[:] = 0
+    try:
+        with pytest.raises(RuntimeError, match="first sample"):
+            leader.read("joint")
+        leader.shared_array[:6] = np.arange(6)
+        leader.shared_array[13] = 1
+        assert leader.read("joint") == pytest.approx(np.arange(6))
+
+        class StoppedProcess:
+            def is_alive(self):
+                return False
+
+        leader.collect_process = StoppedProcess()
+        with pytest.raises(RuntimeError, match="sampling process stopped"):
+            leader.read("joint")
+    finally:
+        leader.disconnect()

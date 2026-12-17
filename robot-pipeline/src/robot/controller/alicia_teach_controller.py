@@ -65,9 +65,10 @@ class AliciaTeachController(Controller):
             raise ValueError(f"controller {self.name!r} requires a port")
 
         if self.shm is None:  # 重复 connect 复用已有段，不叠加创建
-            self.shm = shared_memory.SharedMemory(create=True, size=np.dtype(np.float32).itemsize * 13)
+            self.shm = shared_memory.SharedMemory(create=True, size=np.dtype(np.float32).itemsize * 14)
             self.shm_name = self.shm.name
-            self.shared_array = np.ndarray((13,), dtype=np.float32, buffer=self.shm.buf)
+            self.shared_array = np.ndarray((14,), dtype=np.float32, buffer=self.shm.buf)
+            self.shared_array[:] = 0
 
         self.stop_event.clear()  # 断开后重连 / 失败后重试
         self.collect_process = Process(
@@ -106,19 +107,15 @@ class AliciaTeachController(Controller):
         if self.shared_array is None:  # 未 connect：不返回全零（会被误读为「手臂在零位」）
             raise RuntimeError(f"{self.name}: not connected (call connect() first)")
         data = self.shared_array.copy()
+        if self.collect_process is not None and not self.collect_process.is_alive():
+            raise RuntimeError(f"{self.name}: sampling process stopped")
+        if not data[13]:
+            raise RuntimeError(f"{self.name}: waiting for first sample")
 
         return {"joint": data[:6], "gripper": data[6], "pose": data[7:13]}
 
     def disconnect(self):
         """断开：释放共享内存 + 停止采集子进程（幂等，重复调用安全）。"""
-        if self.shm is not None:
-            self.shm.close()
-            self.shm.unlink()
-            debug_print(self.name, f"Shared memory {self.shm_name} released.", "INFO")
-            self.shm = None
-            self.shm_name = None
-            self.shared_array = None
-
         self.stop_event.set()
 
         if self.collect_process is not None and self.collect_process.is_alive():
@@ -130,6 +127,13 @@ class AliciaTeachController(Controller):
 
             debug_print(self.name, "AliciaTeachController stopped and resources cleaned up.", "INFO")
         self.collect_process = None
+        if self.shm is not None:
+            self.shm.close()
+            self.shm.unlink()
+            debug_print(self.name, f"Shared memory {self.shm_name} released.", "INFO")
+            self.shm = None
+            self.shm_name = None
+            self.shared_array = None
 
 
 def collect_alicia(shm_name, name, port, hz, stop_event):
@@ -145,8 +149,13 @@ def collect_alicia(shm_name, name, port, hz, stop_event):
             start_time = time.monotonic()
 
             data = alicia._get_state()  # 获取数据
+            if data["joint"] is None:
+                time.sleep(1 / hz)
+                continue
             shared = data["joint"].tolist() + [data["gripper"]] + [0, 0, 0, 0, 0, 0]  # joint(6) + gripper(1) + eef(6)
-            np.ndarray((13,), dtype=np.float32, buffer=shm.buf)[:] = shared
+            sample = np.ndarray((14,), dtype=np.float32, buffer=shm.buf)
+            sample[:13] = shared
+            sample[13] = 1
 
             frame_time = time.monotonic() - start_time
             if frame_time < 1 / hz:
