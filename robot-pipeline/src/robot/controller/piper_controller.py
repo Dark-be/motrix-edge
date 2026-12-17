@@ -117,6 +117,7 @@ class PiperController(Controller):
             if not isinstance(port, str) or not port.strip():
                 raise ValueError(f"controller {name!r} requires a nonempty port")
             role = config.get("role", "follower")
+            self.configured_role = role
             self.firmware = config.get("firmware", "v188")
             if role not in {"leader", "follower", "observer"}:
                 raise ValueError(f"controller {name!r} has invalid role {role!r}")
@@ -141,8 +142,6 @@ class PiperController(Controller):
             self.ik_config = control.get("ik", {})
             if not isinstance(self.ik_config, dict):
                 raise ValueError(f"controller {name!r} control.ik must be a mapping")
-            if role != "follower":
-                self.OPERATIONS = ()
         else:
             self.ik_config = {}
         self._target_joint: np.ndarray | None = None
@@ -155,6 +154,7 @@ class PiperController(Controller):
         self.ctrl_mode: str = "mit"  # 下发通路：``mit``（缺省，力矩环）或 ``joint``（SDK 位置速度模式）
         self.mit_profile: MitProfile = DEFAULT_MIT_PROFILE
         self.role: str = role if config is not None else "follower"
+        self.OPERATIONS = type(self).OPERATIONS if self.role == "follower" else ()
         self._limit_warned: tuple[int, ...] | None = None  # 限位告警去重（同一组超限关节只打一条）
         # 重力前馈（可选，缺省 None = 纯位置环）：装载见 enable_gravity_compensation()
         self.gravity: GravityCompensator | None = None
@@ -175,7 +175,7 @@ class PiperController(Controller):
         if self._assembly_config is not None:
             port = self.port
             ctrl_mode = self.configured_mode
-            role = self.role
+            role = self.configured_role
             firmware = self.firmware
             mit_profile = self.configured_mit_profile
             gravity = self.configured_gravity
@@ -212,6 +212,7 @@ class PiperController(Controller):
                 self.gripper = self.robot.init_effector(self.robot.OPTIONS.EFFECTOR.AGX_GRIPPER)
             self.robot.connect(start_read_thread=True)
             self.role = role
+            self.OPERATIONS = type(self).OPERATIONS if role == "follower" else ()
 
             if role == "leader":
                 self.robot.set_leader_mode()
@@ -237,6 +238,7 @@ class PiperController(Controller):
         self.tau_ff_valid = False
         self.robot.set_leader_mode()
         self.role = "leader"
+        self.OPERATIONS = ()
         debug_print(self.name, f"Piper on port {self.port} switched to leader mode", "INFO")
 
     @_require_robot
@@ -246,6 +248,7 @@ class PiperController(Controller):
         self.tau_ff_valid = False
         self.robot.set_follower_mode()
         self.role = "follower"
+        self.OPERATIONS = type(self).OPERATIONS
         debug_print(self.name, f"Piper on port {self.port} switched to follower mode", "INFO")
 
     @_require_robot
@@ -372,7 +375,9 @@ class PiperController(Controller):
             candidate = current + np.clip(self._target_joint - current, -max_step, max_step)
             applied = self.set_joint(candidate)
             self._commanded_joint = self._vector(applied, 6, "applied joint")
-            if np.array_equal(self._commanded_joint, self._target_joint):
+            limits = _KINEMATICS.joint_limits
+            reachable_target = np.clip(self._target_joint, limits[:, 0], limits[:, 1])
+            if np.array_equal(self._commanded_joint, reachable_target):
                 self._target_joint = None
         if self._target_gripper is not None:
             self.set_gripper(self._target_gripper)
@@ -500,10 +505,6 @@ class PiperController(Controller):
         self.robot.move_p(values.tolist())
         self.last_tau_ff = None
         debug_print(self.name, f"set pose to {values}", "DEBUG")
-
-    def set_position(self, position: np.ndarray) -> None:
-        """实现 ``ArmController`` 统一接口；行为与历史 ``set_pose()`` 相同。"""
-        self.set_pose(position)
 
     @_require_robot
     def get_gripper(self):

@@ -266,9 +266,8 @@ def test_piper_records_explicit_feedforward_only_after_complete_mit_command(pipe
     np.testing.assert_allclose(controller.last_tau_ff, expected)
 
 
-@pytest.mark.parametrize("method", ["set_pose", "set_position"])
 @pytest.mark.parametrize("fail", [False, True])
-def test_pose_command_invalidates_recordable_feedforward(piper_modules, method, fail):
+def test_pose_command_invalidates_recordable_feedforward(piper_modules, fail):
     controller_module, _ = piper_modules
     controller = controller_module.PiperController("test")
     controller.robot = _MitRobot()
@@ -282,9 +281,9 @@ def test_pose_command_invalidates_recordable_feedforward(piper_modules, method, 
     controller.robot.move_p = move_p
     if fail:
         with pytest.raises(OSError, match="pose failed"):
-            getattr(controller, method)(np.zeros(6))
+            controller.set_pose(np.zeros(6))
     else:
-        getattr(controller, method)(np.zeros(6))
+        controller.set_pose(np.zeros(6))
         assert controller.last_tau_ff is None
     assert not controller.tau_ff_valid
 

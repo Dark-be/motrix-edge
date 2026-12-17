@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from robot.base_robot import BaseRobot
-from robot.controller.piper_controller import PiperController
+from robot.controller.piper_controller import _KINEMATICS, PiperController
 
 
 class Driver:
@@ -129,6 +129,20 @@ def test_invalid_target_preserves_previous_joint_target():
     robot.disconnect()
 
 
+def test_joint_target_outside_soft_limits_finishes_at_limit():
+    class LimitedDriver(Driver):
+        def set_joint(self, joint):
+            limits = _KINEMATICS.joint_limits
+            return super().set_joint(np.clip(joint, limits[:, 0], limits[:, 1]))
+
+    driver = LimitedDriver()
+    arm = FakePiper("arm", config(10000.0), driver=driver)
+    arm.execute("joint_target", [1000] * 6)
+    arm.tick(1.0)
+    assert driver.commands[-1] == pytest.approx(_KINEMATICS.joint_limits[:, 1])
+    assert arm._target_joint is None
+
+
 def test_capture_sample_uses_submitted_joint_and_gripper_values():
     robot = BaseRobot("single")
     driver = Driver()
@@ -155,6 +169,16 @@ def test_leader_is_read_only():
     with pytest.raises(ValueError, match="unsupported operation"):
         robot.execute("master/left", "joint_target", [0] * 6)
     robot.disconnect()
+
+
+def test_role_switch_updates_available_operations():
+    arm = PiperController("arm", config(1.0, role="leader"))
+    arm.robot = SimpleNamespace(set_follower_mode=lambda: None, set_leader_mode=lambda: None)
+    assert arm.manifest()["operations"] == []
+    arm.set_follower_mode()
+    assert {item["name"] for item in arm.manifest()["operations"]} == set(PiperController.OPERATIONS)
+    arm.set_leader_mode()
+    assert arm.manifest()["operations"] == []
 
 
 def test_arm_manifest_lists_operations_and_observations():
