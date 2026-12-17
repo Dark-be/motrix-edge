@@ -1,91 +1,43 @@
-# 机器人装配与组件契约
+# 机器人控制器与传感器架构
 
 ## 摘要
 
-机器人是具名控制器与传感器的装配体。组件声明自己实际提供的操作与观测；机器人负责组合、生命周期和命令仲裁。机械臂向量策略、遥操作、导航和图像流是可选能力，不是所有机器人必须满足的基类条件。
+机器人直接持有具名 `controllers` 和 `sensors` 字典。控制器执行目标并提供状态，传感器提供观测和流；机器人子类实现遥操作、协同控制与录制映射。Edge 按名称转发命令与观测，不要求机器人进程生成 LLM 工具描述。
 
 ## 目标
 
--   单臂、双臂、轮式底盘及其组合由同一装配结构表达；纯底盘无需伪造关节、夹爪或相机。
--   新增组件时只注册组件及其配置，不修改机器人核心的设备类型判断。
--   操作有明确归属；组件自行解释和校验目标。观测有名称、类型、坐标系、时间和来源。
--   可采集机型复用现有采集控制接口与 MCAP/JSON 格式；状态、动作和图像到标准数据的映射由机型自己实现。
--   机器档案只覆盖现场差异，不能默默填充安全相关参数。
+- 单臂、轮式底盘、双臂及其组合使用同一种机器人底座；底座不预设关节、相机或导航。
+- 设备配置与能力在对应控制器或传感器内定义，不另设 `Component` 包装层或空的机器人继承层。
+- 机型直接持有两个字典，按名称索引设备；跨设备逻辑和采集映射属于机型。
+- 采集机型继续生成既有 ACT MCAP 话题及 JSON 元信息；导航不自动参与采集。
 
-## 拓扑
+## 结构
 
 ```text
-RobotAssembly
-├── controllers["arm/left"]  → PiperArmController
-├── controllers["arm/right"] → PiperArmController
-├── controllers["base"]      → WaterBaseController
-├── sensors["camera/head"]  → RealsenseSensor
-└── compositions            → 机型明确实现的跨组件行为（如 dual_piper_teleop）
+BaseRobot
+├── controllers["arm/left"] → PiperArmController → PiperController (硬件驱动)
+├── controllers["base"]     → WaterBaseController → WaterNavigation (厂商导航)
+└── sensors["camera/head"] → RealsenseCameraSensor → RealsenseSensor (采样驱动)
+
+DualArmTeleopRobot(BaseRobot)
+├── teleop: 主臂状态映射到从臂目标
+└── capture: 机型专属的标准 MCAP 数据映射
 ```
 
-组件名称是稳定身份；`kind` 仅用于分类，不驱动分发。组件声明操作名和观测名，机型组合也声明自己的操作名。装配层检查名称唯一、实现存在、机型组合的依赖齐全，再生成供 adapter 路由使用的 discover 清单。清单无需承载给 LLM 的工具说明。`ready` 表示各组件已完成 `connect()`；设备通信健康仍需组件主动检查或从操作结果判断，不能仅凭静态清单推断。
+`BaseRobot` 只负责字典、连接与断开、具名路由、批量目标提交、控制拍和软停。设备参数、限速、IK、导航和相机流设置由设备类解释。配置工厂只将 driver 名称实例化为设备，将字典交给机型构造函数；它不拥有第二套能力模型。
 
-`Controller` 封装设备连接、执行、状态与软停。机械臂组件自己管理关节限速、MIT 参数、IK 与关节状态；底盘组件自己管理导航任务和地图定位；其它执行器使用同一接口。`Sensor` 管理连接、采样与流参数（分辨率、帧率、深度对齐等）。机器人不解释组件专属参数，也不预设所有组件需要控制循环。
-
-机器人定义跨组件能力，且必须提供实现。例如双 Piper 的主从映射与接管状态属于 `DualPiperRobot`，它读取主手并向从手提交目标；通用装配层不知道主手、夹爪或遥操模式。组合能力声明其组件依赖和资源占用，避免仅凭两个能力名称猜测支持遥操。
+控制器声明操作与 JSON 观测名，传感器声明 JSON 观测和流通道。这些名称只供进程间路由使用，目标格式由实现代码持有。机器人子类可以声明少量机器人级操作，例如 `teleop`。不提供 `Operation`、`Observation` 或通用 `Component` 对象，也不提供给 LLM 的参数描述 JSON。
 
 ## 命令与观测
 
-命令按 `component`、`operation`、`target` 路由，目标被接受时返回 `accepted`，不代表运动已经完成。导航与关节目标使用同一入口；底盘当前目标的运行、到达或失败通过 `navigation_status` 观测读取，`base.stop` 停止当前目标。底盘同一时间只接收一个导航目标，运行中再次下发会被拒绝。所有写命令先经过机器人层的唯一写者与资源仲裁，再委托组件执行。底盘请求不占用其他组件的控制拍；底盘不强制提供短时速度接口。
+命令 `{component, operation, target}` 按组件名查控制器字典；`component: robot` 交给机器人子类。导航与关节目标使用同一入口，返回接受结果；完成状态由控制器观测读取。批量命令依次提交，失败时返回已提交项和失败项，不声称硬件原子性。跨组件同步由机型实现。
 
-一次提交多个组件目标时，请求是有序的操作列表。装配层先检查整批路由和请求形状，然后按列表顺序提交；具体目标由组件校验。提交失败时停止后续提交并返回已接受项及失败项，不声称硬件原子性，也不自动回滚。需要同步、互锁或专门恢复逻辑的跨组件动作由机型声明为一个机器人组合操作，而非由通用批量接口推断。
+JSON 观测按名称读取，图像通过独立二进制流读取。发现结果只列出名称、操作和可读通道，供 Edge adapter 路由。Edge 继续负责统一入口、租约和会话；LLM 侧可自行从代码或 adapter 建立工具上下文，结构化命令经 Edge 下发。
 
-## Adapter 与 LLM 边界
+## 配置与录制
 
-robot-pipeline 的 discover 清单只列出实际装配的组件、操作名和观测通道，供 adapter 查找和路由。每个组件在自己的代码里定义目标格式、执行和状态语义；机器人组合能力由机型代码定义。采集控制由机型提供专用采集器，不伪装成组件操作。
+机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出 driver、连接和控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。双臂机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。
 
-Edge adapter 负责读取清单和转发 `{component, operation, target}`；Edge 负责统一的命令入口、租约、会话状态与结果映射，不保存每个机型的参数表。LLM/RPent 侧可自行维护工具定义、参数说明和上下文，也可读取 adapter 或机器人代码来构造这些内容；不要求 robot-pipeline 生成工具描述 JSON。LLM 正常控制仍经 Edge 的结构化命令入口，无需把函数调用写成字符串交给 Edge 解析。
+## 验收边界
 
-观测按组件读取。当前 JSON 观测经 `/v2/observations` 查询；相机颜色 JPEG 与深度 PNG 经 `/v2/streams` 二进制返回，Edge 对应代理 `/v1/components/observations` 与 `/v1/components/streams`。清单标明 `json` 或 `stream`、可用通道和可选值结构。相机流带可取得的时间戳，深度流还带对齐方式和 `16UC1` 编码；实际深度尺度应另从相机标定获取。不同通道的单独请求不保证同一帧组。`observations/qpos`、`action` 只属于旧机械臂策略契约，不是通用机器人必备键。WATER `map_pose` 明确标注供应商地图位姿、有效性、来源时间和接收时间，不能冒充里程计。
-
-Edge 不维护每个机型一套硬件语义。它消费组件清单、健康、观测与命令结果，并负责租约、会话和策略调度。策略声明自己需要的观测与操作；无法满足时在启动前拒绝。现有固定维度机械臂策略是一种消费者，不能定义机器人基类的结构。
-
-## 配置与机器档案
-
-机型配置按组件名称组织：
-
-```yaml
-robot:
-    type: dual_arm_teleop
-    controllers:
-        arm/left:
-            driver: piper
-            port: can_left
-            control:
-                mode: mit
-                max_joint_speed_rad_s: 3.14
-                mit: { profile: default }
-        arm/right:
-            driver: piper
-            port: can_right
-            control:
-                mode: mit
-                max_joint_speed_rad_s: 3.14
-                mit: { profile: default }
-    sensors:
-        camera/head:
-            driver: realsense
-            serial: ""
-            stream:
-                color: { width: 640, height: 480, fps: 30 }
-                depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
-```
-
-机器档案沿用[机器档案](./robot_pipeline_machine_profile.md)的深合并规则，按组件名覆盖 `port`、`serial` 等现场值。明确声明的空值或缺少必填连接信息在启动时失败。类型、控制模式、限速和 MIT 参数在机型配置中给出且逐组件校验；机器档案可显式覆盖，但不根据其他组件隐式复制。配置解析与组件工厂是单点，机器人子类只定义组合逻辑和默认组件拓扑。
-
-## 录制边界
-
-通用装配只允许机型提供可选的采集器，不推断组件齐全就能录制。双臂遥操作机型要求左右从臂和头部、左右腕部三路彩色相机，实现自己的状态、实际下发动作和相机映射，复用现有 `MultiStreamRecorder` 和 `ActMcapCollector`，生成相同的 `observations/qpos`、`action`、图像话题和同名 JSON 元信息。状态按机型控制频率采样，相机按各自配置的帧率采样。采集器负责采样、队列和 episode 生命周期，组件只负责硬件状态与命令。Edge 继续使用现有采集开始、结束、取消、元信息同步和状态接口；未装配采集器的机型不声明采集能力。导航不会自动录制。
-
-## 当前边界
-
-装配式机器人已接入 Edge 的组件发现、单项及有序批量命令、观测及图像流。双臂机型通过专用采集映射接入现有采集会话；LLM/RPent 工具消费端、通用策略会话与能力需求校验尚未接入。WATER 导航使用厂家地图目标 API，真机地图、定位、导航状态和停止行为须现场验收。机械臂、主手、相机及录制吞吐也尚未做真机验证。
-
-## 实施顺序
-
-先建立独立的装配核心与组件契约，再迁移一个机型和它的观测/命令路径；然后迁移双 Piper 遥操与相机，最后把 Edge adapter 改为消费动态清单。旧机械臂运行时可在迁移期间保留在单独类中，但不得继续作为新机型的基类。所有步骤以真实配置、发现结果和离线设备替身做端到端测试；真机连接与运动另行验收。
+离线验证字典装配、命令和观测路由、双臂遥操作、采集格式与 Edge 代理。WATER 导航、机械臂限速、相机深度和实际采集吞吐仍需真机验收。
