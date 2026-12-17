@@ -51,7 +51,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from config import resolve_config_file  # noqa: E402
-from robot.arm_robot import step_toward  # noqa: E402
 from robot.calibration.gravity import (  # noqa: E402
     DEFAULT_SETTLE,
     DEFAULT_WINDOW,
@@ -67,6 +66,15 @@ from robot.dynamics.gravity import (  # noqa: E402
     load_gravity_params,
 )
 from robot.kinematics import PiperKinematics  # noqa: E402
+
+
+def step_toward(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
+    """Advance one bounded joint command step during the calibration sweep."""
+    current = np.asarray(current, dtype=np.float64)
+    target = np.asarray(target, dtype=np.float64)
+    return current + np.clip(target - current, -max_step, max_step)
+
+
 from utils.data_handler import debug_print  # noqa: E402
 
 DEFAULT_HZ = 30.0

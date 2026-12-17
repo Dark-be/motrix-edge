@@ -93,7 +93,7 @@ def test_deep_merge_recurses_maps_and_replaces_lists(config):
 
 def test_load_config_applies_machine_profile(config, ext_dir):
     """外部目录的同名机型 yml + ``robot/<machine>.yml`` 深合并：只覆盖写到的键。"""
-    (ext_dir / "dual_piper.yml").write_text(
+    (ext_dir / "dual_piper_assembly.yml").write_text(
         yaml.safe_dump({"robot": {"type": "dual_piper_robot", "ports": {"left": "can_left"}, "step_rad": 0.1}}),
         encoding="utf-8",
     )
@@ -103,7 +103,7 @@ def test_load_config_applies_machine_profile(config, ext_dir):
         encoding="utf-8",
     )
 
-    cfg = config.load_config("dual_piper.yml", "pc16")
+    cfg = config.load_config("dual_piper_assembly.yml", "pc16")
 
     assert cfg["robot"]["ports"] == {"left": "m_left", "right": "m_right"}  # 覆盖
     assert cfg["robot"]["step_rad"] == 0.1  # 机型默认保留
@@ -112,9 +112,11 @@ def test_load_config_applies_machine_profile(config, ext_dir):
 
 def test_load_config_without_profile_falls_back_silently(config, ext_dir):
     """没有档案 → 按机型默认跑（不报错、不编值）。"""
-    (ext_dir / "dual_piper.yml").write_text(yaml.safe_dump({"robot": {"type": "dual_piper_robot"}}), encoding="utf-8")
+    (ext_dir / "dual_piper_assembly.yml").write_text(
+        yaml.safe_dump({"robot": {"type": "dual_piper_robot"}}), encoding="utf-8"
+    )
 
-    assert config.load_config("dual_piper.yml") == {"robot": {"type": "dual_piper_robot"}}
+    assert config.load_config("dual_piper_assembly.yml") == {"robot": {"type": "dual_piper_robot"}}
 
 
 def test_env_machine_without_profile_is_skipped(config, ext_dir, monkeypatch):
@@ -123,13 +125,13 @@ def test_env_machine_without_profile_is_skipped(config, ext_dir, monkeypatch):
     env 里的旧名字不应让本机悄悄套用别的档案（否则机器会带着错机器的序列号 / CAN 绑定运行）；
     启动清单的 ``machine`` 行会把这种情况显示出来。
     """
-    (ext_dir / "dual_piper.yml").write_text(
+    (ext_dir / "dual_piper_assembly.yml").write_text(
         yaml.safe_dump({"robot": {"type": "dual_piper_robot", "name": "model"}}), encoding="utf-8"
     )
     write_profile(ext_dir, "only-one", {"robot": {"name": "other-machine"}})
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_MACHINE", "typo-name")
 
-    cfg = config.load_config("dual_piper.yml")  # 不抛错
+    cfg = config.load_config("dual_piper_assembly.yml")  # 不抛错
 
     assert cfg["robot"]["name"] == "model"  # 只读机型本体，没有叠加 only-one
     # 解析本身仍返回 env 的名字（好让调用方知道「环境变量指了谁」）；但缺档的 env 名字**不进清单**——
@@ -140,19 +142,19 @@ def test_env_machine_without_profile_is_skipped(config, ext_dir, monkeypatch):
 def test_load_config_explicit_machine_must_exist(config, ext_dir):
     """显式 ``--machine`` 但档案不存在 → 报错（避免「以为加载了档案」）。"""
     with pytest.raises(FileNotFoundError, match="机器档案不存在"):
-        config.load_config("dual_piper.yml", "pc16")
+        config.load_config("dual_piper_assembly.yml", "pc16")
 
 
 def test_load_config_reads_packaged_default_without_writing_and_accepts_name_without_suffix(config, ext_dir):
     """机型名不带 ``.yml`` 也认；缺少现场配置时只读包内示例，不自动落盘。"""
-    assert not (ext_dir / "dual_piper.yml").exists()
+    assert not (ext_dir / "dual_piper_assembly.yml").exists()
 
-    cfg = config.load_config("dual_piper")  # 无后缀
+    cfg = config.load_config("dual_piper_assembly")  # 无后缀
 
-    assert cfg["robot"]["type"] == "dual_piper_robot"  # 内容来自包内示例
-    assert not (ext_dir / "dual_piper.yml").exists()
-    assert config.config_path("dual_piper.yml") == ext_dir / "dual_piper.yml"
-    assert config.load_config("dual_piper") == config.load_config("dual_piper.yml")
+    assert cfg["robot"]["type"] == "dual_piper"  # 内容来自包内示例
+    assert not (ext_dir / "dual_piper_assembly.yml").exists()
+    assert config.config_path("dual_piper_assembly.yml") == ext_dir / "dual_piper_assembly.yml"
+    assert config.load_config("dual_piper_assembly") == config.load_config("dual_piper_assembly.yml")
 
 
 def test_missing_config_error_lists_only_addressable_names(config, ext_dir):
@@ -161,11 +163,11 @@ def test_missing_config_error_lists_only_addressable_names(config, ext_dir):
     列出来等于「提示可用却传不进去」——`_yml_name` 会 strip 或直接拒绝，和 start.sh 的菜单同口径。
     """
     config_dir = ext_dir  # 已是 `<根>/config`
-    (config_dir / "-dash.yml").write_text("robot: {type: test_robot}\n", encoding="utf-8")
-    (config_dir / " lead.yml").write_text("robot: {type: test_robot}\n", encoding="utf-8")
-    (config_dir / "bad.yaml").write_text("robot: {type: test_robot}\n", encoding="utf-8")
-    (config_dir / "a\nb.yml").write_text("robot: {type: test_robot}\n", encoding="utf-8")  # 行协议下不可寻址
-    (config_dir / "ok.yml").write_text("robot: {type: test_robot}\n", encoding="utf-8")
+    (config_dir / "-dash.yml").write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")
+    (config_dir / " lead.yml").write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")
+    (config_dir / "bad.yaml").write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")
+    (config_dir / "a\nb.yml").write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")  # 行协议下不可寻址
+    (config_dir / "ok.yml").write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")
 
     with pytest.raises(FileNotFoundError) as exc:
         config.load_config("nope")
@@ -189,11 +191,11 @@ def test_unknown_config_name_fails_loudly(config, ext_dir):
         config.load_base_config("no_such_model.yml")
 
     # 「可用」是**现场 ∪ 包内**的并集（与 start.sh 的菜单同口径）：现场已有的其它机型也要列出来
-    (ext_dir / "local_only.yml").write_text("robot:\n  type: test_robot\n", encoding="utf-8")
+    (ext_dir / "local_only.yml").write_text("robot:\n  type: mobile_base_assembly\n", encoding="utf-8")
     with pytest.raises(FileNotFoundError) as excinfo:
         config.load_base_config("no_such_model")
     assert "local_only.yml" in str(excinfo.value)
-    assert "test_robot.yml" in str(excinfo.value)
+    assert "mobile_base_assembly.yml" in str(excinfo.value)
 
 
 def test_new_packaged_example_loads_without_registering_its_name(config, ext_dir, tmp_path, monkeypatch):
@@ -215,7 +217,7 @@ def test_packaged_config_names_skips_unaddressable_names(config, tmp_path, monke
     package = tmp_path / "pkg"
     package.mkdir()
     for name in ("ok.yml", "-dash.yml", " lead.yml", "a\nb.yml", "bad.yaml"):
-        (package / name).write_text("robot: {type: test_robot}\n", encoding="utf-8")
+        (package / name).write_text("robot: {type: mobile_base_assembly}\n", encoding="utf-8")
     monkeypatch.setattr(config, "_PACKAGE_DIR", package)
 
     assert config.packaged_config_names() == ["ok.yml"]
@@ -234,19 +236,19 @@ def test_packaged_lookup_rejects_path_components(config, tmp_path, monkeypatch):
 
 def test_config_name_ignores_surrounding_whitespace(config, ext_dir):
     """机型配置名与档案名同口径：两侧空白忽略（env 里常带 ``\n``，否则会去找 ``dual_piper\n.yml``）。"""
-    assert config.load_base_config("  dual_piper  ") == config.load_base_config("dual_piper")
-    assert config.config_source("dual_piper\n") == config.config_source("dual_piper")
+    assert config.load_base_config("  dual_piper_assembly  ") == config.load_base_config("dual_piper_assembly")
+    assert config.config_source("dual_piper_assembly\n") == config.config_source("dual_piper_assembly")
     with pytest.raises(ValueError, match="机型配置名不合法"):  # 只有空白 = 空名，仍是用法错误
         config.load_base_config("   ")
 
 
 def test_local_copy_wins_over_packaged_example(config, ext_dir):
     """现场副本优先于包内示例。"""
-    (ext_dir / "test_robot.yml").write_text(
-        yaml.safe_dump({"robot": {"type": "test_robot", "name": "现场改过"}}), encoding="utf-8"
+    (ext_dir / "mobile_base_assembly.yml").write_text(
+        yaml.safe_dump({"robot": {"type": "mobile_base_assembly", "name": "现场改过"}}), encoding="utf-8"
     )
 
-    cfg = config.load_config("test_robot.yml")
+    cfg = config.load_config("mobile_base_assembly.yml")
 
     assert cfg["robot"]["name"] == "现场改过"
 
@@ -260,7 +262,9 @@ def test_machine_path_rejects_path_like_names(config):
 
 def test_config_name_rejects_path_components(config, ext_dir, tmp_path):
     """机型名只能是配置目录下的文件名：绝对路径 / ``..`` / 子目录一律拒绝（否则会读配置根之外的 YAML）。"""
-    (tmp_path / "evil.yml").write_text(yaml.safe_dump({"robot": {"type": "test_robot", "name": "escaped"}}), "utf-8")
+    (tmp_path / "evil.yml").write_text(
+        yaml.safe_dump({"robot": {"type": "mobile_base_assembly", "name": "escaped"}}), "utf-8"
+    )
 
     for bad in ("../evil.yml", str(tmp_path / "evil.yml"), "sub/model.yml"):
         with pytest.raises(ValueError, match="机型配置名不合法"):
@@ -272,20 +276,20 @@ def test_config_name_rejects_path_components(config, ext_dir, tmp_path):
 @pytest.mark.parametrize("body", ["null", "- a", "0", "just-a-string"])
 def test_non_mapping_yaml_is_rejected(config, ext_dir, body):
     """``null`` / 列表 / 标量不再被 ``or {}`` 归一成空配置：与「顶层必须是映射」的契约一致。"""
-    (ext_dir / "dual_piper.yml").write_text(body, encoding="utf-8")
+    (ext_dir / "dual_piper_assembly.yml").write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match="顶层必须是 YAML 映射"):
-        config.load_base_config("dual_piper.yml")
+        config.load_base_config("dual_piper_assembly.yml")
 
 
 @pytest.mark.parametrize("body", ["null", "- a", "0", "just-a-string"])
 def test_non_mapping_machine_profile_is_rejected(config, ext_dir, body):
     """档案侧的同一契约**单独覆盖**：机型配置保持合法，否则会先在机型配置处失败（断言不到档案解析）。"""
-    (ext_dir / "test_robot.yml").write_text("robot:\n  type: test_robot\n", encoding="utf-8")
+    (ext_dir / "mobile_base_assembly.yml").write_text("robot:\n  type: mobile_base_assembly\n", encoding="utf-8")
     (ext_dir / "robot").mkdir(exist_ok=True)
     (ext_dir / "robot" / "pc16.yml").write_text(body, encoding="utf-8")
 
     with pytest.raises(ValueError, match="顶层必须是 YAML 映射"):
-        config.load_config("test_robot", "pc16")
+        config.load_config("mobile_base_assembly", "pc16")
 
 
 def test_non_utf8_bytes_name_the_file(config, ext_dir):
@@ -295,17 +299,17 @@ def test_non_utf8_bytes_name_the_file(config, ext_dir):
     path.write_bytes("robot:\n  name: 双足\n".encode("gbk"))
 
     with pytest.raises(ValueError, match="不是 UTF-8 编码的文本") as exc:
-        config.load_config("test_robot", "gbk")
+        config.load_config("mobile_base_assembly", "gbk")
     assert str(path) in str(exc.value)
 
 
 def test_yaml_syntax_error_names_the_file(config, ext_dir):
     """缩进 / tab 写坏的 YAML：报错必须指得出是哪份文件（手写档案最常见的错法）。"""
-    bad = ext_dir / "test_robot.yml"
-    bad.write_text("robot:\n\ttype: test_robot\n", encoding="utf-8")  # tab 缩进 = 语法错误
+    bad = ext_dir / "mobile_base_assembly.yml"
+    bad.write_text("robot:\n\ttype: mobile_base_assembly\n", encoding="utf-8")  # tab 缩进 = 语法错误
 
     with pytest.raises(ValueError, match="YAML 解析失败") as excinfo:
-        config.load_base_config("test_robot")
+        config.load_base_config("mobile_base_assembly")
 
     assert str(bad) in str(excinfo.value)
 
@@ -313,16 +317,16 @@ def test_yaml_syntax_error_names_the_file(config, ext_dir):
 @pytest.mark.parametrize("body", ["---\n", "---\n...\n", "--- # 文档开始\n"])
 def test_yaml_document_markers_only_count_as_empty(config, ext_dir, body):
     """只写了 ``---`` / ``...`` 的文档就是空配置（从模板粘出来的形态），不是非法 null。"""
-    (ext_dir / "dual_piper.yml").write_text(body, encoding="utf-8")
+    (ext_dir / "dual_piper_assembly.yml").write_text(body, encoding="utf-8")
 
-    assert config.load_base_config("dual_piper.yml") == {}
+    assert config.load_base_config("dual_piper_assembly.yml") == {}
 
 
 def test_empty_yaml_file_is_an_empty_mapping(config, ext_dir):
     """空文件按「什么都没配」处理（不是非法值），机型本体就是空的。"""
-    (ext_dir / "dual_piper.yml").write_text("", encoding="utf-8")
+    (ext_dir / "dual_piper_assembly.yml").write_text("", encoding="utf-8")
 
-    assert config.load_base_config("dual_piper.yml") == {}
+    assert config.load_base_config("dual_piper_assembly.yml") == {}
 
 
 def test_explicit_empty_machine_name_is_an_error(config, ext_dir, monkeypatch):
@@ -332,19 +336,19 @@ def test_explicit_empty_machine_name_is_an_error(config, ext_dir, monkeypatch):
     with pytest.raises(ValueError, match="机器名不合法"):
         config.explicit_machine("")
     with pytest.raises(ValueError, match="机器名不合法"):
-        config.load_config("test_robot", "  ")
+        config.load_config("mobile_base_assembly", "  ")
 
     assert config.explicit_machine() == "other"  # 没给显式参数时才用 env
 
 
 def test_directory_cannot_masquerade_as_config_file(config, ext_dir):
-    """``<根>/config/test_robot.yml`` 是目录时按「现场没有这份配置」处理（回落包内示例），不冒充。"""
-    (ext_dir / "test_robot.yml").mkdir()
+    """``<根>/config/mobile_base_assembly.yml`` 是目录时按「现场没有这份配置」处理（回落包内示例），不冒充。"""
+    (ext_dir / "mobile_base_assembly.yml").mkdir()
 
-    source = config.config_source("test_robot")  # 清单里给的是补过后缀的名字
-    assert source.startswith("test_robot.yml → ")
+    source = config.config_source("mobile_base_assembly")  # 清单里给的是补过后缀的名字
+    assert source.startswith("mobile_base_assembly.yml → ")
     assert Path(source.split(" → ", 1)[1]).is_file()  # 报的是真实存在的包内示例路径
-    assert config.load_base_config("test_robot")["robot"]["type"] == "test_robot"  # 读的是包内示例
+    assert config.load_base_config("mobile_base_assembly")["robot"]["type"] == "rm_mobile"  # 读的是包内示例
 
 
 def test_config_source_agrees_with_loader(config, ext_dir):
@@ -355,10 +359,13 @@ def test_config_source_agrees_with_loader(config, ext_dir):
 
 def test_config_source_prefers_local_copy(config, ext_dir):
     """现场副本优先：清单报的就是这一份（不是包内示例）。"""
-    (ext_dir / "dual_piper.yml").write_text("robot:\n  type: x\n", encoding="utf-8")
+    (ext_dir / "dual_piper_assembly.yml").write_text("robot:\n  type: x\n", encoding="utf-8")
 
-    assert config.config_source("dual_piper") == f"dual_piper.yml → {ext_dir / 'dual_piper.yml'}"
-    assert config.config_source("dual_piper.yml") == config.config_source("dual_piper")  # 后缀可省
+    assert (
+        config.config_source("dual_piper_assembly")
+        == f"dual_piper_assembly.yml → {ext_dir / 'dual_piper_assembly.yml'}"
+    )
+    assert config.config_source("dual_piper_assembly.yml") == config.config_source("dual_piper_assembly")  # 后缀可省
 
 
 def test_yml_name_rejects_yaml_suffix(config):
@@ -387,7 +394,7 @@ def test_list_machines_ignores_unaddressable_leftovers(config, ext_dir, leftover
 
     assert config.list_machines() == []
     assert config.resolve_machine() is None  # 只有残留 → 不叠加，也不报「不支持 .yaml」
-    assert config.load_config("test_robot") == config.load_base_config("test_robot")
+    assert config.load_config("mobile_base_assembly") == config.load_base_config("mobile_base_assembly")
 
 
 def test_list_machines_ignores_directories_and_broken_symlinks(config, ext_dir):
@@ -412,10 +419,10 @@ def test_resolve_machine_requires_explicit_choice_when_several_profiles(config, 
     with pytest.raises(ValueError, match="存在多份机器档案"):
         config.resolve_machine()
     with pytest.raises(ValueError, match="存在多份机器档案"):
-        config.load_config("test_robot")
+        config.load_config("mobile_base_assembly")
 
     assert config.resolve_machine("left-arm") == "left-arm"  # 显式指定即可
-    assert config.load_config("test_robot", "left-arm")["robot"]["name"] == "y"
+    assert config.load_config("mobile_base_assembly", "left-arm")["robot"]["name"] == "y"
 
 
 def test_resolve_machine_prefers_explicit_then_env(config, ext_dir, monkeypatch):
@@ -467,7 +474,7 @@ def test_machine_name_accepts_redundant_yml_suffix(config, ext_dir):
     assert config.explicit_machine("pc16.yml") == "pc16"
     assert config.machine_path("pc16.yml") == ext_dir / "robot" / "pc16.yml"
     assert config.resolve_machine("pc16.yml") == "pc16"
-    assert config.load_config("test_robot", "pc16.yml")["robot"]["name"] == "dual_piper_pc16"
+    assert config.load_config("mobile_base_assembly", "pc16.yml")["robot"]["name"] == "dual_piper_pc16"
 
 
 @pytest.mark.parametrize("bad", ["", ".", "..", "a/b.yml", "a\\b.yml", "/abs.yml", "-x.yml", "-1"])

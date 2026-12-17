@@ -1,0 +1,28 @@
+# Example model. Machine profile provides the CAN ports.
+INFO_LEVEL: INFO
+server:
+  host: 0.0.0.0
+  port: 8090
+robot:
+  type: single_piper
+  name: single_piper
+  controllers:
+    master:
+      driver: piper
+      role: leader
+      port: ""
+      control: { mode: mit, max_joint_speed_rad_s: 3.14 }
+    arm:
+      driver: piper
+      role: follower
+      port: ""
+      control:
+        mode: mit
+        max_joint_speed_rad_s: 3.14
+        mit: { profile: default }
+        gravity: { enabled: true, alpha: 1.0, t_ff_limit: 16.0, params: gravity/piper_6dof.json }
+  teleop:
+    pairs: { master: arm }
+    read_hz: 30
+runtime:
+  control_hz: 30

@@ -19,16 +19,17 @@ import threading
 from config import ENV_CONFIG_NAME, config_source, load_config_resolved
 from robot import build_robot
 from robot.dual_arm_capture import DualArmMcapCapture
-from robot.dual_arm_teleop import TeleopRobot
+from robot.teleop_robot import TeleopRobot
 from server.assembly_server import create_assembly_app
 from utils.data_handler import debug_print, set_log_level
 
-_DEFAULT_CFG = "dual_piper_assembly.yml"
 _APP_LOCK = threading.Lock()
 
 
 def build_app(config_name: str | None = None, machine: str | None = None):
-    name = config_name if config_name is not None else (os.getenv(ENV_CONFIG_NAME) or "").strip() or _DEFAULT_CFG
+    name = config_name if config_name is not None else (os.getenv(ENV_CONFIG_NAME) or "").strip()
+    if not name:
+        raise ValueError(f"choose a robot config with --config or ${ENV_CONFIG_NAME}")
     cfg, applied_machine = load_config_resolved(name, machine)
     set_log_level(cfg.get("INFO_LEVEL"))
     debug_print("SERVER", f"model={config_source(name)} machine={applied_machine or '-'}", "INFO")

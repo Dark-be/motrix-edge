@@ -2,18 +2,15 @@
 # 启动机器人进程服务器（通用入口，按 config 自动匹配机器人）。
 #
 # 用法:
-#   bash scripts/start.sh                                  # 交互菜单选择机型（dual_piper 置首；非交互回退默认 test_robot）
-#   bash scripts/start.sh test_robot                       # 直接指定配置名（.yml 后缀可省略，跳过菜单）
-#   bash scripts/start.sh dual_piper.yml --host 0.0.0.0 --port 8090
-#   bash scripts/start.sh --config dual_piper --host 0.0.0.0 --port 8090   # 与上一行等价
-#   bash scripts/start.sh dual_piper --machine pc16                       # 指定机器档案（档案须已存在）
-#   bash scripts/start.sh --help                           # 查看 server 参数说明（用默认配置）
+#   bash scripts/start.sh                                  # 交互菜单选择机型
+#   bash scripts/start.sh dual_piper_assembly --machine pc16
+#   bash scripts/start.sh --help                           # 查看 server 参数说明
 #
 # 说明:
 #   - 配置 / 日志根：$MOTRIX_ROBOT_PIPELINE_DIR（未设 → <cwd>/motrix-robot-pipeline）；包内 src/config/*.yml 只是示例
 #     配置名给一次即生效：**第一个参数**不以 “-” 开头时直接作为配置名，或 `--config <名>` / `--config=<名>`
 #     （选项在前时必须用 --config 形式；其余参数透传给 server）
-#   - 配置名优先级：位置参数 > $MOTRIX_ROBOT_PIPELINE_CFG > 交互菜单 > test_robot.yml（与 server 同一套变量）
+#   - 配置名优先级：位置参数 > $MOTRIX_ROBOT_PIPELINE_CFG > 交互菜单；非交互必须显式给出
 #   - 菜单列的是「实际配置目录 ∪ 包内示例」（同名以实际目录为准）
 #   - 配置名 / 档案名都是**文件名**：不含路径成分、不以 `-` 开头（CLI 上会被当成选项）、不能是 `.` / `..`
 #   - 机器档案（每台机器一份，部署工具默认写 robot/default.yml）由 server 自动叠加目录里唯一的那份；
@@ -146,10 +143,9 @@ list_config_names() {
     done | awk '!seen[$0]++'
 }
 
-# 特殊：--help / -h 直接透传（用默认配置让 server 打印参数说明，不弹选择菜单）
+# 特殊：--help / -h 直接透传，不弹选择菜单
 if [ $# -gt 0 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
-    echo "==> 查看 server 参数说明（默认配置 test_robot.yml）"
-    exec uv run python src/server/robot_server.py --config "test_robot.yml" "$@"
+    exec uv run python src/server/robot_server.py "$@"
 fi
 
 # 配置名（两种写法，等价）：
@@ -243,10 +239,10 @@ if [ -z "$CONFIG_NAME" ]; then
         # 那样会把 `my robot.yml` 截成 `my`。
         all="$(list_config_names)"
         [ -n "$all" ] || exit 0 # 一个都没有：数组留空，由下面统一报错
-        if printf '%s\n' "$all" | grep -qx 'dual_piper.yml'; then
-            printf '%s\n' 'dual_piper.yml' # 现场最常用，排首位
+        if printf '%s\n' "$all" | grep -qx 'dual_piper_assembly.yml'; then
+            printf '%s\n' 'dual_piper_assembly.yml' # 现场最常用，排首位
         fi
-        printf '%s\n' "$all" | grep -vx 'dual_piper.yml' | sort || true
+        printf '%s\n' "$all" | grep -vx 'dual_piper_assembly.yml' | sort || true
     )
     if [ "${#AVAILABLE_CFGS[@]}" -eq 0 ]; then
         echo "错误：$CONFIG_DIR 与 src/config/ 下都没有可用的 *.yml 配置" >&2
@@ -268,12 +264,11 @@ if [ -z "$CONFIG_NAME" ]; then
             exit 2 # 与「用法错误」同一档：不是找不到配置（1），而是压根没给
         fi
     else
-        # 非交互环境（管道 / CI / 脚本内调用）无菜单可用，回退默认配置
-        CONFIG_NAME="test_robot.yml"
-        echo "==> 非交互环境：使用默认配置 $CONFIG_NAME" >&2
+        echo "错误：非交互环境必须指定机型配置" >&2
         # 可用配置**逐行**列出（与上面「找不到配置」那支同口径）：配置名允许含空格，拼成一行会让
         # `my robot.yml` 与相邻名字连成一片，现场分不清哪个是哪个。
         printf '    可用：%s\n' "${AVAILABLE_CFGS[@]}" >&2
+        exit 2
     fi
 fi
 

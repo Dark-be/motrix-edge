@@ -28,7 +28,7 @@ from streams.recording import MultiStreamRecorder
 from robot.controller.piper_arm_controller import PiperArmController
 
 if TYPE_CHECKING:
-    from robot.dual_arm_teleop import TeleopRobot
+    from robot.teleop_robot import TeleopRobot
 
 
 class DualArmMcapCapture:

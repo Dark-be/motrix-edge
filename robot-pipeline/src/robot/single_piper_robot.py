@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.piper_arm_controller import PiperArmController
-from robot.dual_arm_teleop import TeleopRobot
+from robot.teleop_robot import TeleopRobot
 
 
 class SinglePiperRobot(TeleopRobot):

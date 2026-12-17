@@ -17,9 +17,9 @@ from typing import Any
 
 from robot.controller.alicia_leader_controller import AliciaLeaderController
 from robot.controller.piper_arm_controller import PiperArmController
-from robot.dual_arm_teleop import TeleopRobot
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
+from robot.teleop_robot import TeleopRobot
 
 
 class DualAliciaPiperRobot(TeleopRobot):

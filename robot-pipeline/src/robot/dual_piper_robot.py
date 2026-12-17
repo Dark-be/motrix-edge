@@ -16,8 +16,8 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.piper_arm_controller import PiperArmController
-from robot.dual_arm_teleop import TeleopRobot
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
+from robot.teleop_robot import TeleopRobot
 
 
 class DualPiperRobot(TeleopRobot):

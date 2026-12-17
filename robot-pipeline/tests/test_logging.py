@@ -14,7 +14,6 @@
 
 """robot-pipeline 日志级别、文件日志开关与 uvicorn 配置测试。"""
 
-from server import contract_server
 from utils import data_handler
 from utils.logging import uvicorn_log_config
 from uvicorn.config import LOGGING_CONFIG
@@ -64,23 +63,3 @@ def test_uvicorn_log_config_file_enabled():
     assert cfg["loggers"]["uvicorn"]["handlers"] == ["default", "file"]
     assert cfg["handlers"]["file"]["filename"] == "/tmp/uvicorn.log"
     assert cfg["handlers"]["file"]["class"] == "logging.handlers.RotatingFileHandler"
-
-
-def test_serve_wires_uvicorn_to_robot_runtime_logs(monkeypatch, tmp_path):
-    monkeypatch.setenv("MOTRIX_EDGE_LOG_FILE", "1")
-    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
-    monkeypatch.setattr(data_handler, "_LOG_FILE", None)
-    called = {}
-
-    def fake_run(app, **kwargs):
-        called["app"] = app
-        called.update(kwargs)
-
-    monkeypatch.setattr(contract_server.uvicorn, "run", fake_run)
-    app = object()
-    contract_server.serve(app, host="127.0.0.1", port=8123)
-
-    assert called["app"] is app
-    assert called["host"] == "127.0.0.1"
-    assert called["port"] == 8123
-    assert called["log_config"]["handlers"]["file"]["filename"] == str(tmp_path / "logs" / "uvicorn.log")

@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
 from robot.controller.piper_arm_controller import PiperArmController
 from robot.dual_arm_capture import DualArmMcapCapture
-from robot.dual_arm_teleop import TeleopRobot
 from robot.sensor.sensor import Sensor
+from robot.teleop_robot import TeleopRobot
 from server.assembly_server import create_assembly_app
 
 
