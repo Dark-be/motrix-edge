@@ -10,7 +10,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""USB camera component with its own device, resolution and frame rate."""
+"""Configured USB camera with binary stream encoding."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ from typing import Any
 import cv2
 import numpy as np
 
-from robot.assembly import Component, Observation
+from robot.sensor.sensor import Sensor
 
 
-class Cv2CameraComponent(Component):
+class Cv2CameraSensor(Sensor):
     KIND = "camera"
-    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+    STREAMS = {"frame": ("color",)}
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "device", "stream"}:
@@ -49,9 +49,7 @@ class Cv2CameraComponent(Component):
             from robot.sensor.cv2_sensor import Cv2Sensor
 
             self.driver = Cv2Sensor(self.name)
-        self.driver.connect(
-            device=self.device, pixel_format="raw", width=self.width, height=self.height, fps=self.fps
-        )
+        self.driver.connect(device=self.device, pixel_format="raw", width=self.width, height=self.height, fps=self.fps)
 
     def disconnect(self) -> None:
         self.driver.disconnect()

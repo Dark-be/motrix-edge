@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
-from robot.assembly import Component, Observation
-from robot.assembly_config import build_assembly
+from robot.controller.piper_arm_controller import PiperArmController
 from robot.dual_arm_capture import DualArmMcapCapture
-from robot.piper_component import PiperArmComponent
+from robot.robot_factory import build_robot
+from robot.sensor.sensor import Sensor
 from server.assembly_server import create_assembly_app
 
 
@@ -46,10 +46,16 @@ class Driver:
         return {"mode": "mit", "role": "follower"}
 
 
-class Camera(Component):
+class Camera(Sensor):
     KIND = "camera"
-    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+    STREAMS = {"frame": ("color",)}
     color_fps = 30
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        pass
 
     def read_stream(self, observation, channel):
         ok, image = cv2.imencode(".jpg", np.zeros((8, 8, 3), dtype=np.uint8))
@@ -72,7 +78,7 @@ def config():
             "control": {"mode": "mit", "max_joint_speed_rad_s": 100.0},
         }
     return {
-        "type": "dual_piper_assembly",
+        "type": "dual_arm_teleop",
         "name": "dual",
         "controllers": controllers,
         "teleop": {
@@ -90,8 +96,8 @@ def build():
         "arm/left": Driver([0] * 6),
         "arm/right": Driver([0] * 6),
     }
-    robot = build_assembly(
-        config(), factories={"piper": lambda name, section: PiperArmComponent(name, section, driver=drivers[name])}
+    robot = build_robot(
+        config(), factories={"piper": lambda name, section: PiperArmController(name, section, driver=drivers[name])}
     )
     return robot, drivers
 
@@ -126,15 +132,15 @@ def test_missing_follower_rejects_composition_at_build_time():
     model = config()
     del model["controllers"]["arm/right"]
     with pytest.raises(ValueError, match="requires both controllers"):
-        build_assembly(
-            model, factories={"piper": lambda name, section: PiperArmComponent(name, section, driver=Driver([0] * 6))}
+        build_robot(
+            model, factories={"piper": lambda name, section: PiperArmController(name, section, driver=Driver([0] * 6))}
         )
 
 
 def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
     robot, _ = build()
     for name in ("camera/head", "camera/left_wrist", "camera/right_wrist"):
-        robot.add_sensor(name, Camera())
+        robot.sensors.__setitem__(name, Camera())
     robot.capture = DualArmMcapCapture(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
     with TestClient(create_assembly_app(robot)) as http:
         assert http.post("/v2/discover").json()["capture"] is True

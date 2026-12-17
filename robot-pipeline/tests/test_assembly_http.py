@@ -2,21 +2,28 @@
 
 import yaml
 from fastapi.testclient import TestClient
-from robot.assembly import Component, Observation, Operation
 from robot.base_robot import BaseRobot
+from robot.controller.controller import Controller
+from robot.sensor.sensor import Sensor
 from server.assembly_server import create_assembly_app
 from server.robot_server import build_app
 
 from motrix_edge.adapter.assembly_client import AssemblyClient
 
 
-class Base(Component):
+class Base(Controller):
     KIND = "base"
-    OPERATIONS = (Operation("navigate_to_pose"), Operation("stop"))
-    OBSERVATIONS = (Observation("map_pose", frame_id="map"), Observation("navigation_status"))
+    OPERATIONS = ("navigate_to_pose", "stop")
+    OBSERVATIONS = ("map_pose", "navigation_status")
 
     def __init__(self):
         self.navigation_status = {"state": "idle"}
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        pass
 
     def read(self, name):
         if name == "navigation_status":
@@ -31,9 +38,15 @@ class Base(Component):
         return {"state": "accepted"}
 
 
-class Camera(Component):
+class Camera(Sensor):
     KIND = "camera"
-    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+    STREAMS = {"frame": ("color",)}
+
+    def connect(self):
+        pass
+
+    def disconnect(self):
+        pass
 
     def read_stream(self, observation, channel):
         return b"jpeg-data", "image/jpeg", {"X-Timestamp-Ns": "123"}
@@ -41,7 +54,7 @@ class Camera(Component):
 
 def test_binary_observation_is_available_as_stream():
     robot = BaseRobot("camera")
-    robot.add_sensor("camera/head", Camera())
+    robot.sensors.__setitem__("camera/head", Camera())
     with TestClient(create_assembly_app(robot)) as http:
         edge = AssemblyClient("http://testserver", client=http)
         manifest = edge.discover()
@@ -60,7 +73,7 @@ def test_binary_observation_is_available_as_stream():
 
 def test_base_only_http_discovery_and_navigation():
     robot = BaseRobot("mobile")
-    robot.add_controller("base", Base())
+    robot.controllers.__setitem__("base", Base())
     with TestClient(create_assembly_app(robot)) as http:
         edge = AssemblyClient("http://testserver", client=http)
         manifest = edge.discover()
@@ -98,7 +111,7 @@ def test_main_robot_server_selects_assembly_runtime(tmp_path, monkeypatch):
         yaml.safe_dump(
             {
                 "robot": {
-                    "type": "assembly",
+                    "type": "robot",
                     "name": "mobile",
                     "controllers": {"base": {"driver": "water", "host": "192.0.2.1", "port": 31001}},
                 },
@@ -108,9 +121,9 @@ def test_main_robot_server_selects_assembly_runtime(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(root))
-    from robot.navigation.water import WaterBaseComponent
+    from robot.controller.water_base_controller import WaterBaseController
 
-    monkeypatch.setattr(WaterBaseComponent, "connect", lambda self: None)
+    monkeypatch.setattr(WaterBaseController, "connect", lambda self: None)
     with TestClient(build_app("mobile.yml")) as http:
         manifest = http.post("/v2/discover").json()
         assert manifest["name"] == "mobile"

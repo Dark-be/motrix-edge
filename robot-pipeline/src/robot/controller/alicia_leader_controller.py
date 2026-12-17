@@ -19,16 +19,12 @@ from typing import Any
 
 import numpy as np
 
-from robot.arm_schemas import GRIPPER_SCHEMA, JOINT_SCHEMA
-from robot.assembly import Component, Observation
+from robot.controller.controller import Controller
 
 
-class AliciaLeaderComponent(Component):
+class AliciaLeaderController(Controller):
     KIND = "arm_leader"
-    OBSERVATIONS = (
-        Observation("joint", value_schema=JOINT_SCHEMA),
-        Observation("gripper", value_schema=GRIPPER_SCHEMA),
-    )
+    OBSERVATIONS = ("joint", "gripper")
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "port", "read_hz"}:

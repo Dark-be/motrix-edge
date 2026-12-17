@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-from robot.assembly import RobotAssembly
-from robot.piper_component import PiperArmComponent
+from robot.base_robot import BaseRobot
+from robot.controller.piper_arm_controller import PiperArmController
 
 
 class Driver:
@@ -53,10 +53,12 @@ def config(speed, *, role="follower", port="can0"):
 
 
 def test_each_arm_owns_speed_and_connection_settings():
-    robot = RobotAssembly("dual")
+    robot = BaseRobot("dual")
     left, right = Driver(), Driver()
-    robot.add_controller("arm/left", PiperArmComponent("arm/left", config(1.0, port="can_left"), driver=left))
-    robot.add_controller("arm/right", PiperArmComponent("arm/right", config(2.0, port="can_right"), driver=right))
+    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0, port="can_left"), driver=left))
+    robot.controllers.__setitem__(
+        "arm/right", PiperArmController("arm/right", config(2.0, port="can_right"), driver=right)
+    )
     robot.connect()
     assert left.connect_args["port"] == "can_left"
     assert right.connect_args["port"] == "can_right"
@@ -69,9 +71,9 @@ def test_each_arm_owns_speed_and_connection_settings():
 
 
 def test_invalid_target_preserves_previous_joint_target():
-    robot = RobotAssembly("single")
+    robot = BaseRobot("single")
     driver = Driver()
-    robot.add_controller("arm/left", PiperArmComponent("arm/left", config(1.0), driver=driver))
+    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0), driver=driver))
     robot.connect()
     robot.execute("arm/left", "joint_target", [1] * 6)
     with pytest.raises(ValueError, match="six finite|6 finite"):
@@ -82,10 +84,10 @@ def test_invalid_target_preserves_previous_joint_target():
 
 
 def test_capture_sample_uses_submitted_joint_and_gripper_values():
-    robot = RobotAssembly("single")
+    robot = BaseRobot("single")
     driver = Driver()
-    component = PiperArmComponent("arm/left", config(1.0), driver=driver)
-    robot.add_controller("arm/left", component)
+    component = PiperArmController("arm/left", config(1.0), driver=driver)
+    robot.controllers.__setitem__("arm/left", component)
     robot.connect()
     state, command = component.capture_sample()
     assert state == pytest.approx([0] * 6 + [0.5])
@@ -100,18 +102,20 @@ def test_capture_sample_uses_submitted_joint_and_gripper_values():
 
 
 def test_leader_is_read_only():
-    robot = RobotAssembly("single")
-    robot.add_controller("master/left", PiperArmComponent("master/left", config(1.0, role="leader"), driver=Driver()))
+    robot = BaseRobot("single")
+    robot.controllers.__setitem__(
+        "master/left", PiperArmController("master/left", config(1.0, role="leader"), driver=Driver())
+    )
     assert robot.manifest()["components"]["master/left"]["operations"] == []
     robot.connect()
-    with pytest.raises(ValueError, match="does not support"):
+    with pytest.raises(ValueError, match="unsupported operation"):
         robot.execute("master/left", "joint_target", [0] * 6)
     robot.disconnect()
 
 
 def test_arm_manifest_lists_operations_and_observations():
-    robot = RobotAssembly("single")
-    robot.add_controller("arm/left", PiperArmComponent("arm/left", config(1.0), driver=Driver()))
+    robot = BaseRobot("single")
+    robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0), driver=Driver()))
     manifest = robot.manifest()["components"]["arm/left"]
     assert {item["name"] for item in manifest["operations"]} == {"joint_target", "gripper_target", "pose_target"}
     observations = {item["name"]: item for item in manifest["observations"]}
@@ -121,4 +125,4 @@ def test_arm_manifest_lists_operations_and_observations():
 @pytest.mark.parametrize("speed", [0, float("nan"), True])
 def test_unsafe_speed_is_rejected(speed):
     with pytest.raises(ValueError, match="max_joint_speed_rad_s"):
-        PiperArmComponent("arm/left", config(speed), driver=Driver())
+        PiperArmController("arm/left", config(speed), driver=Driver())

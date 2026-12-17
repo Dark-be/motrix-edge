@@ -19,20 +19,16 @@ from typing import Any
 
 import numpy as np
 
-from robot.arm_schemas import GRIPPER_SCHEMA, JOINT_SCHEMA, POSE_SCHEMA
-from robot.assembly import Component, Observation, Operation
+from robot.controller.controller import Controller
 from robot.controller.piper_mit_profiles import resolve_mit_profiles
 
 
-class PiperArmComponent(Component):
+class PiperArmController(Controller):
     KIND = "arm"
     REQUIRES_TICK = True
-    OBSERVATIONS = (
-        Observation("joint", value_schema=JOINT_SCHEMA),
-        Observation("gripper", value_schema=GRIPPER_SCHEMA),
-        Observation("pose", frame_id="arm_base", value_schema=POSE_SCHEMA),
-    )
-    OPERATIONS = (Operation("joint_target"), Operation("gripper_target"), Operation("pose_target"))
+    OBSERVATIONS = ("joint", "gripper", "pose")
+    FRAMES = {"pose": "arm_base"}
+    OPERATIONS = ("joint_target", "gripper_target", "pose_target")
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict):

@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import yaml
 from config import deep_merge
-from robot.alicia_component import AliciaLeaderComponent
-from robot.assembly_config import build_assembly
-from robot.cv2_camera_component import Cv2CameraComponent
+from robot.controller.alicia_leader_controller import AliciaLeaderController
+from robot.robot_factory import build_robot
+from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 
 
 class AliciaDriver:
@@ -44,8 +44,8 @@ class CameraDriver:
 
 def test_alicia_and_usb_camera_components_without_hardware():
     leader_driver, camera_driver = AliciaDriver(), CameraDriver()
-    leader = AliciaLeaderComponent("master/left", {"port": "/dev/ttyUSB0", "read_hz": 20}, driver=leader_driver)
-    camera = Cv2CameraComponent(
+    leader = AliciaLeaderController("master/left", {"port": "/dev/ttyUSB0", "read_hz": 20}, driver=leader_driver)
+    camera = Cv2CameraSensor(
         "camera/wrist",
         {"device": "/dev/video0", "stream": {"width": 2, "height": 2, "fps": 15}},
         driver=camera_driver,
@@ -65,7 +65,7 @@ def test_dual_alicia_example_requires_machine_profile_ports():
     path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_alicia_piper_assembly.yml"
     model = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
     with pytest.raises(ValueError, match="nonempty port"):
-        build_assembly(model)
+        build_robot(model)
     profile = {
         "controllers": {"master/left": {"port": "/dev/ttyUSB0"}, "master/right": {"port": "/dev/ttyUSB1"}},
         "sensors": {
@@ -74,7 +74,7 @@ def test_dual_alicia_example_requires_machine_profile_ports():
             "camera/right_wrist": {"device": "/dev/video2"},
         },
     }
-    robot = build_assembly(deep_merge(model, profile))
+    robot = build_robot(deep_merge(model, profile))
     assert "recording" not in robot.manifest()
     assert robot.manifest()["compositions"][0]["name"] == "teleop"
     assert robot.controllers["master/left"].port == "/dev/ttyUSB0"

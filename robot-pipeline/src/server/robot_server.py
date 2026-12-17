@@ -213,12 +213,7 @@ def build_app(config_name: str | None = None, machine: str | None = None):
             f"INFO_LEVEL 必须是字符串（DEBUG / INFO / WARNING / ERROR），实际是 {type(info_level).__name__}"
         )
     level = set_log_level(info_level)
-    assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") in {
-        "assembly",
-        "dual_piper_assembly",
-        "dual_alicia_piper_assembly",
-        "dual_arm_teleop",
-    }
+    assembly_mode = isinstance(cfg.get("robot"), dict) and cfg["robot"].get("type") in {"robot", "dual_arm_teleop"}
     if assembly_mode:
         debug_print(
             "SERVER", f"robot assembly config={config_source(name)} machine={_machine_note(applied_machine)}", "INFO"
@@ -234,20 +229,20 @@ def build_app(config_name: str | None = None, machine: str | None = None):
     host = server_cfg.get("host")
     port = server_cfg.get("port")
     if assembly_mode:
-        from robot.assembly_config import build_assembly
+        from robot.robot_factory import build_robot
         from server.assembly_server import create_assembly_app
 
         runtime = cfg.get("runtime", {})
         if not isinstance(runtime, dict) or set(runtime) - {"control_hz"}:
             raise ValueError("runtime must contain only control_hz")
-        robot = build_assembly(cfg["robot"])
+        robot = build_robot(cfg["robot"])
         if "collector" in cfg:
             from robot.dual_arm_capture import DualArmMcapCapture
             from robot.dual_arm_teleop import DualArmTeleopRobot
 
             if not isinstance(robot, DualArmTeleopRobot):
                 raise ValueError("collector is supported only by a dual-arm assembly")
-            robot_type = cfg["robot"]["type"].removesuffix("_assembly")
+            robot_type = cfg["robot"]["type"]
             robot.capture = DualArmMcapCapture(
                 robot, cfg["collector"], state_hz=runtime.get("control_hz", 100.0), robot_type=robot_type
             )

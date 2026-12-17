@@ -19,15 +19,14 @@ from typing import Any
 
 import numpy as np
 
-from robot.assembly import Operation
 from robot.base_robot import BaseRobot
 
 
 class DualArmTeleopRobot(BaseRobot):
-    COMPOSITIONS = (Operation("teleop"),)
+    OPERATIONS = ("teleop",)
 
-    def __init__(self, name: str, teleop: dict[str, Any]):
-        super().__init__(name)
+    def __init__(self, name: str, teleop: dict[str, Any], *, controllers=None, sensors=None):
+        super().__init__(name, controllers, sensors)
         if not isinstance(teleop, dict) or set(teleop) - {"pairs", "joint_offsets", "read_hz"}:
             raise ValueError("robot.teleop has invalid config")
         pairs = teleop.get("pairs")
@@ -58,12 +57,12 @@ class DualArmTeleopRobot(BaseRobot):
             slave = self.controllers.get(follower)
             if leader is None or slave is None:
                 raise ValueError(f"teleop pair {master!r} -> {follower!r} requires both controllers")
-            if {"joint", "gripper"} - {item.name for item in leader.OBSERVATIONS}:
+            if {"joint", "gripper"} - set(leader.OBSERVATIONS):
                 raise ValueError(f"teleop master {master!r} requires joint and gripper observations")
-            if {"joint_target", "gripper_target"} - {item.name for item in slave.OPERATIONS}:
+            if {"joint_target", "gripper_target"} - set(slave.OPERATIONS):
                 raise ValueError(f"teleop follower {follower!r} requires joint and gripper operations")
 
-    def execute_composition(self, operation: str, target: Any) -> dict[str, Any]:
+    def execute_robot(self, operation: str, target: Any) -> dict[str, Any]:
         if operation != "teleop" or not isinstance(target, dict) or set(target) - {"enabled", "mode"}:
             raise ValueError("teleop requires enabled and optional mode")
         enabled = target.get("enabled")

@@ -18,8 +18,29 @@ from utils.observation_time import KEY_TIMESTAMP_METADATA, KEY_TIMESTAMP_NS
 
 
 class Sensor:
+    KIND = "sensor"
+    OBSERVATIONS: tuple[str, ...] = ()
+    STREAMS: dict[str, tuple[str, ...]] = {}
+
     def __init__(self, name="sensor"):
         self.name = name
+
+    def manifest(self) -> dict:
+        return {
+            "kind": self.KIND,
+            "operations": [],
+            "observations": [{"name": name} for name in self.OBSERVATIONS]
+            + [
+                {"name": name, "transport": "stream", "channels": list(channels)}
+                for name, channels in self.STREAMS.items()
+            ],
+        }
+
+    def read(self, observation: str):
+        raise ValueError(f"unknown observation {observation!r}")
+
+    def read_stream(self, observation: str, channel: str):
+        raise ValueError(f"unknown stream {observation!r}/{channel!r}")
 
     def connect(self):
         raise NotImplementedError("This method should be implemented by the subclass")

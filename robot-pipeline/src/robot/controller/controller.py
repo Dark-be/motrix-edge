@@ -19,8 +19,38 @@ from utils.data_handler import debug_print
 
 
 class Controller:
+    KIND = "controller"
+    REQUIRES_TICK = False
+    OPERATIONS: tuple[str, ...] = ()
+    OBSERVATIONS: tuple[str, ...] = ()
+    STREAMS: dict[str, tuple[str, ...]] = {}
+    FRAMES: dict[str, str] = {}
+
     def __init__(self, name="controller"):
         self.name = name
+
+    def manifest(self) -> dict:
+        return {
+            "kind": self.KIND,
+            "operations": [{"name": name} for name in self.OPERATIONS],
+            "observations": [
+                {"name": name, **({"frame_id": self.FRAMES[name]} if name in self.FRAMES else {})}
+                for name in self.OBSERVATIONS
+            ]
+            + [
+                {"name": name, "transport": "stream", "channels": list(channels)}
+                for name, channels in self.STREAMS.items()
+            ],
+        }
+
+    def read(self, observation: str):
+        raise ValueError(f"unknown observation {observation!r}")
+
+    def stop(self):
+        pass
+
+    def tick(self, dt: float):
+        pass
 
     def emergency_stop(self):
         """紧急停止：立即停止控制器动作。"""
@@ -32,5 +62,5 @@ class Controller:
     def disconnect(self):
         raise NotImplementedError("This method should be implemented by the subclass")
 
-    def execute(self, action):
+    def execute(self, action, target=None):
         raise NotImplementedError("This method should be implemented by the subclass")

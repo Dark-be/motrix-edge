@@ -4,7 +4,7 @@ server:
   host: 0.0.0.0
   port: 8090
 robot:
-  type: dual_piper_assembly
+  type: dual_arm_teleop
   name: dual_piper
   controllers:
     master/left:

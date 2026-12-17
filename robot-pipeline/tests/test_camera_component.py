@@ -3,8 +3,8 @@
 import cv2
 import numpy as np
 import pytest
-from robot.assembly import RobotAssembly
-from robot.camera_component import RealsenseCameraComponent
+from robot.base_robot import BaseRobot
+from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 
 
 class Driver:
@@ -23,7 +23,7 @@ class Driver:
 
 def test_camera_owns_depth_alignment_resolution_and_fps():
     driver = Driver()
-    camera = RealsenseCameraComponent(
+    camera = RealsenseCameraSensor(
         "camera/head",
         {
             "driver": "realsense",
@@ -35,8 +35,8 @@ def test_camera_owns_depth_alignment_resolution_and_fps():
         },
         driver=driver,
     )
-    robot = RobotAssembly("camera-only")
-    robot.add_sensor("camera/head", camera)
+    robot = BaseRobot("camera-only")
+    robot.sensors.__setitem__("camera/head", camera)
     robot.connect()
     assert driver.options == {
         "device": "camera-123",
@@ -54,7 +54,7 @@ def test_camera_owns_depth_alignment_resolution_and_fps():
 
 def test_camera_rejects_invalid_alignment():
     with pytest.raises(ValueError, match="depth alignment"):
-        RealsenseCameraComponent(
+        RealsenseCameraSensor(
             "camera/head",
             {
                 "serial": "camera-123",
@@ -76,7 +76,7 @@ def test_camera_stream_encodes_color_and_depth_with_metadata():
                 "timestamps_ns": {"color": 11, "depth": 12},
             }
 
-    camera = RealsenseCameraComponent(
+    camera = RealsenseCameraSensor(
         "camera/head",
         {
             "serial": "camera-123",
@@ -87,8 +87,8 @@ def test_camera_stream_encodes_color_and_depth_with_metadata():
         },
         driver=FrameDriver(),
     )
-    robot = RobotAssembly("camera-only")
-    robot.add_sensor("camera/head", camera)
+    robot = BaseRobot("camera-only")
+    robot.sensors.__setitem__("camera/head", camera)
     robot.connect()
     color, color_type, color_headers = robot.observe_stream("camera/head", "frame", "color")
     depth, depth_type, depth_headers = robot.observe_stream("camera/head", "frame", "depth")

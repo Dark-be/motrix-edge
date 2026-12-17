@@ -10,7 +10,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""RealSense stream settings belong to the camera component."""
+"""Configured RealSense camera with binary stream encoding."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from robot.assembly import Component, Observation
+from robot.sensor.sensor import Sensor
 
 
 def _resolution(value: Any, label: str) -> tuple[int, int]:
@@ -31,9 +31,9 @@ def _resolution(value: Any, label: str) -> tuple[int, int]:
     return width, height
 
 
-class RealsenseCameraComponent(Component):
+class RealsenseCameraSensor(Sensor):
     KIND = "camera"
-    OBSERVATIONS = (Observation("frame", transport="stream", channels=("color",)),)
+    STREAMS = {"frame": ("color",)}
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "serial", "stream"}:
@@ -67,13 +67,7 @@ class RealsenseCameraComponent(Component):
             self.depth_alignment = depth["alignment"]
             if self.depth_alignment not in {"raw", "aligned_to_color"}:
                 raise ValueError("depth alignment must be raw or aligned_to_color")
-        self.OBSERVATIONS = (
-            Observation(
-                "frame",
-                transport="stream",
-                channels=("color", "depth") if self.enable_depth else ("color",),
-            ),
-        )
+        self.STREAMS = {"frame": ("color", "depth") if self.enable_depth else ("color",)}
         self.driver = driver
 
     def connect(self) -> None:
@@ -101,7 +95,7 @@ class RealsenseCameraComponent(Component):
         return self.driver.get_information()
 
     def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
-        if observation != "frame" or channel not in self.OBSERVATIONS[0].channels:
+        if observation != "frame" or channel not in self.STREAMS["frame"]:
             raise ValueError(f"unknown camera stream {observation!r}/{channel!r}")
         frame = self.read("frame")
         pixels = frame[channel]

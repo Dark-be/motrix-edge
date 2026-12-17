@@ -18,8 +18,9 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from robot.assembly import RobotAssembly
-from robot.navigation.water import WaterApi, WaterBaseComponent, WaterNavigation, WaterProtocolError
+from robot.base_robot import BaseRobot
+from robot.controller.water_base_controller import WaterBaseController
+from robot.navigation.water import WaterApi, WaterNavigation, WaterProtocolError
 
 
 class FakeWater:
@@ -155,10 +156,10 @@ def test_navigation_rejects_goal_outside_loaded_map():
 
 def test_water_base_is_a_peer_component_without_arm_vector():
     navigation = WaterNavigation(FakeWater())
-    robot = RobotAssembly("mobile")
-    robot.add_controller(
+    robot = BaseRobot("mobile")
+    robot.controllers.__setitem__(
         "base",
-        WaterBaseComponent("base", {"driver": "water", "host": "192.0.2.1", "port": 31001}, navigation=navigation),
+        WaterBaseController("base", {"driver": "water", "host": "192.0.2.1", "port": 31001}, navigation=navigation),
     )
     assert set(robot.manifest()["components"]) == {"base"}
     assert [operation["name"] for operation in robot.manifest()["components"]["base"]["operations"]] == [
@@ -180,9 +181,9 @@ def test_unreachable_base_cannot_make_assembly_ready():
         def request(self, path, **params):
             raise OSError("chassis offline")
 
-    robot = RobotAssembly("mobile")
-    robot.add_controller(
-        "base", WaterBaseComponent("base", {"host": "192.0.2.1", "port": 31001}, navigation=WaterNavigation(Offline()))
+    robot = BaseRobot("mobile")
+    robot.controllers.__setitem__(
+        "base", WaterBaseController("base", {"host": "192.0.2.1", "port": 31001}, navigation=WaterNavigation(Offline()))
     )
     with pytest.raises(OSError, match="offline"):
         robot.connect()

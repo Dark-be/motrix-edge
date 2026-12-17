@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""MCAP capture mapping owned by the dual-arm assembly, not the component interface."""
+"""MCAP capture mapping owned by the dual-arm robot."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ import numpy as np
 from collector.mcap_collector import ActMcapCollector
 from streams.recording import MultiStreamRecorder
 
-from robot.piper_component import PiperArmComponent
+from robot.controller.piper_arm_controller import PiperArmController
 
 if TYPE_CHECKING:
     from robot.dual_arm_teleop import DualArmTeleopRobot
@@ -47,12 +47,10 @@ class DualArmMcapCapture:
             raise ValueError("dual-arm capture requires arm/left and arm/right followers")
         self.arms = ("arm/left", "arm/right")
         for name in self.arms:
-            if not isinstance(robot.controllers[name], PiperArmComponent):
+            if not isinstance(robot.controllers[name], PiperArmController):
                 raise ValueError(f"capture follower {name!r} must be a Piper arm")
         self.cameras = {
-            name: sensor
-            for name, sensor in robot.sensors.items()
-            if any(spec.name == "frame" and "color" in spec.channels for spec in sensor.OBSERVATIONS)
+            name: sensor for name, sensor in robot.sensors.items() if "color" in sensor.STREAMS.get("frame", ())
         }
         if set(self.cameras) != {"camera/head", "camera/left_wrist", "camera/right_wrist"}:
             raise ValueError("dual-arm capture requires head, left_wrist and right_wrist color cameras")
