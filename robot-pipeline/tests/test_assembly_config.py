@@ -59,3 +59,19 @@ def test_dual_piper_example_merges_camera_serials_from_machine_profile():
     assert robot.sensors["camera/head"].serial == "head-1"
     assert robot.manifest()["compositions"][0]["name"] == "teleop"
     assert "recording" not in robot.manifest()
+
+
+def test_dual_piper_model_owns_capture_mapping(tmp_path):
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "dual_piper_assembly.yml"
+    model_config = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
+    model = deep_merge(
+        model_config,
+        {"sensors": {name: {"serial": name} for name in model_config["sensors"]}},
+    )
+    robot = build_robot(
+        model,
+        collector={"type": "act_mcap", "save_dir": str(tmp_path)},
+        control_hz=30,
+    )
+    assert robot.capture is not None
+    assert robot.manifest()["capture"] is True

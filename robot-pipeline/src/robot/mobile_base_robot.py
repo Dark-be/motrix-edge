@@ -20,7 +20,9 @@ from robot.controller.water_base_controller import WaterBaseController
 
 
 class MobileBaseRobot(BaseRobot):
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
+        if collector is not None:
+            raise ValueError("mobile navigation is not recorded")
         super().__init__(
             config["name"],
             controllers={"base": WaterBaseController("base", config["controllers"]["base"])},

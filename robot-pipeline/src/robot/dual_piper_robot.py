@@ -16,13 +16,16 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.piper_arm_controller import PiperArmController
+from robot.dual_arm_capture import DualArmMcapCapture
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 from robot.teleop_robot import TeleopRobot
 
 
 class DualPiperRobot(TeleopRobot):
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
         controllers = {name: PiperArmController(name, settings) for name, settings in config["controllers"].items()}
         sensors = {name: RealsenseCameraSensor(name, settings) for name, settings in config.get("sensors", {}).items()}
         super().__init__(config["name"], config["teleop"], controllers=controllers, sensors=sensors)
         self.validate_composition()
+        if collector is not None:
+            self.capture = DualArmMcapCapture(self, collector, state_hz=control_hz, robot_type="dual_piper")

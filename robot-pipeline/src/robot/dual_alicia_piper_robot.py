@@ -17,13 +17,14 @@ from typing import Any
 
 from robot.controller.alicia_leader_controller import AliciaLeaderController
 from robot.controller.piper_arm_controller import PiperArmController
+from robot.dual_arm_capture import DualArmMcapCapture
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 from robot.teleop_robot import TeleopRobot
 
 
 class DualAliciaPiperRobot(TeleopRobot):
-    def __init__(self, config: dict[str, Any]):
+    def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
         controllers = {
             name: (AliciaLeaderController if name.startswith("master/") else PiperArmController)(name, settings)
             for name, settings in config["controllers"].items()
@@ -34,3 +35,5 @@ class DualAliciaPiperRobot(TeleopRobot):
         }
         super().__init__(config["name"], config["teleop"], controllers=controllers, sensors=sensors)
         self.validate_composition()
+        if collector is not None:
+            self.capture = DualArmMcapCapture(self, collector, state_hz=control_hz, robot_type="dual_alicia_piper")

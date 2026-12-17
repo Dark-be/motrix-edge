@@ -26,10 +26,10 @@ ROBOT_MODELS = {
 }
 
 
-def build_robot(config: dict[str, Any]) -> BaseRobot:
+def build_robot(config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0) -> BaseRobot:
     model = config.get("type")
     if model not in ROBOT_MODELS:
         raise ValueError(f"unknown robot model {model!r}; available: {', '.join(ROBOT_MODELS)}")
     module_name, class_name = ROBOT_MODELS[model]
     cls = getattr(importlib.import_module(module_name), class_name)
-    return cls(config)
+    return cls(config, collector=collector, control_hz=control_hz)
