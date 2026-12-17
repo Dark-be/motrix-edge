@@ -26,7 +26,7 @@ from robot.controller.piper_mit_profiles import resolve_mit_profiles
 class PiperArmController(Controller):
     KIND = "arm"
     REQUIRES_TICK = True
-    OBSERVATIONS = ("joint", "gripper", "pose")
+    OBSERVATIONS = ("joint", "gripper", "pose", "control", "motor_telemetry")
     FRAMES = {"pose": "arm_base"}
     OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta")
 
@@ -115,6 +115,19 @@ class PiperArmController(Controller):
             return value
         if observation == "pose":
             return self._vector(self.driver.joint_to_pose(self.read("joint")), 6, "pose observation")
+        if observation == "control":
+            return self.driver.control_detail
+        if observation == "motor_telemetry":
+            snapshot = self.driver.get_motor_telemetry_snapshot()
+            if snapshot is None:
+                return None
+            tau_ff = self.driver.last_tau_ff if self.driver.tau_ff_valid else None
+            return {
+                "position": snapshot.q.tolist(),
+                "velocity": snapshot.vel.tolist(),
+                "torque": snapshot.tau.tolist(),
+                "tau_ff": None if tau_ff is None else tau_ff.tolist(),
+            }
         raise ValueError(f"unknown observation {observation!r}")
 
     def execute(self, operation: str, target: Any) -> dict[str, str]:

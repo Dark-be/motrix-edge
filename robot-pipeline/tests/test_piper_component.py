@@ -1,5 +1,7 @@
 """Per-controller Piper settings and command behavior without hardware access."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from robot.base_robot import BaseRobot
@@ -149,3 +151,19 @@ def test_delta_targets_use_pending_target_and_firmware_reaches_driver():
     arm.tick(0.01)
     assert driver.commands[-1] == pytest.approx([0.4] * 6)
     arm.disconnect()
+
+
+def test_controller_exposes_control_and_motor_telemetry():
+    driver = Driver()
+    driver.control_detail = {"mode": "mit+gravity"}
+    driver.get_motor_telemetry_snapshot = lambda: SimpleNamespace(q=np.zeros(6), vel=np.ones(6), tau=np.full(6, 2.0))
+    driver.last_tau_ff = np.full(6, 0.5)
+    driver.tau_ff_valid = True
+    arm = PiperArmController("arm", config(1.0), driver=driver)
+    assert arm.read("control") == {"mode": "mit+gravity"}
+    assert arm.read("motor_telemetry") == {
+        "position": [0.0] * 6,
+        "velocity": [1.0] * 6,
+        "torque": [2.0] * 6,
+        "tau_ff": [0.5] * 6,
+    }
