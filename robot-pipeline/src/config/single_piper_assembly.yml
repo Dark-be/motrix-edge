@@ -26,3 +26,6 @@ robot:
     read_hz: 30
 runtime:
   control_hz: 30
+collector:
+  type: act_mcap
+  save_dir: ./data/single_piper

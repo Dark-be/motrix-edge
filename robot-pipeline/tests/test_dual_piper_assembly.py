@@ -9,8 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
 from robot.controller.piper_arm_controller import PiperArmController
-from robot.dual_arm_capture import DualArmMcapCapture
 from robot.sensor.sensor import Sensor
+from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
 from server.assembly_server import create_assembly_app
 
@@ -150,7 +150,7 @@ def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
     robot, _ = build()
     for name in ("camera/head", "camera/left_wrist", "camera/right_wrist"):
         robot.sensors.__setitem__(name, Camera())
-    robot.capture = DualArmMcapCapture(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
+    robot.capture = TeleopMcapCapture(robot, {"type": "act_mcap", "save_dir": str(tmp_path)})
     with TestClient(create_assembly_app(robot)) as http:
         assert http.post("/v2/discover").json()["capture"] is True
         assert http.post("/v1/capture/sync", json={"meta": {"operator": "tester"}}).status_code == 200
@@ -184,3 +184,31 @@ def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
         "observations/images/cam_left_wrist",
         "observations/images/cam_right_wrist",
     }
+
+
+def test_single_arm_capture_keeps_standard_state_and_action_topics(tmp_path):
+    leader = PiperArmController(
+        "master",
+        {"port": "can0", "role": "leader", "control": {"max_joint_speed_rad_s": 1.0}},
+        driver=Driver([0] * 6),
+    )
+    follower = PiperArmController(
+        "arm",
+        {"port": "can1", "control": {"max_joint_speed_rad_s": 1.0}},
+        driver=Driver([0] * 6),
+    )
+    robot = TeleopRobot("single", {"pairs": {"master": "arm"}}, controllers={"master": leader, "arm": follower})
+    robot.capture = TeleopMcapCapture(robot, {"type": "act_mcap", "save_dir": str(tmp_path)}, robot_type="single_piper")
+    with TestClient(create_assembly_app(robot)) as http:
+        assert http.post("/v1/capture/start").status_code == 200
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if http.get("/v1/capture/status").json()["recording"]["accepted"].get("state", 0):
+                break
+            time.sleep(0.01)
+        assert http.post("/v1/capture/end").status_code == 200
+    paths = list(tmp_path.glob("*.mcap"))
+    assert len(paths) == 1
+    assert {message.channel.topic for message in read_ros2_messages(paths[0])} == {"observations/qpos", "action"}
+    metadata = json.loads(paths[0].with_suffix(".json").read_text(encoding="utf-8"))
+    assert len(metadata["vector_layout"]["dims"]) == 7

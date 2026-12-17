@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""MCAP capture mapping owned by the dual-arm robot."""
+"""ACT MCAP mapping selected by each teleoperation robot model."""
 
 from __future__ import annotations
 
@@ -31,27 +31,23 @@ if TYPE_CHECKING:
     from robot.teleop_robot import TeleopRobot
 
 
-class DualArmMcapCapture:
-    """Sample follower arms and color cameras into the existing ACT MCAP contract."""
+class TeleopMcapCapture:
+    """Sample configured follower arms and color cameras into ACT MCAP."""
 
     def __init__(self, robot: TeleopRobot, config: dict, *, state_hz: float = 100.0, robot_type: str = "dual_piper"):
         if not isinstance(config, dict) or config.get("type", "act_mcap") != "act_mcap":
-            raise ValueError("dual-arm capture requires an act_mcap collector config")
+            raise ValueError("teleop capture requires an act_mcap collector config")
         if not math.isfinite(state_hz) or state_hz <= 0:
             raise ValueError("capture state_hz must be positive and finite")
         self.robot = robot
         self.state_hz = state_hz
-        if set(robot.pairs.values()) != {"arm/left", "arm/right"}:
-            raise ValueError("dual-arm capture requires arm/left and arm/right followers")
-        self.arms = ("arm/left", "arm/right")
+        self.arms = tuple(robot.pairs.values())
         for name in self.arms:
             if not isinstance(robot.controllers[name], PiperArmController):
                 raise ValueError(f"capture follower {name!r} must be a Piper arm")
         self.cameras = {
             name: sensor for name, sensor in robot.sensors.items() if "color" in sensor.STREAMS.get("frame", ())
         }
-        if set(self.cameras) != {"camera/head", "camera/left_wrist", "camera/right_wrist"}:
-            raise ValueError("dual-arm capture requires head, left_wrist and right_wrist color cameras")
         if any(not name.startswith("camera/") or name.count("/") != 1 for name in self.cameras):
             raise ValueError("capture camera names must have the form camera/<name>")
         collector = ActMcapCollector(config)

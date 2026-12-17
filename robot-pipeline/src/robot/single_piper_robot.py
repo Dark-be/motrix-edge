@@ -16,13 +16,14 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.piper_arm_controller import PiperArmController
+from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
 
 
 class SinglePiperRobot(TeleopRobot):
     def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
-        if collector is not None:
-            raise ValueError("single Piper capture is not configured")
         controllers = {name: PiperArmController(name, settings) for name, settings in config["controllers"].items()}
         super().__init__(config["name"], config["teleop"], controllers=controllers)
         self.validate_composition()
+        if collector is not None:
+            self.capture = TeleopMcapCapture(self, collector, state_hz=control_hz, robot_type="single_piper")

@@ -16,8 +16,8 @@ from __future__ import annotations
 from typing import Any
 
 from robot.controller.piper_arm_controller import PiperArmController
-from robot.dual_arm_capture import DualArmMcapCapture
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
+from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
 
 
@@ -28,4 +28,4 @@ class DualPiperRobot(TeleopRobot):
         super().__init__(config["name"], config["teleop"], controllers=controllers, sensors=sensors)
         self.validate_composition()
         if collector is not None:
-            self.capture = DualArmMcapCapture(self, collector, state_hz=control_hz, robot_type="dual_piper")
+            self.capture = TeleopMcapCapture(self, collector, state_hz=control_hz, robot_type="dual_piper")
