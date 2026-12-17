@@ -52,7 +52,7 @@
 | ---------------- | ----------------------------------------------- | ------------------------------------------------------------ |
 | `__main__.py`    | CLI 入口（run / adapters / version）            | [配置与命令行](./motrix_edge_config.md)                      |
 | `node.py`        | EdgeNode 生命周期状态机、命令分发、周期任务     | [节点生命周期（node）](./motrix_edge_node.md)                |
-| `adapter/`       | RobotAdapter HAL、discover、工厂、HTTP/SHM 契约 | [机器人适配器（adapter）](./motrix_edge_adapter.md)          |
+| `adapter/`       | 装配式机器人发现、HTTP 组件命令与观测转发 | [机器人适配器（adapter）](./motrix_edge_adapter.md)          |
 | `session/`       | 任务会话（Capture / Infer）与工厂               | [会话（session）](./motrix_edge_session.md)                  |
 | `capture_files/` | 本地采集文件扫描与打包                          | [本地采集文件目录](./motrix_edge_capture_files.md)           |
 | `policy/`        | 推理策略客户端（openpi 等，只取推理结果）       | [推理策略客户端（policy）](./motrix_edge_policy.md)          |

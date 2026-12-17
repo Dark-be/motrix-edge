@@ -71,8 +71,10 @@ def test_batch_preflights_and_reports_partial_submission():
     base = Busy()
     robot = BaseRobot("mobile", controllers={"base": base})
     robot.connect()
+
     def command(value):
         return {"component": "base", "operation": "navigate_to_pose", "target": value}
+
     with pytest.raises(ValueError, match="unsupported operation"):
         robot.execute_many([command(1), {"component": "base", "operation": "missing", "target": None}])
     assert base.events == ["connect"]

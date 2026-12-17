@@ -12,19 +12,10 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""adapter 包 —— Robot Adapter（硬件抽象层）：discover 驱动 + entry point 发现。
+"""Discover assembled robots and route component commands through HTTP.
 
-**发现 + 实例化一步完成**：Edge 配置不声明 adapter 身份（id / name / type），只配置
-「在哪里找」（``adapter`` 段 host/port）；``discover_adapter(host, port)`` 向固定端口
-发 ``POST /v1/discover`` 主动寻找机器人进程（响应含身份 id / name / type 与**进程自报的
-连接参数** endpoint / shm_name），找到则
-按 ``type`` 经 **Python entry points**（``motrix_edge.adapters``，名 = adapter 类型）
-懒加载并实例化——解析出的 ``name`` / ``endpoint`` / ``shm_name`` 传入构造函数（缺省回退
-类常量），能力由 adapter **内部类常量**定义。node 只解析 host/port 并调用，不接触
-``DiscoveredRobot`` / ``get_adapter``。
-
-本包不内置任何具体机器人实现；具体机器人由外部 SDK / 包实现 RobotAdapter 并按同一机制
-注册接入（adapter 只负责把 Edge 指令转发给进程、读取进程观测）。
+The active discovery path is ``POST /v2/discover``. Robot models and device-specific
+operations live in robot-pipeline; Edge only needs the returned component names.
 """
 
 from importlib.metadata import entry_points

@@ -9,7 +9,7 @@
 - 单臂、轮式底盘、双臂及其组合使用同一种机器人底座；底座不预设关节、相机或导航。
 - 设备配置与能力在对应控制器或传感器内定义，不另设 `Component` 包装层或空的机器人继承层。
 - 机型直接持有两个字典，按名称索引设备；跨设备逻辑和采集映射属于机型。
-- 采集机型继续生成既有 ACT MCAP 话题及 JSON 元信息；导航不自动参与采集。
+- 采集机型继续生成既有 ACT MCAP 话题及 JSON 元信息；导航不自动参与采集。单臂和双臂遥操机型各自选择录制映射。
 
 ## 结构
 
@@ -19,7 +19,7 @@ BaseRobot
 ├── controllers["base"]     → WaterBaseController → WaterNavigation (厂商导航)
 └── sensors["camera/head"] → RealsenseCameraSensor → RealsenseSensor (采样驱动)
 
-DualPiperRobot / DualAliciaPiperRobot (TeleopRobot)
+DualPiperRobot / DualAliciaPiperRobot / SinglePiperRobot (TeleopRobot)
 ├── controllers / sensors: 在机型构造函数中直接装配
 ├── teleop: 主臂状态映射到从臂目标
 └── capture: 机型专属的标准 MCAP 数据映射
@@ -40,7 +40,7 @@ JSON 观测按名称读取，图像通过独立二进制流读取。发现结果
 
 ## 配置与录制
 
-机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出连接、控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。双臂机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。服务器只有装配式契约入口，不再分流到旧 `ArmRobot`/`BaseEnv` 运行模式。
+机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出连接、控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。录制机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。服务器只有装配式契约入口，不再分流到旧 `ArmRobot`/`BaseEnv` 运行模式。
 
 ## 验收边界
 
