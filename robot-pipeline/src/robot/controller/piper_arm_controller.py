@@ -28,12 +28,12 @@ class PiperArmController(Controller):
     REQUIRES_TICK = True
     OBSERVATIONS = ("joint", "gripper", "pose")
     FRAMES = {"pose": "arm_base"}
-    OPERATIONS = ("joint_target", "gripper_target", "pose_target")
+    OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta")
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict):
             raise ValueError(f"controller {name!r} config must be a mapping")
-        unknown = set(config) - {"driver", "port", "role", "control"}
+        unknown = set(config) - {"driver", "port", "role", "firmware", "control"}
         if unknown:
             raise ValueError(f"controller {name!r} has unknown keys {sorted(unknown)}")
         self.name = name
@@ -41,6 +41,7 @@ class PiperArmController(Controller):
         if not isinstance(self.port, str) or not self.port.strip():
             raise ValueError(f"controller {name!r} requires a nonempty port")
         self.role = config.get("role", "follower")
+        self.firmware = config.get("firmware", "v188")
         if self.role not in {"leader", "follower", "observer"}:
             raise ValueError(f"controller {name!r} has invalid role {self.role!r}")
         control = config.get("control", {})
@@ -81,6 +82,7 @@ class PiperArmController(Controller):
         self.driver.connect(
             port=self.port,
             role=self.role,
+            firmware=self.firmware,
             ctrl_mode=self.mode,
             mit_profile=self.mit_profile,
             gravity=self.gravity,
@@ -118,9 +120,17 @@ class PiperArmController(Controller):
     def execute(self, operation: str, target: Any) -> dict[str, str]:
         if operation == "joint_target":
             self._target_joint = self._vector(target, 6, "joint target")
-        elif operation == "pose_target":
+        elif operation == "joint_delta":
+            current = self._target_joint if self._target_joint is not None else self.read("joint")
+            self._target_joint = current + self._vector(target, 6, "joint delta")
+        elif operation in {"pose_target", "pose_delta"}:
             pose = self._vector(target, 6, "pose target")
             seed = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
+            if operation == "pose_delta":
+                base_joint = self._target_joint if self._target_joint is not None else seed
+                pose += self._vector(self.driver.joint_to_pose(base_joint), 6, "target pose")
+                pose[3:] = (pose[3:] + np.pi) % (2 * np.pi) - np.pi
+                seed = base_joint
             result = self.driver.pose_to_joint(pose, seed=seed, **self.ik_config)
             if not result.ok or result.q is None:
                 raise ValueError(f"IK failed: {result.describe()}")

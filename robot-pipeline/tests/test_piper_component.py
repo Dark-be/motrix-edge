@@ -117,7 +117,13 @@ def test_arm_manifest_lists_operations_and_observations():
     robot = BaseRobot("single")
     robot.controllers.__setitem__("arm/left", PiperArmController("arm/left", config(1.0), driver=Driver()))
     manifest = robot.manifest()["components"]["arm/left"]
-    assert {item["name"] for item in manifest["operations"]} == {"joint_target", "gripper_target", "pose_target"}
+    assert {item["name"] for item in manifest["operations"]} == {
+        "joint_target",
+        "joint_delta",
+        "gripper_target",
+        "pose_target",
+        "pose_delta",
+    }
     observations = {item["name"]: item for item in manifest["observations"]}
     assert observations["pose"]["frame_id"] == "arm_base"
 
@@ -126,3 +132,20 @@ def test_arm_manifest_lists_operations_and_observations():
 def test_unsafe_speed_is_rejected(speed):
     with pytest.raises(ValueError, match="max_joint_speed_rad_s"):
         PiperArmController("arm/left", config(speed), driver=Driver())
+
+
+def test_delta_targets_use_pending_target_and_firmware_reaches_driver():
+    driver = Driver()
+    settings = config(100.0)
+    settings["firmware"] = "v189"
+    arm = PiperArmController("arm", settings, driver=driver)
+    arm.connect()
+    assert driver.connect_args["firmware"] == "v189"
+    arm.execute("joint_target", [0.2] * 6)
+    arm.execute("joint_delta", [0.1] * 6)
+    arm.tick(0.01)
+    assert driver.commands[-1] == pytest.approx([0.3] * 6)
+    arm.execute("pose_delta", [0.1] * 6)
+    arm.tick(0.01)
+    assert driver.commands[-1] == pytest.approx([0.4] * 6)
+    arm.disconnect()
