@@ -14,6 +14,10 @@
 
 """robot-pipeline 日志级别、文件日志开关与 uvicorn 配置测试。"""
 
+import sys
+from types import SimpleNamespace
+
+import pytest
 from utils import data_handler
 from utils.logging import uvicorn_log_config
 from uvicorn.config import LOGGING_CONFIG
@@ -63,3 +67,23 @@ def test_uvicorn_log_config_file_enabled():
     assert cfg["loggers"]["uvicorn"]["handlers"] == ["default", "file"]
     assert cfg["handlers"]["file"]["filename"] == "/tmp/uvicorn.log"
     assert cfg["handlers"]["file"]["class"] == "logging.handlers.RotatingFileHandler"
+
+
+@pytest.mark.parametrize("file_enabled", [False, True])
+def test_robot_server_uses_access_log_config(monkeypatch, tmp_path, file_enabled):
+    from server import robot_server
+
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
+    monkeypatch.setenv("MOTRIX_EDGE_LOG_FILE", "1" if file_enabled else "0")
+    monkeypatch.setattr(sys, "argv", ["robot_server.py", "--config", "test_robot_assembly"])
+    monkeypatch.setattr(
+        robot_server, "build_app", lambda *_: SimpleNamespace(state=SimpleNamespace(host="127.0.0.1", port=8090))
+    )
+    called = []
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: called.append(kwargs))
+
+    robot_server.main()
+
+    log_config = called[0]["log_config"]
+    assert log_config["loggers"]["uvicorn.access"]["handlers"] == (["file"] if file_enabled else ["null"])
+    assert (tmp_path / "logs").exists() is file_enabled

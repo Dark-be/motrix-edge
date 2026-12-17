@@ -29,6 +29,8 @@ uv run python src/server/robot_server.py --config mobile_base_assembly --machine
 
 必须显式选择机型；交互终端可直接运行 `bash scripts/start.sh` 从菜单选择。服务器和 Edge 使用相同主机与端口配置。`MOTRIX_ROBOT_PIPELINE_CFG` 可设置默认机型，`MOTRIX_ROBOT_PIPELINE_MACHINE` 可设置机器档案。
 
+默认不输出逐请求的 Uvicorn access 日志（包括高频 `/v2/health` 探测），启动与错误日志仍显示在终端。设置 `MOTRIX_EDGE_LOG_FILE=1` 后，access 日志写入运行目录的 `logs/uvicorn.log`，不会刷终端。
+
 ## 操作与观测
 
 Edge 从 `/v2/discover` 获取组件名称和操作名，通过 `/v2/commands` 发送 `{component, operation, target}`，通过 `/v2/commands/batch` 依次发送多个目标。`/v2/observations` 返回 JSON 状态，`/v2/streams` 返回相机二进制帧。批量提交不是硬件原子事务；失败响应指出已接受项和失败项。

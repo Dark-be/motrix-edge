@@ -16,10 +16,11 @@ import argparse
 import os
 import threading
 
-from config import ENV_CONFIG_NAME, config_source, load_config_resolved
+from config import ENV_CONFIG_NAME, config_source, get_log_dir, load_config_resolved
 from robot import build_robot
 from server.assembly_server import create_assembly_app
-from utils.data_handler import debug_print, set_log_level
+from utils.data_handler import debug_print, file_log_enabled, set_log_level
+from utils.logging import uvicorn_log_config
 
 _APP_LOCK = threading.Lock()
 
@@ -62,7 +63,16 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=None)
     args = parser.parse_args()
     app = build_app(args.config, args.machine)
-    uvicorn.run(app, host=args.host or app.state.host, port=args.port or app.state.port)
+    log_dir = get_log_dir()
+    file_enabled = file_log_enabled()
+    if file_enabled:
+        os.makedirs(log_dir, exist_ok=True)
+    uvicorn.run(
+        app,
+        host=args.host or app.state.host,
+        port=args.port or app.state.port,
+        log_config=uvicorn_log_config(os.path.join(log_dir, "uvicorn.log"), file_enabled=file_enabled),
+    )
 
 
 if __name__ == "__main__":
