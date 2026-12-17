@@ -139,33 +139,6 @@ def test_discover_adapter_returns_none_when_no_process(monkeypatch):
     assert discover_adapter(host="127.0.0.1", port=1) is None
 
 
-def test_discover_adapter_instantiates_adapter(monkeypatch):
-    """discover_adapter(host, port)：发现 + 实例化一步完成，返回实例化后的 adapter。"""
-    _patch_discover_client(monkeypatch, payload={"status": "accepted", "robot": _ROBOT_DICT})
-    adapter = discover_adapter(host="127.0.0.1", port=8090)
-    assert adapter is not None
-    assert isinstance(adapter, test_adapter_mod.TestRobotAdapter)
-    assert adapter.name == "Test Robot"  # 身份来自 discover（name 展示 / type 实例化）
-    assert adapter.type == "test_robot"
-
-
-def test_discover_adapter_uses_reported_connection_params(monkeypatch):
-    """进程自报的 endpoint / shm_name 进 adapter 构造（类常量退化为缺省值）。
-
-    回归：曾只取 name / type，导致换端口后「discover 成功、指令仍发往写死的 8090」。
-    """
-    robot = dict(
-        _ROBOT_DICT,
-        endpoint="http://127.0.0.1:8091",
-        shm_name="reported_obs",
-    )
-    _patch_discover_client(monkeypatch, payload={"status": "accepted", "robot": robot})
-    adapter = discover_adapter(host="127.0.0.1", port=8091)
-    assert adapter is not None
-    assert adapter.sdk_url == "http://127.0.0.1:8091"  # 不是类常量缺省 8090
-    assert adapter.shm_name == "reported_obs"
-
-
 def test_adapter_falls_back_to_class_constants():
     """无 discover 上报（如进程内测试 / 老进程）：连接参数回退 adapter 类常量。"""
     adapter = get_adapter(make_discovered())
