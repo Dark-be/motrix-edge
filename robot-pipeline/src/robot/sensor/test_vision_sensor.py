@@ -4,63 +4,76 @@
 # This software contains code, techniques and know-how which is confidential and proprietary to
 # Motphys.
 #
-# Product and Trade Secret source code contains trade secrets of Motphys.
-#
 # Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
 #
 # This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
+"""Offline RGB camera with optional aligned depth stream."""
+
+from __future__ import annotations
+
+from typing import Any
+
 import cv2
 import numpy as np
-from utils.data_handler import debug_print
 
 from .sensor import Sensor
 
 
 class TestVisionSensor(Sensor):
-    def __init__(self, name="test_vision_sensor"):
+    KIND = "camera"
+
+    def __init__(self, name: str, config: dict[str, Any]):
         super().__init__(name)
-        self.timestep = 0
-        self.width = 640
-        self.height = 480
-        self.is_jpeg = True
+        stream = config["stream"]
+        self.width = int(stream["width"])
+        self.height = int(stream["height"])
+        self.fps = float(stream["fps"])
+        if self.width <= 0 or self.height <= 0 or self.fps <= 0:
+            raise ValueError("camera width, height and fps must be positive")
+        self.seed = int(config.get("seed", 0))
+        self.enable_depth = bool(stream.get("depth", False))
+        self.STREAMS = {"frame": ("color", "depth") if self.enable_depth else ("color",)}
+        self._frame = 0
+        self._x = np.arange(self.width, dtype=np.uint16)[None, :]
+        self._y = np.arange(self.height, dtype=np.uint16)[:, None]
 
-    def connect(self, is_jpeg=True, seed=0):
-        self.is_jpeg = is_jpeg
-        self.seed = seed
+    def connect(self) -> None:
+        self._frame = 0
 
-    def get_information(self):
-        """读取完整观测（color），不做 collect_info 过滤。"""
-        image = self._new_frame()
+    def disconnect(self) -> None:
+        pass
 
-        self.timestep += 1  # 每帧增加
-        t = self.timestep * 0.05
-        img = np.zeros((self.height, self.width, 3), dtype=np.uint8)
+    def read(self, observation: str) -> dict[str, Any]:
+        if observation != "frame":
+            raise ValueError(f"unknown observation {observation!r}")
+        self._frame += 1
+        phase = self._frame * 3 + self.seed * 71
+        color = np.empty((self.height, self.width, 3), dtype=np.uint8)
+        color[:, :, 0] = (self._x + phase) % 256
+        color[:, :, 1] = (self._y + self.seed * 53) % 256
+        color[:, :, 2] = (self._x // 2 + self._y // 2 + phase) % 256
+        frame = self._new_frame()
+        frame["color"] = color
+        if self.enable_depth:
+            frame["depth"] = np.broadcast_to(1000 + self._x, (self.height, self.width)).copy()
+        return frame
 
-        for x in range(self.width):
-            # 开始是红色，随着时间变化，颜色在红、绿、蓝之间循环
-            # 红色通道：正弦变化
-            r = int(128 + 127 * np.cos(t + x * 0.02 + self.seed * 3.14))
-            # 绿色通道：余弦变化（偏移）
-            g = int(128 + 127 * np.cos(t + 3.14 + x * 0.02 + self.seed * 3.14))
-            # 蓝色通道：另一个相位
-            # b = int(128 + 127 * np.cos(t + 3.14 + x * 0.02))
-            b = 0
-
-            img[:, x, 0] = r
-            img[:, x, 1] = g
-            img[:, x, 2] = b
-        if self.is_jpeg:
-            # 生成随机 JPEG 图像
-            img = img[:, :, [2, 1, 0]]  # 转换为 BGR 格式，cv2 使用 BGR，而不是 RGB
-            _, jpeg_image = cv2.imencode(".jpg", img)
-            image["color"] = jpeg_image
+    def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if channel not in self.STREAMS.get(observation, ()):
+            raise ValueError(f"unknown camera stream {observation!r}/{channel!r}")
+        frame = self.read("frame")
+        if channel == "color":
+            ok, encoded = cv2.imencode(".jpg", cv2.cvtColor(frame["color"], cv2.COLOR_RGB2BGR))
+            mime = "image/jpeg"
         else:
-            image["color"] = img
-
-        return image
-
-    def disconnect(self):
-        debug_print(self.name, "disconnect success", "INFO")
+            ok, encoded = cv2.imencode(".png", frame["depth"])
+            mime = "image/png"
+        if not ok:
+            raise RuntimeError(f"virtual camera {channel} encoding failed")
+        headers = {"X-Timestamp-Ns": str(frame["timestamp_ns"])}
+        if channel == "depth":
+            headers.update({"X-Depth-Alignment": "aligned_to_color", "X-Depth-Encoding": "16UC1"})
+        return encoded.tobytes(), mime, headers
