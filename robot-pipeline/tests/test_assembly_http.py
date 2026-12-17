@@ -111,7 +111,7 @@ def test_main_robot_server_selects_assembly_runtime(tmp_path, monkeypatch):
         yaml.safe_dump(
             {
                 "robot": {
-                    "type": "robot",
+                    "type": "rm_mobile",
                     "name": "mobile",
                     "controllers": {"base": {"driver": "water", "host": "192.0.2.1", "port": 31001}},
                 },

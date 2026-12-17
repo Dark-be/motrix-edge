@@ -28,15 +28,13 @@ from streams.recording import MultiStreamRecorder
 from robot.controller.piper_arm_controller import PiperArmController
 
 if TYPE_CHECKING:
-    from robot.dual_arm_teleop import DualArmTeleopRobot
+    from robot.dual_arm_teleop import TeleopRobot
 
 
 class DualArmMcapCapture:
     """Sample follower arms and color cameras into the existing ACT MCAP contract."""
 
-    def __init__(
-        self, robot: DualArmTeleopRobot, config: dict, *, state_hz: float = 100.0, robot_type: str = "dual_arm_teleop"
-    ):
+    def __init__(self, robot: TeleopRobot, config: dict, *, state_hz: float = 100.0, robot_type: str = "dual_piper"):
         if not isinstance(config, dict) or config.get("type", "act_mcap") != "act_mcap":
             raise ValueError("dual-arm capture requires an act_mcap collector config")
         if not math.isfinite(state_hz) or state_hz <= 0:

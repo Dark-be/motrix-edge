@@ -10,7 +10,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""Dual Piper owns its leader to follower teleoperation composition."""
+"""Shared leader-to-follower teleoperation for concrete robot models."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import numpy as np
 from robot.base_robot import BaseRobot
 
 
-class DualArmTeleopRobot(BaseRobot):
+class TeleopRobot(BaseRobot):
     OPERATIONS = ("teleop",)
 
     def __init__(self, name: str, teleop: dict[str, Any], *, controllers=None, sensors=None):
@@ -30,8 +30,8 @@ class DualArmTeleopRobot(BaseRobot):
         if not isinstance(teleop, dict) or set(teleop) - {"pairs", "joint_offsets", "read_hz"}:
             raise ValueError("robot.teleop has invalid config")
         pairs = teleop.get("pairs")
-        if not isinstance(pairs, dict) or len(pairs) != 2 or len(set(pairs.values())) != 2:
-            raise ValueError("robot.teleop.pairs must map two distinct masters to two distinct followers")
+        if not isinstance(pairs, dict) or not pairs or len(set(pairs.values())) != len(pairs):
+            raise ValueError("robot.teleop.pairs must map masters to distinct followers")
         self.pairs = dict(pairs)
         raw_offsets = teleop.get("joint_offsets", {})
         if not isinstance(raw_offsets, dict) or set(raw_offsets) - set(pairs.values()):

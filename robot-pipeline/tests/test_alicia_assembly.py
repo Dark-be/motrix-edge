@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import yaml
 from config import deep_merge
+from robot import build_robot
 from robot.controller.alicia_leader_controller import AliciaLeaderController
-from robot.robot_factory import build_robot
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 
 

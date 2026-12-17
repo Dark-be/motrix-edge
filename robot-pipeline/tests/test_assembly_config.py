@@ -5,46 +5,41 @@ from pathlib import Path
 import pytest
 import yaml
 from config import deep_merge
-from robot.robot_factory import build_robot
+from robot import build_robot
 
 
 def model():
     return {
-        "name": "dual",
+        "type": "single_piper",
+        "name": "single",
         "controllers": {
-            "arm/left": {
+            "master": {
+                "driver": "piper",
+                "port": "can_master",
+                "role": "leader",
+                "control": {"mode": "mit", "max_joint_speed_rad_s": 1.0},
+            },
+            "arm": {
                 "driver": "piper",
                 "port": "can_left",
                 "control": {"mode": "mit", "max_joint_speed_rad_s": 1.0},
             },
-            "arm/right": {
-                "driver": "piper",
-                "port": "can_right",
-                "control": {"mode": "mit", "max_joint_speed_rad_s": 2.0},
-            },
         },
+        "teleop": {"pairs": {"master": "arm"}},
     }
 
 
 def test_machine_profile_fills_one_controller_port():
-    merged = deep_merge(model(), {"controllers": {"arm/left": {"port": "can_lab_left"}}})
-
-    from robot.controller.controller import Controller
-
-    class Builder(Controller):
-        def __init__(self, name, config):
-            self.config = config
-
-    robot = build_robot(merged, factories={"piper": Builder})
-    assert robot.controllers["arm/left"].config["port"] == "can_lab_left"
-    assert robot.controllers["arm/right"].config["port"] == "can_right"
-    assert robot.controllers["arm/left"].config["control"]["max_joint_speed_rad_s"] == 1.0
-    assert robot.controllers["arm/right"].config["control"]["max_joint_speed_rad_s"] == 2.0
+    merged = deep_merge(model(), {"controllers": {"arm": {"port": "can_lab_left"}}})
+    robot = build_robot(merged)
+    assert robot.controllers["arm"].port == "can_lab_left"
+    assert robot.controllers["master"].port == "can_master"
+    assert robot.controllers["arm"].max_joint_speed_rad_s == 1.0
 
 
 def test_default_factory_rejects_missing_port_before_hardware_import():
     config = model()
-    config["controllers"]["arm/left"]["port"] = ""
+    config["controllers"]["arm"]["port"] = ""
     with pytest.raises(ValueError, match="requires a nonempty port"):
         build_robot(config)
 

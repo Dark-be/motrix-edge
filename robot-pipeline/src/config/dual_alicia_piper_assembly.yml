@@ -4,7 +4,7 @@ server:
   host: 0.0.0.0
   port: 8090
 robot:
-  type: dual_arm_teleop
+  type: dual_alicia_piper
   name: dual_alicia_piper
   controllers:
     master/left: { driver: alicia_leader, port: "", read_hz: 30 }

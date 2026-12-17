@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from mcap_ros2.reader import read_ros2_messages
 from robot.controller.piper_arm_controller import PiperArmController
 from robot.dual_arm_capture import DualArmMcapCapture
-from robot.robot_factory import build_robot
+from robot.dual_arm_teleop import TeleopRobot
 from robot.sensor.sensor import Sensor
 from server.assembly_server import create_assembly_app
 
@@ -78,7 +78,7 @@ def config():
             "control": {"mode": "mit", "max_joint_speed_rad_s": 100.0},
         }
     return {
-        "type": "dual_arm_teleop",
+        "type": "dual_piper",
         "name": "dual",
         "controllers": controllers,
         "teleop": {
@@ -96,9 +96,12 @@ def build():
         "arm/left": Driver([0] * 6),
         "arm/right": Driver([0] * 6),
     }
-    robot = build_robot(
-        config(), factories={"piper": lambda name, section: PiperArmController(name, section, driver=drivers[name])}
-    )
+    model = config()
+    controllers = {
+        name: PiperArmController(name, section, driver=drivers[name]) for name, section in model["controllers"].items()
+    }
+    robot = TeleopRobot(model["name"], model["teleop"], controllers=controllers)
+    robot.validate_composition()
     return robot, drivers
 
 
@@ -132,9 +135,15 @@ def test_missing_follower_rejects_composition_at_build_time():
     model = config()
     del model["controllers"]["arm/right"]
     with pytest.raises(ValueError, match="requires both controllers"):
-        build_robot(
-            model, factories={"piper": lambda name, section: PiperArmController(name, section, driver=Driver([0] * 6))}
+        robot = TeleopRobot(
+            model["name"],
+            model["teleop"],
+            controllers={
+                name: PiperArmController(name, section, driver=Driver([0] * 6))
+                for name, section in model["controllers"].items()
+            },
         )
+        robot.validate_composition()
 
 
 def test_dual_arm_capture_uses_standard_mcap_and_episode_api(tmp_path):
