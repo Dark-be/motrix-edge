@@ -19,12 +19,16 @@ BaseRobot
 ├── controllers["base"]     → WaterBaseController → WaterNavigation (厂商导航)
 └── sensors["camera/head"] → RealsenseCameraSensor → RealsenseSensor (采样驱动)
 
-DualArmTeleopRobot(BaseRobot)
+DualPiperRobot / DualAliciaPiperRobot (TeleopRobot)
+├── controllers / sensors: 在机型构造函数中直接装配
 ├── teleop: 主臂状态映射到从臂目标
 └── capture: 机型专属的标准 MCAP 数据映射
+
+MobileBaseRobot (BaseRobot)
+└── controllers["base"] → WaterBaseController
 ```
 
-`BaseRobot` 只负责字典、连接与断开、具名路由、批量目标提交、控制拍和软停。设备参数、限速、IK、导航和相机流设置由设备类解释。配置工厂只将 driver 名称实例化为设备，将字典交给机型构造函数；它不拥有第二套能力模型。
+`BaseRobot` 只负责字典、连接与断开、具名路由、批量目标提交、控制拍和软停。设备参数、限速、IK、导航和相机流设置由设备类解释。机型类直接选择并实例化设备；工厂只根据 `robot.type` 选择机型，不维护第二份 driver 注册表。遥操作的采样与映射可由单臂和双臂机型共享，但配对拓扑属于具体机型配置。
 
 控制器声明操作与 JSON 观测名，传感器声明 JSON 观测和流通道。这些名称只供进程间路由使用，目标格式由实现代码持有。机器人子类可以声明少量机器人级操作，例如 `teleop`。不提供 `Operation`、`Observation` 或通用 `Component` 对象，也不提供给 LLM 的参数描述 JSON。
 
@@ -36,7 +40,7 @@ JSON 观测按名称读取，图像通过独立二进制流读取。发现结果
 
 ## 配置与录制
 
-机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出 driver、连接和控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。双臂机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。
+机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出连接、控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。双臂机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。服务器只有装配式契约入口，不再分流到旧 `ArmRobot`/`BaseEnv` 运行模式。
 
 ## 验收边界
 
