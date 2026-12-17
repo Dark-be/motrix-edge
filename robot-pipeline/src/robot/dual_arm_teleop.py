@@ -24,17 +24,7 @@ from robot.base_robot import BaseRobot
 
 
 class DualArmTeleopRobot(BaseRobot):
-    COMPOSITIONS = (
-        Operation(
-            "teleop",
-            target_schema={
-                "type": "object",
-                "properties": {"enabled": {"type": "boolean"}, "mode": {"enum": ["absolute", "delta"]}},
-                "required": ["enabled"],
-                "additionalProperties": False,
-            },
-        ),
-    )
+    COMPOSITIONS = (Operation("teleop"),)
 
     def __init__(self, name: str, teleop: dict[str, Any]):
         super().__init__(name)

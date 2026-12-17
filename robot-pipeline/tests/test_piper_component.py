@@ -109,13 +109,11 @@ def test_leader_is_read_only():
     robot.disconnect()
 
 
-def test_arm_manifest_describes_ik_and_target_shapes():
+def test_arm_manifest_lists_operations_and_observations():
     robot = RobotAssembly("single")
     robot.add_controller("arm/left", PiperArmComponent("arm/left", config(1.0), driver=Driver()))
     manifest = robot.manifest()["components"]["arm/left"]
-    operations = {item["name"]: item for item in manifest["operations"]}
-    assert operations["pose_target"]["target_schema"]["maxItems"] == 6
-    assert operations["gripper_target"]["target_schema"]["maximum"] == 1
+    assert {item["name"] for item in manifest["operations"]} == {"joint_target", "gripper_target", "pose_target"}
     observations = {item["name"]: item for item in manifest["observations"]}
     assert observations["pose"]["frame_id"] == "arm_base"
 

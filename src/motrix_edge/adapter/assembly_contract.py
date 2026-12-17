@@ -15,6 +15,7 @@
 PATH_ASSEMBLY_DISCOVER = "/v2/discover"
 PATH_ASSEMBLY_HEALTH = "/v2/health"
 PATH_ASSEMBLY_COMMANDS = "/v2/commands"
+PATH_ASSEMBLY_COMMANDS_BATCH = "/v2/commands/batch"
 PATH_ASSEMBLY_OBSERVATIONS = "/v2/observations"
 PATH_ASSEMBLY_STREAMS = "/v2/streams"
 PATH_ASSEMBLY_STOP = "/v2/stop"

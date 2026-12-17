@@ -32,11 +32,7 @@ class PiperArmComponent(Component):
         Observation("gripper", value_schema=GRIPPER_SCHEMA),
         Observation("pose", frame_id="arm_base", value_schema=POSE_SCHEMA),
     )
-    OPERATIONS = (
-        Operation("joint_target", target_schema=JOINT_SCHEMA),
-        Operation("gripper_target", target_schema=GRIPPER_SCHEMA),
-        Operation("pose_target", target_schema=POSE_SCHEMA),
-    )
+    OPERATIONS = (Operation("joint_target"), Operation("gripper_target"), Operation("pose_target"))
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict):

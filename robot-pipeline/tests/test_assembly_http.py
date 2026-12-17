@@ -75,6 +75,18 @@ def test_base_only_http_discovery_and_navigation():
         assert edge.observe("base", "navigation_status")["goal"] == goal
         assert edge.execute("base", "stop", None) == {"state": "accepted"}
         assert edge.observe("base", "navigation_status")["state"] == "canceled"
+        batch = http.post(
+            "/v2/commands/batch",
+            json={
+                "commands": [
+                    {"component": "base", "operation": "navigate_to_pose", "target": goal},
+                    {"component": "base", "operation": "stop", "target": None},
+                ]
+            },
+        )
+        assert batch.status_code == 200
+        assert batch.json()["state"] == "accepted"
+        assert len(batch.json()["results"]) == 2
     assert not robot.ready
 
 

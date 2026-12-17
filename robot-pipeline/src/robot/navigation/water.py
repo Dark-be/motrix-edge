@@ -240,25 +240,7 @@ class WaterBaseComponent(Component):
     """WATER navigation is a peer controller in a robot assembly."""
 
     KIND = "base"
-    OPERATIONS = (
-        Operation(
-            "navigate_to_pose",
-            target_schema={
-                "type": "object",
-                "properties": {
-                    "map_id": {"type": "string", "minLength": 1},
-                    "floor": {"type": "integer"},
-                    "x": {"type": "number"},
-                    "y": {"type": "number"},
-                    "yaw": {"type": "number", "minimum": -math.pi, "maximum": math.pi},
-                    "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
-                },
-                "required": ["map_id", "floor", "x", "y", "yaw", "timeout_s"],
-                "additionalProperties": False,
-            },
-        ),
-        Operation("stop", target_schema={"type": "null"}),
-    )
+    OPERATIONS = (Operation("navigate_to_pose"), Operation("stop"))
     OBSERVATIONS = (
         Observation("map_pose", frame_id="map"),
         Observation("maps"),

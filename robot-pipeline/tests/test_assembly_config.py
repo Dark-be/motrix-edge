@@ -63,5 +63,4 @@ def test_dual_piper_example_merges_camera_serials_from_machine_profile():
     assert list(robot.controllers) == ["master/left", "master/right", "arm/left", "arm/right"]
     assert robot.sensors["camera/head"].serial == "head-1"
     assert robot.manifest()["compositions"][0]["name"] == "teleop"
-    assert robot.manifest()["compositions"][0]["target_schema"]["required"] == ["enabled"]
     assert "recording" not in robot.manifest()

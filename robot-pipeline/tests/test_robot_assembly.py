@@ -76,6 +76,36 @@ def test_unsupported_operation_is_rejected_before_dispatch():
     robot.disconnect()
 
 
+def test_batch_preflights_routes_and_reports_partial_submission():
+    class LimitedBase(Base):
+        OPERATIONS = (Operation("navigate_to_pose"),)
+
+        def execute(self, operation, target):
+            if target == 2:
+                raise RuntimeError("device busy")
+            return super().execute(operation, target)
+
+    robot = RobotAssembly("mobile")
+    base = LimitedBase()
+    robot.add_controller("base", base)
+    robot.connect()
+
+    def command(value):
+        return {"component": "base", "operation": "navigate_to_pose", "target": value}
+
+    with pytest.raises(ValueError, match="unsupported operation"):
+        robot.execute_many([command(1), {"component": "base", "operation": "missing", "target": None}])
+    assert base.events == ["connect"]
+    result = robot.execute_many([command(1), command(2), command(3)])
+    assert result["state"] == "partial"
+    assert result["results"] == [
+        {"index": 0, "component": "base", "operation": "navigate_to_pose", "result": {"state": "accepted"}}
+    ]
+    assert result["failed"]["index"] == 1
+    assert base.events == ["connect", ("navigate_to_pose", 1)]
+    robot.disconnect()
+
+
 def test_slow_base_request_does_not_block_arm_tick():
     entered = threading.Event()
     release = threading.Event()

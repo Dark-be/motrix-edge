@@ -26,6 +26,7 @@ from robot.base_robot import BaseRobot
 
 from motrix_edge.adapter.assembly_contract import (
     PATH_ASSEMBLY_COMMANDS,
+    PATH_ASSEMBLY_COMMANDS_BATCH,
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
@@ -46,6 +47,11 @@ class CommandRequest(BaseModel):
     component: str
     operation: str
     target: Any
+
+
+class BatchCommandRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    commands: list[CommandRequest]
 
 
 class CaptureSyncRequest(BaseModel):
@@ -108,6 +114,15 @@ def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastA
     def command(request: CommandRequest) -> dict:
         try:
             return robot.execute(request.component, request.operation, request.target)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post(PATH_ASSEMBLY_COMMANDS_BATCH)
+    def command_batch(request: BatchCommandRequest) -> dict:
+        try:
+            return robot.execute_many([item.model_dump() for item in request.commands])
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:

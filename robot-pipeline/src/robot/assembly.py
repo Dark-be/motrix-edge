@@ -25,7 +25,6 @@ class Operation:
     """A target accepted by one component; completion is observed separately."""
 
     name: str
-    target_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -81,9 +80,7 @@ class Component(ABC):
     def manifest(self) -> dict[str, Any]:
         return {
             "kind": self.KIND,
-            "operations": [
-                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.OPERATIONS
-            ],
+            "operations": [{"name": spec.name} for spec in self.OPERATIONS],
             "observations": [
                 {
                     key: value
@@ -158,9 +155,7 @@ class RobotAssembly:
             "components": {
                 name: component.manifest() for name, component in {**self.controllers, **self.sensors}.items()
             },
-            "compositions": [
-                {key: value for key, value in vars(spec).items() if value is not None} for spec in self.COMPOSITIONS
-            ],
+            "compositions": [{"name": spec.name} for spec in self.COMPOSITIONS],
             "capture": self.capture is not None,
         }
 
@@ -227,6 +222,46 @@ class RobotAssembly:
             raise ValueError(f"controller {component!r} does not support {operation!r}")
         with self._controller_locks[component]:
             return controller.execute(operation, target)
+
+    def execute_many(self, commands: list[dict[str, Any]]) -> dict[str, Any]:
+        """Preflight routes, then submit in order; hardware submission is not atomic."""
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        if not commands:
+            raise ValueError("commands must be a nonempty list")
+        for index, command in enumerate(commands):
+            if not isinstance(command, dict) or set(command) != {"component", "operation", "target"}:
+                raise ValueError(f"commands[{index}] requires component, operation and target")
+            component, operation = command["component"], command["operation"]
+            if component == "robot":
+                specs = self.COMPOSITIONS
+            else:
+                controller = self.controllers.get(component)
+                if controller is None:
+                    raise ValueError(f"unknown controller {component!r}")
+                specs = controller.OPERATIONS
+            if operation not in {spec.name for spec in specs}:
+                raise ValueError(f"unsupported operation {component}.{operation}")
+
+        results = []
+        for index, command in enumerate(commands):
+            try:
+                result = self.execute(command["component"], command["operation"], command["target"])
+            except Exception as exc:
+                return {
+                    "state": "partial",
+                    "results": results,
+                    "failed": {
+                        "index": index,
+                        "component": command["component"],
+                        "operation": command["operation"],
+                        "error": str(exc),
+                    },
+                }
+            results.append(
+                {"index": index, "component": command["component"], "operation": command["operation"], "result": result}
+            )
+        return {"state": "accepted", "results": results}
 
     def observe(self, component: str, observation: str) -> Any:
         if not self.ready:
