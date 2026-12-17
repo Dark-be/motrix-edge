@@ -37,7 +37,7 @@ MANIFEST = {
 }
 
 
-def test_discover_assembly_after_legacy_endpoint_returns_404(monkeypatch):
+def test_discover_assembly_uses_single_endpoint(monkeypatch):
     calls = []
 
     class Client:
@@ -55,19 +55,16 @@ def test_discover_assembly_after_legacy_endpoint_returns_404(monkeypatch):
 
         def post(self, path):
             calls.append(path)
-
-            def raise_for_status():
-                if path == "/v1/discover":
-                    raise httpx.HTTPStatusError("404", request=None, response=None)
-
-            return SimpleNamespace(raise_for_status=raise_for_status, json=lambda: MANIFEST)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: MANIFEST)
 
     monkeypatch.setattr("motrix_edge.adapter.httpx.Client", Client)
     adapter = discover_adapter()
     assert isinstance(adapter, AssemblyAdapter)
-    assert calls == ["/v1/discover", "/v2/discover"]
+    assert calls == ["/v2/discover"]
     assert adapter.capabilities.action_spaces == []
     assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
+    assert adapter.capabilities.supports(AdapterCapability.EXECUTE)
+    assert adapter.capabilities.supports(AdapterCapability.STREAMING)
     adapter.release()
 
 

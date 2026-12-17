@@ -100,34 +100,13 @@ def discover_adapter(
     port: int = DEFAULT_DISCOVER_PORT,
     required_capability: AdapterCapability | None = None,
 ) -> RobotAdapter | None:
-    """向 ``host:port`` 发 ``POST /v1/discover`` 寻找机器人进程，找到则**实例化 adapter**。
-
-    **发现 + 实例化一步完成**：进程启动后响应身份（id / name / type），按 ``type`` 经
-    entry point 懒加载并实例化（能力与连接参数由 adapter 类常量定义，不随 discover
-    传输）。进程不可达（未启动 / 网络错误）/ 未运行 → ``None``；实例化失败（缺 SDK /
-    类型未注册）→ 打印 ERROR 后返回 ``None``，由节点持续重试等待上线（不进 ERROR）。
-    """
-    url = http_url(host, port)  # IPv6 字面量补方括号：展示与实际请求同一推导点
-    try:
-        with httpx.Client(base_url=url, timeout=1.0) as client:
-            resp = client.post(PATH_DISCOVER)
-            resp.raise_for_status()
-            robot = resp.json().get(FIELD_ROBOT, {})
-    except Exception:  # noqa: BLE001 旧接口不可用：尝试装配式机器人发现
-        assembly = _discover_assembly(url)
-        if assembly is not None and required_capability is not None:
-            if not assembly.capabilities.supports(required_capability):
-                assembly.release()
-                return None
-        return assembly
-    if not robot.get(FIELD_RUNNING, False):
-        return None
-    discovered = _robot_from_mapping(robot)
-    try:
-        return get_adapter(discovered, required_capability=required_capability)
-    except Exception as exc:  # noqa: BLE001 缺 SDK / 类型未注册 / 实例化失败 → 持续重试
-        debug_print("adapter", f"discover {discovered.type} failed: {exc}", "ERROR")
-        return None
+    """Discover the assembled robot at the configured endpoint."""
+    assembly = _discover_assembly(http_url(host, port))
+    if assembly is not None and required_capability is not None:
+        if not assembly.capabilities.supports(required_capability):
+            assembly.release()
+            return None
+    return assembly
 
 
 def _discover_assembly(endpoint: str):
