@@ -103,6 +103,16 @@ def test_component_command_and_read_routes():
         )
     )
     assert replies.pop().data["state"] == "accepted"
+    node.session_type = "capture"
+    node.lifecycle.transition(NodeState.ACTIVE)
+    node._dispatch(
+        Command(
+            CMD_COMPONENT_EXECUTE,
+            params={"component": "base", "operation": "navigate_to_pose", "target": goal},
+            reply_to=replies.append,
+        )
+    )
+    assert replies.pop().data["state"] == "accepted"
     node._dispatch(
         Command(
             CMD_COMPONENT_EXECUTE_MANY,

@@ -581,10 +581,14 @@ class EdgeNode:
             self._reply(cmd, ok_result(node_state=self.state))
             return True
         if cmd.name == CMD_COMPONENT_EXECUTE:
-            if self.state != NodeState.READY:
+            if self.state != NodeState.READY and not (
+                self.state == NodeState.ACTIVE and self.session_type == "capture"
+            ):
                 self._reply(
                     cmd,
-                    CommandResult(status="rejected", error="component commands require READY", code=ErrorCode.CONFLICT),
+                    CommandResult(
+                        status="rejected", error="component commands require READY or capture", code=ErrorCode.CONFLICT
+                    ),
                 )
                 return True
             operation = getattr(self.adapter, "execute_operation", None)
@@ -616,10 +620,14 @@ class EdgeNode:
             self._reply(cmd, ok_result(node_state=self.state, **data))
             return True
         if cmd.name == CMD_COMPONENT_EXECUTE_MANY:
-            if self.state != NodeState.READY:
+            if self.state != NodeState.READY and not (
+                self.state == NodeState.ACTIVE and self.session_type == "capture"
+            ):
                 self._reply(
                     cmd,
-                    CommandResult(status="rejected", error="component commands require READY", code=ErrorCode.CONFLICT),
+                    CommandResult(
+                        status="rejected", error="component commands require READY or capture", code=ErrorCode.CONFLICT
+                    ),
                 )
                 return True
             operation = getattr(self.adapter, "execute_operations", None)
