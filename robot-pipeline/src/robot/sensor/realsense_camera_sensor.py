@@ -38,6 +38,8 @@ class RealsenseCameraSensor(Sensor):
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "serial", "stream"}:
             raise ValueError(f"sensor {name!r} has invalid config")
+        if config.get("driver", "realsense") != "realsense":
+            raise ValueError(f"sensor {name!r} requires driver realsense")
         self.name = name
         self.serial = config.get("serial")
         if not isinstance(self.serial, str) or not self.serial.strip():

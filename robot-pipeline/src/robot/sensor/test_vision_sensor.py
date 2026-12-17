@@ -27,6 +27,8 @@ class TestVisionSensor(Sensor):
 
     def __init__(self, name: str, config: dict[str, Any]):
         super().__init__(name)
+        if config.get("driver", "virtual") != "virtual":
+            raise ValueError(f"sensor {name!r} requires driver virtual")
         stream = config["stream"]
         self.width = int(stream["width"])
         self.height = int(stream["height"])

@@ -113,6 +113,8 @@ class PiperController(Controller):
         if config is not None:
             if not isinstance(config, dict) or set(config) - {"driver", "port", "role", "firmware", "control"}:
                 raise ValueError(f"controller {name!r} has invalid config")
+            if config.get("driver", "piper") != "piper":
+                raise ValueError(f"controller {name!r} requires driver piper")
             port = config.get("port")
             if not isinstance(port, str) or not port.strip():
                 raise ValueError(f"controller {name!r} requires a nonempty port")

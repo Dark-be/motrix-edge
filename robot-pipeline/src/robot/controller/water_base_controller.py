@@ -33,6 +33,8 @@ class WaterBaseController(Controller):
     def __init__(self, name: str, config: dict, *, navigation: WaterNavigation | None = None):
         if not isinstance(config, dict) or set(config) - {"driver", "host", "port", "timeout_s"}:
             raise ValueError(f"controller {name!r} has invalid WATER config")
+        if config.get("driver", "water") != "water":
+            raise ValueError(f"controller {name!r} requires driver water")
         host = config.get("host")
         port = config.get("port")
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 0 < port < 65536:

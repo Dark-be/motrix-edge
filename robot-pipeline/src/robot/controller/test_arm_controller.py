@@ -37,6 +37,8 @@ class TestArmController(Controller):
 
     def __init__(self, name="test_arm", config: dict[str, Any] | None = None):
         super().__init__(name)
+        if config is not None and config.get("driver", "virtual") != "virtual":
+            raise ValueError(f"controller {name!r} requires driver virtual")
         control = (config or {}).get("control", {})
         self.max_joint_speed_rad_s = float(control.get("max_joint_speed_rad_s", 1.0))
         if self.max_joint_speed_rad_s <= 0:

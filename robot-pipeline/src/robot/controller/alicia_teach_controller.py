@@ -35,6 +35,8 @@ class AliciaTeachController(Controller):
         if config is not None:
             if not isinstance(config, dict) or set(config) - {"driver", "port", "read_hz"}:
                 raise ValueError(f"controller {name!r} has invalid Alicia config")
+            if config.get("driver", "alicia_leader") != "alicia_leader":
+                raise ValueError(f"controller {name!r} requires driver alicia_leader")
             port = config.get("port")
             read_hz = config.get("read_hz", 30)
             if not isinstance(port, str) or not port.strip():

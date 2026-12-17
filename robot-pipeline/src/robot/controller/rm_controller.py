@@ -41,6 +41,8 @@ class RmController(Controller):
         super().__init__(name)
         if not isinstance(config, dict) or set(config) - {"driver", "host", "port", "udp_port", "control"}:
             raise ValueError(f"controller {name!r} has invalid RM config")
+        if config.get("driver", "rm65") != "rm65":
+            raise ValueError(f"controller {name!r} requires driver rm65")
         host, port, udp_port = config.get("host"), config.get("port"), config.get("udp_port")
         if not isinstance(host, str) or not host.strip() or type(port) is not int or not 0 < port < 65536:
             raise ValueError(f"controller {name!r} requires RM TCP host and port")

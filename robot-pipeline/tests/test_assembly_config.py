@@ -46,6 +46,19 @@ def test_machine_profile_overrides_one_arm_initial_joint():
     assert robot.controllers["master"].init_joint is None
 
 
+def test_declared_driver_must_match_model_assembly():
+    settings = model()
+    settings["controllers"]["arm"]["driver"] = "rm65"
+    with pytest.raises(ValueError, match="requires driver piper"):
+        build_robot(settings)
+
+    path = Path(__file__).resolve().parents[1] / "src" / "config" / "test_robot.yml"
+    virtual = yaml.safe_load(path.read_text(encoding="utf-8"))["robot"]
+    virtual["sensors"]["camera/head"]["driver"] = "realsense"
+    with pytest.raises(ValueError, match="requires driver virtual"):
+        build_robot(virtual)
+
+
 def test_default_factory_rejects_missing_port_before_hardware_import():
     config = model()
     config["controllers"]["arm"]["port"] = ""

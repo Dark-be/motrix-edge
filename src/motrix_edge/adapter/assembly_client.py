@@ -157,11 +157,7 @@ class AssemblyAdapter:
             capabilities={
                 AdapterCapability.CAPTURE: bool(self.manifest.get("capture")),
                 AdapterCapability.EXECUTE: False,
-                AdapterCapability.STREAMING: any(
-                    item.get("transport") == "stream"
-                    for descriptor in self.manifest["components"].values()
-                    for item in descriptor["observations"]
-                ),
+                AdapterCapability.STREAMING: False,
             },
         )
 

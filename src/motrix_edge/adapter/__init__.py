@@ -37,15 +37,6 @@ from .base import (
     RobotAdapter,
     RobotCapabilities,
 )
-from .http_contract import (
-    FIELD_ENDPOINT,
-    FIELD_NAME,
-    FIELD_ROBOT,
-    FIELD_RUNNING,
-    FIELD_SHM_NAME,
-    FIELD_TYPE,
-    PATH_DISCOVER,
-)
 
 # entry point group：外部包在此组下注册适配器（名 = 适配器类型）
 ADAPTER_EP_GROUP = "motrix_edge.adapters"
@@ -114,19 +105,6 @@ def _discover_assembly(endpoint: str):
         return AssemblyAdapter(endpoint, manifest)
     except Exception:  # noqa: BLE001 探测失败按未上线处理
         return None
-
-
-def _robot_from_mapping(robot: dict) -> DiscoveredRobot:
-    """discover 响应 ``robot`` 块 → ``DiscoveredRobot``（身份 + 进程自报连接参数）。
-
-    ``endpoint`` / ``shm_name`` 缺失或为空 → None，adapter 实例化时回退类常量。
-    """
-    return DiscoveredRobot(
-        name=str(robot.get(FIELD_NAME, "")),
-        type=str(robot.get(FIELD_TYPE, "")),
-        endpoint=robot.get(FIELD_ENDPOINT) or None,
-        shm_name=robot.get(FIELD_SHM_NAME) or None,
-    )
 
 
 def _entry_points() -> dict:

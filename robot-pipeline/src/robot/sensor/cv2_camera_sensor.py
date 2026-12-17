@@ -30,6 +30,8 @@ class Cv2CameraSensor(Sensor):
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
         if not isinstance(config, dict) or set(config) - {"driver", "device", "stream"}:
             raise ValueError(f"sensor {name!r} has invalid USB camera config")
+        if config.get("driver", "cv2_camera") != "cv2_camera":
+            raise ValueError(f"sensor {name!r} requires driver cv2_camera")
         self.name = name
         self.device = config.get("device")
         if not isinstance(self.device, str) or not self.device.strip():

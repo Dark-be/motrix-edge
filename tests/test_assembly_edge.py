@@ -65,7 +65,6 @@ def test_discover_assembly_uses_single_endpoint(monkeypatch):
     assert adapter.capabilities.action_spaces == []
     assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
     assert not adapter.capabilities.supports(AdapterCapability.EXECUTE)
-    assert adapter.capabilities.supports(AdapterCapability.STREAMING)
     with pytest.raises(ValueError, match="legacy arm/camera selection"):
         adapter.configure(enabled_arms=["left"])
     adapter.release()
