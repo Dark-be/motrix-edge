@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import pytest
 from robot.base_robot import BaseRobot
+from robot.sensor.cv2_sensor import Cv2Sensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 
 
@@ -103,3 +104,49 @@ def test_camera_stream_encodes_color_and_depth_with_metadata():
     }
     assert np.all(cv2.imdecode(np.frombuffer(depth, dtype=np.uint8), cv2.IMREAD_UNCHANGED) == 1234)
     robot.disconnect()
+
+
+def test_cv2_fallback_releases_first_capture_and_keeps_fractional_fps(monkeypatch):
+    captures = []
+
+    class Capture:
+        def __init__(self, opened):
+            self.opened = opened
+            self.released = False
+            self.settings = {}
+
+        def isOpened(self):
+            return self.opened
+
+        def release(self):
+            self.released = True
+
+        def set(self, key, value):
+            self.settings[key] = value
+
+    def open_capture(*args):
+        capture = Capture(opened=len(captures) > 0)
+        captures.append(capture)
+        return capture
+
+    monkeypatch.setattr(cv2, "VideoCapture", open_capture)
+    sensor = Cv2Sensor("camera")
+    sensor.connect("/dev/video0", fps=0.5)
+    assert captures[0].released
+    assert captures[1].settings[cv2.CAP_PROP_FPS] == 0.5
+    sensor.disconnect()
+
+
+def test_realsense_encoding_failure_is_reported(monkeypatch):
+    class FrameDriver(Driver):
+        def get_information(self):
+            return {"color": np.zeros((2, 2, 3), dtype=np.uint8)}
+
+    camera = RealsenseCameraSensor(
+        "camera/head",
+        {"serial": "camera-123", "stream": {"color": {"width": 2, "height": 2, "fps": 30}}},
+        driver=FrameDriver(),
+    )
+    monkeypatch.setattr(cv2, "imencode", lambda *args: (False, None))
+    with pytest.raises(RuntimeError, match="encoding failed"):
+        camera.read_stream("frame", "color")

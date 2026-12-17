@@ -102,13 +102,15 @@ class RealsenseCameraSensor(Sensor):
         if channel == "color":
             if not isinstance(pixels, np.ndarray) or pixels.ndim != 3 or pixels.shape[2] != 3:
                 raise ValueError("camera color frame must be RGB")
-            encoded = cv2.imencode(".jpg", cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR))[1]
+            ok, encoded = cv2.imencode(".jpg", cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR))
             mime = "image/jpeg"
         else:
             if not isinstance(pixels, np.ndarray) or pixels.dtype != np.uint16 or pixels.ndim != 2:
                 raise ValueError("camera depth frame must be uint16")
-            encoded = cv2.imencode(".png", pixels)[1]
+            ok, encoded = cv2.imencode(".png", pixels)
             mime = "image/png"
+        if not ok:
+            raise RuntimeError(f"camera {channel} encoding failed")
         timestamp = frame.get("timestamps_ns", {}).get(channel, frame.get("timestamp_ns"))
         headers = {"X-Timestamp-Ns": str(timestamp)} if timestamp is not None else {}
         if channel == "depth":

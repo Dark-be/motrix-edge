@@ -72,13 +72,15 @@ class Cv2Sensor(Sensor):
         if height is not None:
             self.height = int(height)
         if fps is not None:
-            self.fps = int(fps)
+            self.fps = float(fps)
 
         # 优先 V4L2 后端，失败回退 CAP_ANY
         self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
         if not self.cap.isOpened():
+            self.cap.release()
             self.cap = cv2.VideoCapture(device)
         if not self.cap.isOpened():
+            self.cap.release()
             self.cap = None
             raise RuntimeError(f"Cv2Sensor: failed to open camera {device}")
 

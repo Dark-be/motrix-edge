@@ -59,7 +59,15 @@ class V4l2Sensor(Sensor):
             self.disconnect()
 
         self.fd = os.open(device, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            self._start_stream()
+        except Exception:
+            self.disconnect()
+            raise
 
+        debug_print(self.name, f"Connected to {device} with pixel_format={self.pixel_format}", "INFO")
+
+    def _start_stream(self):
         # 设置视频格式（按 pixel_format 选择 V4L2 像素格式）
         fmt = v4l2.v4l2_format()
         fmt.type = v4l2.V4L2_BUF_TYPE_VIDEO_CAPTURE
@@ -68,6 +76,8 @@ class V4l2Sensor(Sensor):
         fmt.fmt.pix.pixelformat = self._v4l2_pixel_format()
         fmt.fmt.pix.field = v4l2.V4L2_FIELD_NONE
         fcntl.ioctl(self.fd, v4l2.VIDIOC_S_FMT, fmt)
+        self.width = fmt.fmt.pix.width
+        self.height = fmt.fmt.pix.height
 
         # 请求缓冲区
         req = v4l2.v4l2_requestbuffers()
@@ -92,8 +102,6 @@ class V4l2Sensor(Sensor):
 
         buf_type = v4l2.v4l2_buf_type(v4l2.V4L2_BUF_TYPE_VIDEO_CAPTURE)
         fcntl.ioctl(self.fd, v4l2.VIDIOC_STREAMON, buf_type)
-
-        debug_print(self.name, f"Connected to {device} with pixel_format={self.pixel_format}", "INFO")
 
     def _v4l2_pixel_format(self) -> int:
         """底层 V4L2 像素格式（由本 sensor 内部协商）：raw → YUYV，jpg → MJPEG。"""
