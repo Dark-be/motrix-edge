@@ -14,7 +14,6 @@
 
 import time
 
-from motrix_edge.adapter import AdapterCapability
 from motrix_edge.command import (
     CMD_CAPTURE_EPISODE_CANCEL,
     CMD_CAPTURE_EPISODE_END,
@@ -60,7 +59,7 @@ class CaptureSession(BaseSession):
         )
         if self.adapter is None:
             raise ValueError("capture session requires an injected adapter (owned by node)")
-        if not self.adapter.capabilities.supports(AdapterCapability.CAPTURE):
+        if not self.adapter.capture_status_supported:
             raise ValueError("injected adapter does not support CAPTURE capability")
 
         self.state = SessionState.INIT  # 实时状态（供外部查询）

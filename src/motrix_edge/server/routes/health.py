@@ -83,17 +83,6 @@ def build_router(services: Services) -> APIRouter:
             "time": datetime.now(BEIJING_TZ).isoformat(),
         }
 
-    @router.get("/v1/adapters")
-    def adapters_info():
-        """Edge 包内**全部已注册**适配器（静态列表，不 discover / 不探活），供 Console 查看。
-
-        与 discover 无关：SDK 进程未启动也应列出全部注册适配器（缺失 SDK / 导入失败
-        的跳过）。探活职责归节点（IDLE 探测 / READY 心跳），此处只列静态身份与能力。
-        """
-        from motrix_edge.adapter import adapter_details
-
-        return {"adapters": adapter_details()}
-
     @router.get("/v1/adapters/config")
     def adapters_config():
         """运行时 adapter 能力配置（enabled_arms / enabled_cameras）。

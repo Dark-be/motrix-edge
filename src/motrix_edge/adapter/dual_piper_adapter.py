@@ -16,7 +16,7 @@
 
 继承 ``HttpShmAdapter`` 的共享实现（HTTP 指令下行 + 共享内存观测上行 + 状态查询），
 本类只声明类常量：身份（discover 解析传入，缺省回退类常量）、能力（动作维度 / 相机
-布局 / 支持的 ``AdapterCapability``）、连接参数（SDK URL / 共享内存名 / 超时），以及
+布局）、连接参数（SDK URL / 共享内存名 / 超时），以及
 双臂按 **四个动作空间**取值（每个空间的值都按臂等长展开）：
 ``joint`` 每臂 6 关节角（双臂 12）、``pose`` / ``pose_delta`` 每臂
 ``xyz + rpy``（双臂 12）、``gripper`` 每臂 1 夹爪（双臂 2）。
@@ -26,7 +26,7 @@ Edge 配置（``adapter`` 段）裁剪——``configure()`` 只启用指定臂 /
 ``HOME`` 填充（``pose`` 未启用臂时直接拒绝，不编位姿）。
 """
 
-from motrix_edge.adapter.base import ActionSpace, AdapterCapability
+from motrix_edge.adapter.base import ActionSpace
 from motrix_edge.adapter.http_contract import VALUE_LAYOUT_JOINT_GRIPPER
 from motrix_edge.adapter.http_shm_adapter import HttpShmAdapter
 
@@ -59,8 +59,6 @@ class DualPiperAdapter(HttpShmAdapter):
     ADAPTER_TYPE = "dual_piper"  # 本 adapter 的 entry point 类型
 
     # ---- 能力 / 连接参数（类级常量，自包含，不随 discover 传输）----
-    ROBOT_MODEL_ID = "dual-piper"
-    ROBOT_MODEL_VERSION = "0.0.0"
     # 各动作空间的每臂 / 全臂维度（joint / pose / pose_delta 每臂 6、gripper 每臂 1）
     ACTION_DIM_PER_ARM = DUAL_ARM_ACTION_DIM_PER_ARM
     # 支持的动作空间：关节 + 末端位姿（绝对 / 增量）+ 夹爪（每个空间只表达一件事）。
@@ -84,12 +82,6 @@ class DualPiperAdapter(HttpShmAdapter):
         "cam_head": (640, 480),
         "cam_left_wrist": (640, 480),
         "cam_right_wrist": (640, 480),
-    }
-
-    CAPABILITIES: dict[AdapterCapability, bool] = {
-        AdapterCapability.CAPTURE: True,
-        AdapterCapability.EXECUTE: True,
-        AdapterCapability.STREAMING: True,
     }
 
     # 中间件连接参数（与双臂 Piper SDK 进程约定）

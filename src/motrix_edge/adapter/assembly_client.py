@@ -28,7 +28,7 @@ from .assembly_contract import (
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_STREAMS,
 )
-from .base import AdapterCapability, CaptureStatus, HealthStatus, RobotCapabilities
+from .base import CaptureStatus, HealthStatus
 from .http_contract import (
     PATH_CAPTURE_CANCEL,
     PATH_CAPTURE_END,
@@ -145,21 +145,8 @@ class AssemblyAdapter:
         self.name = manifest["name"]
 
     @property
-    def capabilities(self) -> RobotCapabilities:
-        observations = [
-            f"{component}/{item['name']}"
-            for component, descriptor in self.manifest["components"].items()
-            for item in descriptor["observations"]
-        ]
-        return RobotCapabilities(
-            observation_keys=observations,
-            action_spaces=[],
-            capabilities={
-                AdapterCapability.CAPTURE: bool(self.manifest.get("capture")),
-                AdapterCapability.EXECUTE: False,
-                AdapterCapability.STREAMING: False,
-            },
-        )
+    def capture_status_supported(self) -> bool:
+        return bool(self.manifest.get("capture"))
 
     def health(self) -> HealthStatus:
         status = self.client.health()

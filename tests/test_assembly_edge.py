@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from motrix_edge.adapter import discover_adapter
 from motrix_edge.adapter.assembly_client import AssemblyAdapter, AssemblyClient
-from motrix_edge.adapter.base import AdapterCapability
 from motrix_edge.command import (
     CMD_COMPONENT_EXECUTE,
     CMD_COMPONENT_EXECUTE_MANY,
@@ -62,9 +61,8 @@ def test_discover_assembly_uses_single_endpoint(monkeypatch):
     adapter = discover_adapter()
     assert isinstance(adapter, AssemblyAdapter)
     assert calls == ["/v2/discover"]
-    assert adapter.capabilities.action_spaces == []
-    assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
-    assert not adapter.capabilities.supports(AdapterCapability.EXECUTE)
+    assert adapter.manifest == MANIFEST
+    assert not hasattr(adapter, "rollout")
     with pytest.raises(ValueError, match="legacy arm/camera selection"):
         adapter.configure(enabled_arms=["left"])
     adapter.release()
@@ -182,7 +180,7 @@ def test_capture_capability_uses_existing_edge_capture_methods():
     http = httpx.Client(base_url="http://pipeline", transport=httpx.MockTransport(respond))
     manifest = {**MANIFEST, "capture": True}
     adapter = AssemblyAdapter("http://pipeline", manifest, client=AssemblyClient("http://pipeline", client=http))
-    assert adapter.capabilities.supports(AdapterCapability.CAPTURE)
+    assert adapter.capture_status_supported
     adapter.reset()
     assert adapter.ready
     adapter.sync_capture_meta({"operator": "tester"})

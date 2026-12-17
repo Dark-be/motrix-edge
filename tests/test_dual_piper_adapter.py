@@ -25,7 +25,6 @@ from motrix_edge.adapter.base import (
     KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
-    AdapterCapability,
 )
 from motrix_edge.adapter.dual_alicia_piper_adapter import DualAliciaPiperAdapter
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
@@ -102,18 +101,16 @@ def _adapter(http=None):
 
 def test_identity_and_capabilities():
     adapter = DualPiperAdapter(name="Piper")
-    caps = adapter.capabilities
 
     assert (adapter.name, adapter.type) == ("Piper", "dual_piper")
-    assert caps.action_dim == 14  # 兼容字段 = 缺省 joint+gripper 布局
-    assert caps.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
-    assert caps.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
-    assert caps.pose_frame == "flange"
+    assert adapter.action_dim == 14  # 兼容字段 = 缺省 joint+gripper 布局
+    assert adapter.action_dims == {"joint": 12, "pose": 12, "pose_delta": 12, "gripper": 2}
+    assert [space.value for space in adapter.ACTION_SPACES] == ["joint", "pose", "pose_delta", "gripper"]
+    assert adapter.POSE_FRAME == "flange"
     # 观测键 = observe() 实际产出的键（状态向量 qpos + 实际执行向量 action + 位姿），相机键在后
-    assert caps.observation_keys[:3] == [KEY_QPOS, KEY_ACTION, KEY_POSE]
-    assert KEY_POSE_TARGET in caps.observation_keys
-    assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
-    assert all(caps.supports(cap) for cap in AdapterCapability)
+    assert adapter.observation_keys[:3] == [KEY_QPOS, KEY_ACTION, KEY_POSE]
+    assert KEY_POSE_TARGET in adapter.observation_keys
+    assert adapter.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
 
 
 def test_split_state_uses_real_adapter_layout():
@@ -537,7 +534,7 @@ def test_pose_dim_is_declared_not_probed(monkeypatch):
 
     assert adapter.effective_pose_dim_per_arm() == 6
     assert adapter.pose_dim == 12
-    assert KEY_POSE in adapter.capabilities.observation_keys
+    assert KEY_POSE in adapter.observation_keys
     assert DualPiperAdapter().effective_pose_dim_per_arm() == 6  # 未 attach 同理
 
 
@@ -563,7 +560,7 @@ def test_pose_layout_is_advertised_and_forwarded():
     """
     http = _FakeHttp()
     adapter = _adapter(http)
-    assert adapter.capabilities.action_spaces == ["joint", "pose", "pose_delta", "gripper"]
+    assert [space.value for space in adapter.ACTION_SPACES] == ["joint", "pose", "pose_delta", "gripper"]
     assert adapter.normalize_action_space("pose") is ActionSpace.POSE
 
     action = np.arange(12, dtype=np.float64)
@@ -598,7 +595,7 @@ def test_dual_alicia_rejects_cartesian_layouts_before_http(operation, layout):
 
 def test_dual_alicia_capabilities_do_not_advertise_pose_target():
     """Alicia 仅发布实测 FK；能力键必须与不含目标位姿区的 SHM 布局一致。"""
-    keys = DualAliciaPiperAdapter().capabilities.observation_keys
+    keys = DualAliciaPiperAdapter().observation_keys
 
     assert KEY_POSE in keys
     assert KEY_POSE_TARGET not in keys

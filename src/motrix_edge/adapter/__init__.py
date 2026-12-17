@@ -30,12 +30,10 @@ from .base import (
     KEY_ACTION,
     KEY_QPOS,
     Action,
-    AdapterCapability,
     CaptureStatus,
     DiscoveredRobot,
     HealthStatus,
     RobotAdapter,
-    RobotCapabilities,
 )
 
 # entry point group：外部包在此组下注册适配器（名 = 适配器类型）
@@ -80,14 +78,9 @@ def resolve_discover_target(cfg: dict | None = None) -> tuple[str, int]:
 def discover_adapter(
     host: str = DEFAULT_DISCOVER_HOST,
     port: int = DEFAULT_DISCOVER_PORT,
-    required_capability: AdapterCapability | None = None,
 ) -> RobotAdapter | None:
     """Discover the assembled robot at the configured endpoint."""
     assembly = _discover_assembly(http_url(host, port))
-    if assembly is not None and required_capability is not None:
-        if not assembly.capabilities.supports(required_capability):
-            assembly.release()
-            return None
     return assembly
 
 
@@ -114,7 +107,6 @@ def _entry_points() -> dict:
 
 def get_adapter(
     discovered: DiscoveredRobot,
-    required_capability: AdapterCapability | None = None,
 ) -> RobotAdapter:
     """工厂：按机器人进程身份的 ``type`` 懒加载并实例化 adapter（**只做实例化**）。
 
@@ -127,9 +119,7 @@ def get_adapter(
     - 仅在被选中时才 import 对应类（连带其硬件 SDK），避免导入 motrix_edge 时因缺少
       未选中适配器的 SDK 而报 ModuleNotFoundError。
 
-    required_capability: 指定所需能力（如 AdapterCapability.CAPTURE / EXECUTE），
-    实例化后校验 adapter.capabilities.supports()，不支持则抛 ValueError——
-    会话据此保证「采集只用采集型、推理只用执行型」适配器。
+    会话根据所需的采集或向量 rollout 接口判断是否可用。
     """
     eps = _entry_points()
     if discovered.type not in eps:
@@ -143,89 +133,17 @@ def get_adapter(
         endpoint=discovered.endpoint,
         shm_name=discovered.shm_name,
     )
-    if required_capability is not None and not adapter.capabilities.supports(required_capability):
-        raise ValueError(
-            f"Adapter '{discovered.type}' does not support capability '{required_capability.value}'. "
-            f"Supported: {[c.value for c, ok in adapter.capabilities.capabilities.items() if ok]}"
-        )
     return adapter
 
 
-def robot_adapters(required_capability: AdapterCapability | None = None) -> list:
+def robot_adapters() -> list:
     """列出已注册的机器人适配器。
 
-    - ``required_capability=None``：列出全部（**不触发类加载**，供 adapters list / health）。
-    - 给定能力：仅列出支持该能力的适配器（需加载类以读取类级 ``CAPABILITIES``，
-      属选择期操作；缺失 SDK 的适配器跳过不中断）。
+    列出全部（**不触发类加载**，供 adapters list / health）。
 
     返回 [(type, class_name, module), ...]，保持注册顺序。
     """
-    eps = entry_points(group=ADAPTER_EP_GROUP)
-    if required_capability is None:
-        return [(ep.name, ep.attr, ep.module) for ep in eps]
-
-    result = []
-    for ep in eps:
-        try:
-            cls = ep.load()
-        except Exception:  # noqa: BLE001 缺失 SDK / 导入失败 → 跳过，不中断列表
-            continue
-        if cls.CAPABILITIES.get(required_capability, False):
-            result.append((ep.name, ep.attr, ep.module))
-    return result
-
-
-def adapter_details() -> list[dict]:
-    """列出**所有已注册**的机器人适配器（静态，不 discover / 不探活）。
-
-    遍历 ``motrix_edge.adapters`` entry points，无参实例化读取类常量能力；缺失 SDK /
-    导入失败 → 跳过（不中断）。``available`` = 类可实例化（**非机器人进程探活结果**——
-    探活职责归节点：IDLE 探测 / READY 心跳）。
-
-    **只列 ``type`` / ``available`` / ``capabilities``**：``id`` / ``name`` 由 discover
-    赋予（机器人进程身份），静态列表无 discover 故不列出。``type`` = entry point 名
-    （adapter 类确定，用于实例化类名）。
-
-    返回 ``[{type, available, capabilities}]``，供「查看全部适配器」展示（前端手动触发，
-    非轮询；**与 discover 无关，SDK 未启动也应列出全部**）。
-    """
-    result = []
-    for ep in entry_points(group=ADAPTER_EP_GROUP):
-        try:
-            adapter = ep.load()()  # 无参实例化（身份缺省 → 类常量回退）
-        except Exception:  # noqa: BLE001 缺失 SDK / 实例化失败 → 跳过，不中断
-            continue
-        caps = adapter.capabilities
-        result.append(
-            {
-                "type": ep.name,
-                "available": True,
-                "capabilities": {
-                    "robot_model_id": caps.robot_model_id,
-                    "robot_model_version": caps.robot_model_version,
-                    "action_dim": caps.action_dim,
-                    # 各动作空间维度（joint / pose / pose_delta / gripper）：调用方据此判断能否下发
-                    "action_dims": dict(caps.action_dims),
-                    # 支持的动作空间（joint / pose / pose_delta / gripper）
-                    "action_spaces": list(caps.action_spaces),
-                    # 位姿动作与观测共用的坐标系（无位姿能力时为 unknown）
-                    "pose_frame": caps.pose_frame,
-                    "action_layouts": [
-                        {
-                            "name": name,
-                            "per_arm": sum(dim for _, dim in segments),
-                            "segments": [{"kind": kind, "dim": dim} for kind, dim in segments],
-                        }
-                        for name, segments in adapter.action_layouts().items()
-                    ],
-                    "state_arms": list(adapter.ARM_NAMES),
-                    "observation_keys": caps.observation_keys,
-                    "image_names": caps.image_names,
-                    "capabilities": {c.value: ok for c, ok in caps.capabilities.items()},
-                },
-            }
-        )
-    return result
+    return [(ep.name, ep.attr, ep.module) for ep in entry_points(group=ADAPTER_EP_GROUP)]
 
 
 def adapter_classes():
@@ -243,14 +161,11 @@ __all__ = [
     "KEY_ACTION",
     "KEY_QPOS",
     "Action",
-    "AdapterCapability",
     "CaptureStatus",
     "DiscoveredRobot",
     "HealthStatus",
     "RobotAdapter",
-    "RobotCapabilities",
     "adapter_classes",
-    "adapter_details",
     "discover_adapter",
     "get_adapter",
     "resolve_discover_host",

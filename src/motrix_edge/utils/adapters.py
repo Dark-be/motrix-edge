@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""适配器清单打印（CLI ``motrix-edge adapters list`` / ``adapters detail``）。"""
+"""适配器注册表打印（CLI ``motrix-edge adapters list``）。"""
 
 
 def print_adapters() -> None:
@@ -36,29 +36,4 @@ def print_adapters() -> None:
         print("No adapters registered.")
 
 
-def print_adapter_details() -> None:
-    """打印所有已注册机器人适配器的能力详情（motrix-edge adapters detail）。
-
-    静态列表（不 discover / 不探活）：``type`` / ``available`` / ``capabilities``；
-    id / name 由 discover 赋予，静态列表不列。缺失 SDK / 导入失败跳过。
-    """
-    from motrix_edge.adapter import adapter_details
-
-    details = adapter_details()
-    if not details:
-        print("No robot adapters registered.")
-        return
-
-    for item in details:
-        caps = item.get("capabilities") or {}
-        caps_dict = caps.get("capabilities") or {}
-        supported = ", ".join(c for c, ok in caps_dict.items() if ok) or "—"
-        print(f"{item.get('type', '?'):<24} available={item.get('available')}")
-        print(f"    robot_model: {caps.get('robot_model_id')}@{caps.get('robot_model_version')}")
-        print(f"    action_dim:  {caps.get('action_dim')}")
-        print(f"    cameras:     {', '.join(caps.get('image_names') or []) or '—'}")
-        print(f"    capabilities:{supported}")
-    print(f"\n{len(details)} robot adapter(s) registered.")
-
-
-__all__ = ["print_adapter_details", "print_adapters"]
+__all__ = ["print_adapters"]

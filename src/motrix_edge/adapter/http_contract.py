@@ -117,14 +117,11 @@ FIELD_ROBOT = "robot"  # discover：机器人自描述块
 FIELD_NAME = "name"  # robot：名称（展示）
 FIELD_TYPE = "type"  # robot：adapter 类型（entry point 名，用于实例化）
 FIELD_SUPPORTED_ADAPTERS = "supported_adapters"  # robot：声明支持的 adapter 类型
-FIELD_ROBOT_MODEL_ID = "robot_model_id"  # connect / robot：机器人型号
-FIELD_ROBOT_MODEL_VERSION = "robot_model_version"  # robot：机器人型号版本
 FIELD_ACTION_DIM = "action_dim"  # robot：公开组合动作向量维度（兼容字段，如双臂 14）
 FIELD_ACTION_DIMS = "action_dims"  # robot：各动作段维度（如 joint/pose/pose_delta=12, gripper=2）
 FIELD_OBSERVATION_KEYS = "observation_keys"  # robot：观测键布局（含 observations/images/<cam>）
 FIELD_CONTROLLERS = "controllers"  # robot：控制器列表
 FIELD_SENSORS = "sensors"  # robot：传感器列表
-FIELD_CAPABILITIES = "capabilities"  # robot：能力 dict（capture / execute / streaming）
 FIELD_ENDPOINT = "endpoint"  # robot：SDK HTTP 指令地址
 FIELD_SHM_NAME = "shm_name"  # robot：观测共享内存通道名
 FIELD_RUNNING = "running"  # discover / capture status / robot：是否运行（语义随端点：进程运行 / 采集进行中）
@@ -151,7 +148,6 @@ __all__ = [
     "FIELD_ACTION_DIMS",
     "FIELD_ACTION_LAYOUTS",
     "FIELD_ARMS",
-    "FIELD_CAPABILITIES",
     "FIELD_CONTROL_HZ",
     "FIELD_CONTROLLERS",
     "FIELD_DATA_DIR",
@@ -166,8 +162,6 @@ __all__ = [
     "FIELD_OK",
     "FIELD_RECORDING",
     "FIELD_ROBOT",
-    "FIELD_ROBOT_MODEL_ID",
-    "FIELD_ROBOT_MODEL_VERSION",
     "FIELD_RUNNING",
     "FIELD_SENSORS",
     "FIELD_SHM_NAME",

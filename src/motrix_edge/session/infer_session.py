@@ -15,7 +15,6 @@
 import threading
 import time
 
-from motrix_edge.adapter import AdapterCapability
 from motrix_edge.command import (
     CMD_CAPTURE_EPISODE_CANCEL,
     CMD_CAPTURE_EPISODE_END,
@@ -91,7 +90,7 @@ class InferSession(BaseSession):
         )
         if self.adapter is None:
             raise ValueError("infer session requires an injected adapter (owned by node)")
-        if not self.adapter.capabilities.supports(AdapterCapability.EXECUTE):
+        if not callable(getattr(self.adapter, "rollout", None)):
             raise ValueError("injected adapter does not support EXECUTE capability")
         self.policy_config = self.base_cfg.get("policy", {})
         # 推理步进频率（Hz）：会话 观测→推理→下发动作 的节奏。``policy.infer_freq`` 可调

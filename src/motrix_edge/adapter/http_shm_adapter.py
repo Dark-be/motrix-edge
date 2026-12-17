@@ -51,7 +51,6 @@ from motrix_edge.adapter.base import (
     CaptureStatus,
     HealthStatus,
     RobotAdapter,
-    RobotCapabilities,
 )
 from motrix_edge.adapter.http_contract import (
     FIELD_ACTION,
@@ -115,9 +114,6 @@ class HttpShmAdapter(RobotAdapter):
         self.name = name or self.NAME
         # 能力：类级常量（自包含，不随 discover 传输）；基类 __init__ 已初始化
         # enabled_arms / 各空间维度（action_dims）/ _home / images
-        self.robot_model_id = self.ROBOT_MODEL_ID
-        self.robot_model_version = self.ROBOT_MODEL_VERSION
-        self._capabilities = dict(self.CAPABILITIES)
 
         # 中间件连接参数：进程自报优先，缺省回退类常量
         self.sdk_url = (endpoint or self.SDK_URL).rstrip("/")
@@ -175,7 +171,7 @@ class HttpShmAdapter(RobotAdapter):
 
     # ---- capabilities ----------------------------------------------------------
     @property
-    def capabilities(self) -> RobotCapabilities:
+    def observation_keys(self) -> list[str]:
         # 状态键在前（qpos → action → 位姿），相机键在后。
         obs_keys = [KEY_QPOS, KEY_ACTION]
         if self.effective_pose_dim_per_arm() > 0:
@@ -184,17 +180,7 @@ class HttpShmAdapter(RobotAdapter):
             if self.HAS_POSE_TARGET:
                 obs_keys.append(KEY_POSE_TARGET)
         obs_keys += [f"{CAMERA_PREFIX}{img}" for img in self.images]
-        return RobotCapabilities(
-            robot_model_id=self.robot_model_id,
-            robot_model_version=self.robot_model_version,
-            action_dim=self.action_dim,
-            action_dims=dict(self.action_dims),
-            action_spaces=[space.value for space in self.ACTION_SPACES],
-            pose_dim=self.pose_dim,
-            pose_frame=self.POSE_FRAME,
-            observation_keys=obs_keys,
-            capabilities=dict(self._capabilities),
-        )
+        return obs_keys
 
     # ---- health（实时查询 SDK 进程状态）-----------------------------------------
     def health(self) -> HealthStatus:

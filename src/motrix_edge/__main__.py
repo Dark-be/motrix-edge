@@ -14,7 +14,7 @@
 
 """``python -m motrix_edge`` / console script ``motrix-edge`` 的命令行入口。
 
-本模块承载入口与**一次性子命令**（run / adapters list / adapters detail / version），以及
+本模块承载入口与**一次性子命令**（run / adapters list / version），以及
 ``run`` 的运行装配（node + 各服务 + CLI 输入线程）；交互式终端逻辑在
 ``motrix_edge/utils/cli.py``，`node.py` 只保留 EdgeNode 生命周期核心库。
 """
@@ -23,7 +23,7 @@ import sys
 import threading
 
 from motrix_edge.command import CommandBus, build_command_registry
-from motrix_edge.utils.adapters import print_adapter_details, print_adapters
+from motrix_edge.utils.adapters import print_adapters
 from motrix_edge.utils.cli import CliSession
 from motrix_edge.utils.ports import coerce_host, coerce_port, coerce_section, http_url
 from motrix_edge.utils.version import get_package_version
@@ -232,7 +232,6 @@ def main():
     子命令：
       run [--config <path>]  启动 EdgeNode（--config 指定配置文件路径；缺省 config/edge.yml）
       adapters list          列出所有已注册的机器人 / 策略适配器
-      adapters detail        列出所有已注册机器人适配器的能力详情（静态，不探活）
       version                显示 motrix-edge 版本号
 
     无子命令时等价 ``run``（缺省加载 config/edge.yml）。
@@ -249,16 +248,12 @@ def main():
     adapters_parser = subparsers.add_parser("adapters", help="硬件适配器（机器人 / 策略）管理")
     adapters_sub = adapters_parser.add_subparsers(dest="adapter_action", required=True)
     adapters_sub.add_parser("list", help="列出所有支持的机器人 / 策略适配器")
-    adapters_sub.add_parser("detail", help="列出所有已注册机器人适配器的能力详情（静态，不探活）")
     subparsers.add_parser("version", help="显示 motrix-edge 版本号")
     args = parser.parse_args()
 
     # 一次性子命令：直接打印后退出（无需交互会话）。
     if args.command == "adapters" and args.adapter_action == "list":
         print_adapters()
-        return
-    if args.command == "adapters" and args.adapter_action == "detail":
-        print_adapter_details()
         return
     if args.command == "version":
         _print_version()

@@ -99,17 +99,6 @@ ACTION_SPACE_POSE_DELTA = ActionSpace.POSE_DELTA.value
 ACTION_SPACE_GRIPPER = ActionSpace.GRIPPER.value
 
 
-class AdapterCapability(str, Enum):
-    """适配器能力标识（能力描述 dict 的键）。
-
-    会话启动时校验节点已绑定 adapter 的能力：CaptureSession 要求 CAPTURE，InferSession 要求 EXECUTE。
-    """
-
-    CAPTURE = "capture"  # 支持数据采集（数据生产者，被采集控制）
-    EXECUTE = "execute"  # 支持动作执行（推理闭环，被推理任务消费）
-    STREAMING = "streaming"  # 支持视频流（遥操作预览 / 只读流，供后续 WebRTC 使用）
-
-
 @dataclass
 class HealthStatus:
     """健康检查结果：ok=False 时 detail 说明原因。
@@ -152,46 +141,9 @@ def image_names_of(keys) -> list[str]:
     """从观测键里挑出相机名（``observations/images/<name>`` → ``<name>``）。
 
     ``keys`` 可以是 adapter 声明的观测键清单，也可以是某一帧观测的键（同一口径）——
-    ``RobotCapabilities.image_names`` 与 ``server/preview`` 共用本函数。
+    ``RobotAdapter.image_names`` 与 ``server/preview`` 共用本函数。
     """
     return [k[len(CAMERA_PREFIX) :] for k in keys if k.startswith(CAMERA_PREFIX)]
-
-
-@dataclass
-class RobotCapabilities:
-    """适配器声明的能力（数据布局声明）。
-
-    ``action_spaces`` = **支持的动作空间**列表（缺省仅关节空间）：各个空间的值都按臂展开、
-    维度**各不相同**（joint / pose / pose_delta = 每臂 6，gripper = 每臂 1），故维度以
-    ``action_dims`` 字典给出（``action_dim`` 保留为 adapter 缺省布局维度的兼容字段）。
-    ``pose_frame`` 声明位姿动作与观测共用的坐标系；无位姿能力时为 ``unknown``。
-
-    观测**常驻**（与动作空间无关）：``observations/qpos`` = **状态向量**（每臂「值 + 夹爪」交错）、
-    ``action`` = **同维同布局**的本拍实际执行向量；机器人提供时另含 ``observations/pose`` 实测
-    末端位姿与可选的 ``observations/pose_target`` 目标位姿。
-    """
-
-    robot_model_id: str = "unknown"
-    robot_model_version: str = "0.0.0"
-    action_dim: int = 0  # 缺省布局维度（兼容字段）
-    action_spaces: list[str] = field(default_factory=lambda: [ActionSpace.JOINT.value])
-    pose_dim: int = 0  # 位姿观测维度；0 = 不提供 observations/pose
-    # 观测键（如 observations/qpos、observations/images/cam_head）
-    observation_keys: list[str] = field(default_factory=list)
-    # 能力描述 dict：capability -> 是否支持（子类必须显式声明；缺省不支持任何能力）
-    capabilities: dict[AdapterCapability, bool] = field(default_factory=dict)
-    # 新字段只追加在原有位置参数之后，避免旧调用方的位置参数静默错绑。
-    action_dims: dict[str, int] = field(default_factory=dict)  # 各动作空间维度
-    pose_frame: str = "unknown"  # 位姿动作与观测共用的坐标系；无位姿时为 unknown
-
-    @property
-    def image_names(self) -> list[str]:
-        """从观测键推导相机名（observations/images/<name>）。"""
-        return image_names_of(self.observation_keys)
-
-    def supports(self, cap: AdapterCapability) -> bool:
-        """该适配器是否支持给定能力。"""
-        return self.capabilities.get(cap, False)
 
 
 @dataclass
@@ -226,9 +178,7 @@ class RobotAdapter(ABC):
     # 本 adapter 的 entry point 类型（类确定，用于匹配 discover 的 type 加载类）；子类覆盖。
     ADAPTER_TYPE: str = ""
 
-    # 能力声明（类级 dict，供「不实例化」按能力列出 / 过滤 adapter；子类覆盖）。
-    # 实例 ``capabilities`` 属性把本声明并入 RobotCapabilities.capabilities。
-    CAPABILITIES: dict[AdapterCapability, bool] = {}
+    capture_status_supported = True
 
     # ---- 动作布局声明（子类覆盖；供 configure 的臂裁剪 / 动作展开）----
     # **按动作空间**声明每臂维度：``{"joint": 6, "pose": 6, "gripper": 1}``——三个空间
@@ -537,9 +487,13 @@ class RobotAdapter(ABC):
     # ---- capabilities（声明能力）--------------------------------------------
     @property
     @abstractmethod
-    def capabilities(self) -> RobotCapabilities:
-        """声明能力：动作维度 / 观测布局 / 相机。"""
+    def observation_keys(self) -> list[str]:
+        """当前向量布局实际提供的观测键。"""
         raise NotImplementedError
+
+    @property
+    def image_names(self) -> list[str]:
+        return image_names_of(self.observation_keys)
 
     # ---- 状态向量（observations/qpos / action）的布局 ------------------------------
     def state_dim_per_arm(self) -> int:

@@ -182,25 +182,6 @@ def test_health_without_node_returns_empty_robot():
     assert [p["type"] for p in body["adapters"]["policies"]] == ["openpi", "lerobot-act"]
 
 
-def test_adapters_info_returns_capabilities():
-    """GET /v1/adapters：静态列出已注册且已实现的 adapter，与 discover 无关。
-
-    只列 type / available / capabilities（id / name 由 discover 赋予，静态列表不列）。
-    """
-    client = TestClient(create_app(BASE_CFG))
-    body = client.get("/v1/adapters").json()
-    assert {a["type"] for a in body["adapters"]} >= {"test_robot"}
-    for adapter_type in ("test_robot",):
-        info = next(a for a in body["adapters"] if a["type"] == adapter_type)
-        assert "id" not in info and "name" not in info
-        assert info["available"] is True
-        caps = info["capabilities"]
-        assert caps["action_dim"] == 14
-        assert caps["action_dims"] == {"joint": 12, "gripper": 2}
-        assert caps["pose_frame"] == "fk"
-        assert "image_names" in caps and "capabilities" in caps
-
-
 def test_adapters_config_get_set():
     """GET/POST /v1/adapters/config：运行时 adapter 能力配置（命令 / 前端设置，受控操作）。"""
     from motrix_edge.node import EdgeNode

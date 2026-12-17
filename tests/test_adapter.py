@@ -15,7 +15,7 @@
 """adapter 包测试 —— RobotAdapter 契约 + discover 驱动发现（不启动 SDK 进程）。
 
 覆盖：discover_adapter（无进程 → None / 解析自描述）、get_adapter（按 discovered
-实例化 / 未知类型报错 / 能力校验）、adapter_details（静态列出全部注册适配器）、
+实例化 / 未知类型报错）、
 capabilities 能力声明、health / ready。机器人 SDK 进程（HTTP + 共享内存）集成不在常规
 测试套件内。
 """
@@ -30,7 +30,6 @@ from fake_robot import FakeRobotAdapter
 from motrix_edge.adapter import (
     DEFAULT_DISCOVER_HOST,
     DEFAULT_DISCOVER_PORT,
-    adapter_details,
     discover_adapter,
     get_adapter,
     resolve_discover_host,
@@ -45,10 +44,8 @@ from motrix_edge.adapter.base import (
     KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
-    AdapterCapability,
     DiscoveredRobot,
     RobotAdapter,
-    RobotCapabilities,
 )
 from motrix_edge.adapter.dual_piper_adapter import DualPiperAdapter
 from motrix_edge.adapter.http_contract import (
@@ -160,32 +157,6 @@ def test_discover_adapter_none_when_unknown_type(monkeypatch):
     assert discover_adapter(host="127.0.0.1", port=8090) is None
 
 
-# ---- adapter_details（静态列出全部注册适配器，与 discover 无关）---------------
-
-
-def test_adapter_details_lists_all_registered():
-    """adapter_details：静态列出全部注册适配器（不 discover；缺 SDK / 导入失败跳过）。
-
-    只列 type / available / capabilities（id / name 由 discover 赋予，静态列表不列）。
-    """
-    details = adapter_details()
-    assert len(details) >= 1
-    info = next(d for d in details if d["type"] == "test_robot")
-    assert info["type"] == "test_robot"
-    assert "id" not in info and "name" not in info  # id / name 非静态列表项
-    assert info["available"] is True
-    caps = info["capabilities"]
-    assert caps["action_dim"] == 14  # 兼容字段 = 缺省 joint+gripper 布局（双臂 7 × 2）
-    assert caps["action_dims"] == {"joint": 12, "gripper": 2}
-    assert caps["action_spaces"] == ["joint", "gripper"]
-    assert caps["pose_frame"] == "fk"
-    assert caps["state_arms"] == ["left", "right"]
-    assert any(item["name"] == "joint+gripper" for item in caps["action_layouts"])
-    assert caps["image_names"] == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
-    assert caps["capabilities"]["capture"] is True
-    assert caps["capabilities"]["execute"] is True
-
-
 # ---- FakeRobotAdapter 契约（health / ready）----------------------------------
 
 
@@ -199,7 +170,7 @@ def test_health_reflects_availability():
 def test_fake_adapter_applies_combined_and_pose_delta_layouts():
     """进程内 fake 必须真实写入组合段与 pose_delta，不能只记录一次调用。"""
     adapter = FakeRobotAdapter()
-    assert adapter.capabilities.pose_frame == "fk"
+    assert adapter.POSE_FRAME == "fk"
     joints = np.arange(12, dtype=float)
     gripper = np.array([0.25, 0.75])
 
@@ -277,13 +248,12 @@ def test_get_adapter_unknown_type_raises():
 
 def test_capabilities_declares_action_dim_and_observation_keys():
     adapter = get_adapter(make_discovered())
-    caps = adapter.capabilities
-    assert caps.action_dim == 14
-    assert caps.action_dims == {"joint": 12, "gripper": 2}
-    assert caps.action_spaces == ["joint", "gripper"]
-    assert caps.pose_dim == 12
-    assert caps.pose_frame == "fk"
-    assert caps.observation_keys == [
+    assert adapter.action_dim == 14
+    assert adapter.action_dims == {"joint": 12, "gripper": 2}
+    assert [space.value for space in adapter.ACTION_SPACES] == ["joint", "gripper"]
+    assert adapter.pose_dim == 12
+    assert adapter.POSE_FRAME == "fk"
+    assert adapter.observation_keys == [
         KEY_QPOS,
         KEY_ACTION,
         KEY_POSE,
@@ -291,8 +261,8 @@ def test_capabilities_declares_action_dim_and_observation_keys():
         f"{CAMERA_PREFIX}cam_left_wrist",
         f"{CAMERA_PREFIX}cam_right_wrist",
     ]
-    assert KEY_POSE_TARGET not in caps.observation_keys
-    assert caps.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
+    assert KEY_POSE_TARGET not in adapter.observation_keys
+    assert adapter.image_names == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
 
 
 _VALID_DUAL_ARM_POSE = np.asarray(
@@ -336,7 +306,7 @@ def test_test_robot_observe_returns_pose_for_enabled_arms(monkeypatch, enabled_a
     assert obs is not None
     np.testing.assert_array_equal(obs[KEY_POSE], expected_pose)
     assert adapter.pose_dim == expected_pose.size
-    assert KEY_POSE in adapter.capabilities.observation_keys
+    assert KEY_POSE in adapter.observation_keys
 
 
 def test_dual_alicia_adapter_separates_pose_observation_from_cartesian_actions(monkeypatch):
@@ -358,47 +328,17 @@ def test_dual_alicia_adapter_separates_pose_observation_from_cartesian_actions(m
     monkeypatch.setattr("motrix_edge.adapter.http_shm_adapter.ObsShmReader", _Reader)
     adapter = get_adapter(make_discovered(name="Dual Alicia Piper", type="dual_alicia_piper"))
 
-    caps = adapter.capabilities
-    assert caps.action_spaces == ["joint", "gripper"]
-    assert caps.action_dims == {"joint": 12, "gripper": 2}
-    assert KEY_POSE in caps.observation_keys
+    assert [space.value for space in adapter.ACTION_SPACES] == ["joint", "gripper"]
+    assert adapter.action_dims == {"joint": 12, "gripper": 2}
+    assert KEY_POSE in adapter.observation_keys
     assert adapter.pose_dim == 12
     assert KEY_POSE in adapter.observe()
-
-
-def test_capabilities_dict_and_supports():
-    adapter = get_adapter(make_discovered())
-    caps = adapter.capabilities
-    assert caps.capabilities[AdapterCapability.CAPTURE] is True
-    assert caps.capabilities[AdapterCapability.EXECUTE] is True
-    assert caps.supports(AdapterCapability.CAPTURE) is True
-    assert caps.supports(AdapterCapability.EXECUTE) is True
-    # 未声明的能力 → False（supports 缺省为 False）
-    assert RobotCapabilities(capabilities={}).supports(AdapterCapability.CAPTURE) is False
-
-
-def test_capabilities_preserves_legacy_positional_field_order():
-    """新增能力字段不得改变既有位置参数的绑定顺序。"""
-    capabilities = {AdapterCapability.EXECUTE: True}
-    caps = RobotCapabilities("robot", "1.0", 14, ["joint"], 12, [KEY_QPOS], capabilities)
-
-    assert caps.robot_model_id == "robot"
-    assert caps.robot_model_version == "1.0"
-    assert caps.action_dim == 14
-    assert caps.action_spaces == ["joint"]
-    assert caps.pose_dim == 12
-    assert caps.observation_keys == [KEY_QPOS]
-    assert caps.capabilities is capabilities
-    assert caps.action_dims == {}
-    assert caps.pose_frame == "unknown"
 
 
 def test_fallback_when_no_discovered():
     """无 discover（进程内测试）→ 回退类级常量身份 / 能力。"""
     adapter = test_adapter_mod.TestRobotAdapter()
     assert adapter.name == "test_robot"
-    assert adapter.capabilities.robot_model_id == "test-robot"
-    assert adapter.capabilities.robot_model_version == "0.0.0"
     assert adapter.action_dim == 14
     assert adapter.images == ["cam_head", "cam_left_wrist", "cam_right_wrist"]
     assert adapter.sdk_url == "http://127.0.0.1:8090"
@@ -407,21 +347,6 @@ def test_fallback_when_no_discovered():
 def test_robot_adapters_lists_entry_points():
     names = {t for t, _, _ in robot_adapters()}
     assert names >= {"test_robot", "dual_piper", "dual_alicia_piper"}
-
-
-def test_get_adapter_with_required_capability():
-    # TestRobotAdapter 同时支持采集 + 执行 → 两个能力都能通过校验
-    cap = get_adapter(make_discovered(), required_capability=AdapterCapability.CAPTURE)
-    assert isinstance(cap, RobotAdapter)
-    exc = get_adapter(make_discovered(), required_capability=AdapterCapability.EXECUTE)
-    assert isinstance(exc, RobotAdapter)
-
-
-def test_robot_adapters_filters_by_capability():
-    expected = {"test_robot", "dual_piper", "dual_alicia_piper"}
-    assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.CAPTURE)}
-    assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.EXECUTE)}
-    assert expected <= {t for t, _, _ in robot_adapters(AdapterCapability.STREAMING)}
 
 
 # ---- execute（校验维度再发送）------------------------------------------------
@@ -773,7 +698,7 @@ def test_configure_default_enables_all_arms():
     assert adapter.enabled_arms == ["left", "right"]
     assert adapter.action_dim == 14
     assert adapter.action_dims == {"joint": 12, "gripper": 2}
-    assert adapter.capabilities.action_dim == 14
+    assert adapter.action_dim == 14
 
 
 def test_configure_right_arm_changes_dim_and_expands():
@@ -783,7 +708,7 @@ def test_configure_right_arm_changes_dim_and_expands():
     assert adapter.enabled_arms == ["right"]
     assert adapter.action_dim == 7
     assert adapter.action_dims == {"joint": 6, "gripper": 1}
-    assert adapter.capabilities.action_dim == 7
+    assert adapter.action_dim == 7
 
     adapter.execute(np.arange(6, dtype=np.float64), layout="joint")
     expected = [0.0] * 6 + list(np.arange(6, dtype=np.float64))  # 左臂 home（0），右臂动作
@@ -844,7 +769,7 @@ def test_configure_cameras_subset():
     adapter = test_adapter_mod.TestRobotAdapter()
     adapter.configure(enabled_cameras=["cam_head", "cam_right_wrist"])
     assert adapter.images == ["cam_head", "cam_right_wrist"]
-    assert adapter.capabilities.image_names == ["cam_head", "cam_right_wrist"]
+    assert adapter.image_names == ["cam_head", "cam_right_wrist"]
 
 
 def test_fake_adapter_matches_configure_and_action_signatures():
@@ -852,7 +777,7 @@ def test_fake_adapter_matches_configure_and_action_signatures():
     adapter.configure(enabled_cameras=["cam_head"])
 
     assert adapter.images == ["cam_head"]
-    assert adapter.capabilities.image_names == ["cam_head"]
+    assert adapter.image_names == ["cam_head"]
     adapter.execute([0.0] * 12, layout="joint", arms=None)
     assert adapter.rollout([0.0] * 12, layout="joint", arms=None) is True
 
@@ -986,9 +911,9 @@ def test_fake_robot_reports_default_layout_dimension():
 
     assert adapter.DEFAULT_LAYOUT == "joint+gripper"
     assert adapter.HAS_POSE_TARGET is True
-    assert adapter.capabilities.action_dim == 14
-    assert adapter.capabilities.pose_dim == 12
-    assert KEY_POSE_TARGET in adapter.capabilities.observation_keys
+    assert adapter.action_dim == 14
+    assert adapter.pose_dim == 12
+    assert KEY_POSE_TARGET in adapter.observation_keys
 
 
 def test_fake_robot_capture_status_exposes_configurable_recorder_diagnostics():

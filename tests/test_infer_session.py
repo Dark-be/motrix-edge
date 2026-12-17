@@ -133,7 +133,6 @@ class _FakeAdapter:
         self.rollout_error: Exception | None = None
         self.images = list(images) if images is not None else None  # 启用相机（adapter config 决定）
         self.action_dim = action_dim  # 启用臂 qpos 维数
-        self.capabilities = SimpleNamespace(supports=lambda cap: True)  # EXECUTE 能力校验通过
         self._observations = iter(observations) if observations is not None else None
         # 录制（capture episode start/end/cancel）+ 采集元信息同步记录
         self.start_capture_calls = 0

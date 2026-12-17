@@ -33,11 +33,9 @@ from motrix_edge.adapter.base import (
     KEY_POSE_TARGET,
     KEY_QPOS,
     ActionSpace,
-    AdapterCapability,
     CaptureStatus,
     HealthStatus,
     RobotAdapter,
-    RobotCapabilities,
 )
 
 
@@ -51,7 +49,6 @@ class FakeRobotAdapter(RobotAdapter):
     """
 
     NAME = "test_robot"
-    ROBOT_MODEL_ID = "test-robot"
     # 无臂概念（``ARM_NAMES`` 空）→ 「每臂维度」即整机维度：12 关节（双臂量级）+ 2 夹爪；
     # 四个动作空间各自只表达一件事，故值都按空间取
     # （joint 12 / pose 12 / pose_delta 12 / gripper 2）。
@@ -111,21 +108,8 @@ class FakeRobotAdapter(RobotAdapter):
 
     # -- 能力 ---------------------------------------------------------------
     @property
-    def capabilities(self) -> RobotCapabilities:
-        keys = [KEY_QPOS, KEY_ACTION, KEY_POSE, KEY_POSE_TARGET] + [f"{CAMERA_PREFIX}{img}" for img in self.images]
-        return RobotCapabilities(
-            robot_model_id=self.ROBOT_MODEL_ID,
-            action_dim=self.action_dim,
-            action_dims=dict(self.action_dims),
-            action_spaces=[space.value for space in self.ACTION_SPACES],
-            pose_dim=self.pose_dim,
-            pose_frame=self.POSE_FRAME,
-            observation_keys=keys,
-            capabilities={
-                AdapterCapability.CAPTURE: True,
-                AdapterCapability.EXECUTE: True,
-            },
-        )
+    def observation_keys(self) -> list[str]:
+        return [KEY_QPOS, KEY_ACTION, KEY_POSE, KEY_POSE_TARGET] + [f"{CAMERA_PREFIX}{img}" for img in self.images]
 
     # -- 健康 / 释放 ----------------------------------------------------------
     def release(self) -> None:
