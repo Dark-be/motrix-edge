@@ -10,6 +10,7 @@ from motrix_edge.adapter.assembly_client import AssemblyAdapter, AssemblyClient
 from motrix_edge.adapter.base import AdapterCapability
 from motrix_edge.command import (
     CMD_COMPONENT_EXECUTE,
+    CMD_COMPONENT_EXECUTE_MANY,
     Command,
     CommandDispatcher,
     CommandResult,
@@ -72,6 +73,10 @@ def test_discover_assembly_after_legacy_endpoint_returns_404(monkeypatch):
 
 def test_component_command_and_read_routes():
     def respond(request):
+        if request.url.path == "/v2/commands/batch":
+            return httpx.Response(
+                200, json={"state": "accepted", "results": [{"index": 0, "result": {"state": "accepted"}}]}
+            )
         if request.url.path == "/v2/commands":
             return httpx.Response(200, json={"state": "accepted"})
         if request.url.path == "/v2/observations":
@@ -101,6 +106,14 @@ def test_component_command_and_read_routes():
         )
     )
     assert replies.pop().data["state"] == "accepted"
+    node._dispatch(
+        Command(
+            CMD_COMPONENT_EXECUTE_MANY,
+            params={"commands": [{"component": "base", "operation": "navigate_to_pose", "target": goal}]},
+            reply_to=replies.append,
+        )
+    )
+    assert replies.pop().data["results"][0]["index"] == 0
     node._dispatch(
         Command(
             CMD_COMPONENT_EXECUTE,
@@ -190,8 +203,10 @@ def test_component_commands_allow_vendor_round_trip_time():
     bus = Bus()
     dispatcher = CommandDispatcher(bus)
     dispatcher.dispatch(CMD_COMPONENT_EXECUTE)
+    dispatcher.dispatch(CMD_COMPONENT_EXECUTE_MANY)
     dispatcher.dispatch("robot execute")
     assert bus.timeouts == [
         (CMD_COMPONENT_EXECUTE, 20.0),
+        (CMD_COMPONENT_EXECUTE_MANY, 60.0),
         ("robot execute", 5.0),
     ]

@@ -40,6 +40,7 @@ CMD_ROBOT_ESTOP = "robot estop"  # 急停（安全停止 + 转 ERROR；全局安
 CMD_ROBOT_EXECUTE = "robot execute"  # 直接下发 raw 动作（位置参数 action，逗号分隔数字）
 CMD_ROBOT_TELEOP = "robot teleop"  # 设置遥操作（位置参数 enabled = true/false；可选 mode = absolute|delta 人工接管）
 CMD_COMPONENT_EXECUTE = "component execute"  # 装配式机器人：向具名组件提交操作
+CMD_COMPONENT_EXECUTE_MANY = "component execute many"  # 有序提交多个组件目标
 CMD_CAPTURE_EPISODE_START = "capture episode start"  # 开始一轮采集（episode 开始）
 CMD_CAPTURE_EPISODE_END = "capture episode end"  # 结束一轮采集（episode 结束）
 CMD_CAPTURE_EPISODE_CANCEL = "capture episode cancel"  # 取消当前采集（停止且丢弃本轮文件）

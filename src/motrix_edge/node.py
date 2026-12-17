@@ -43,6 +43,7 @@ from motrix_edge.command import (
     CMD_CAPTURE_META_EDIT,
     CMD_CAPTURE_META_LIST,
     CMD_COMPONENT_EXECUTE,
+    CMD_COMPONENT_EXECUTE_MANY,
     CMD_INFER_CONFIG,
     CMD_INFER_CONFIG_SET,
     CMD_INFER_MODEL,
@@ -565,6 +566,7 @@ class EdgeNode:
             CMD_ROBOT_EXECUTE,
             CMD_ROBOT_TELEOP,
             CMD_COMPONENT_EXECUTE,
+            CMD_COMPONENT_EXECUTE_MANY,
         ):
             expired = expired_command_result(cmd, cmd.name)
             if expired is not None:
@@ -610,6 +612,37 @@ class EdgeNode:
                 return True
             except Exception as exc:
                 self._reply_adapter_error(cmd, "component command", exc)
+                return True
+            self._reply(cmd, ok_result(node_state=self.state, **data))
+            return True
+        if cmd.name == CMD_COMPONENT_EXECUTE_MANY:
+            if self.state != NodeState.READY:
+                self._reply(
+                    cmd,
+                    CommandResult(status="rejected", error="component commands require READY", code=ErrorCode.CONFLICT),
+                )
+                return True
+            operation = getattr(self.adapter, "execute_operations", None)
+            if not callable(operation):
+                self._reply(
+                    cmd,
+                    CommandResult(
+                        status="rejected", error="component batches unsupported", code=ErrorCode.NOT_IMPLEMENTED
+                    ),
+                )
+                return True
+            try:
+                if set(cmd.params) != {"commands"} or not isinstance(cmd.params["commands"], list):
+                    raise ValueError("batch command requires a commands list")
+                data = operation(cmd.params["commands"])
+            except ValueError as exc:
+                self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.INVALID_ARGUMENT))
+                return True
+            except RuntimeError as exc:
+                self._reply(cmd, CommandResult(status="rejected", error=str(exc), code=ErrorCode.CONFLICT))
+                return True
+            except Exception as exc:
+                self._reply_adapter_error(cmd, "component batch", exc)
                 return True
             self._reply(cmd, ok_result(node_state=self.state, **data))
             return True

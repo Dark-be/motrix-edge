@@ -20,6 +20,7 @@ import httpx
 
 from .assembly_contract import (
     PATH_ASSEMBLY_COMMANDS,
+    PATH_ASSEMBLY_COMMANDS_BATCH,
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
@@ -72,6 +73,11 @@ class AssemblyClient:
         response = self._client.post(
             PATH_ASSEMBLY_COMMANDS, json={"component": component, "operation": operation, "target": target}
         )
+        response.raise_for_status()
+        return response.json()
+
+    def execute_many(self, commands: list[dict[str, Any]]) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_COMMANDS_BATCH, json={"commands": commands}, timeout=65.0)
         response.raise_for_status()
         return response.json()
 
@@ -202,6 +208,9 @@ class AssemblyAdapter:
 
     def execute_operation(self, component: str, operation: str, target: object) -> dict:
         return self.client.execute(component, operation, target)
+
+    def execute_operations(self, commands: list[dict[str, object]]) -> dict:
+        return self.client.execute_many(commands)
 
     def observe_component(self, component: str, name: str) -> object:
         return self.client.observe(component, name)

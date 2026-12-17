@@ -36,6 +36,7 @@ from .naming import (
     CMD_CAPTURE_META_LIST,
     CMD_CAPTURE_SYNC,
     CMD_COMPONENT_EXECUTE,
+    CMD_COMPONENT_EXECUTE_MANY,
     CMD_INFER_CONFIG,
     CMD_INFER_CONFIG_SET,
     CMD_INFER_CONNECT,
@@ -168,6 +169,7 @@ def build_command_registry() -> CommandRegistry:
         CommandSpec(name=CMD_ROBOT_EXECUTE, positional=("action", "layout")),  # execute <action> [layout]
         CommandSpec(name=CMD_ROBOT_TELEOP, positional=("enabled", "mode")),  # robot teleop <true|false> [mode]
         CommandSpec(name=CMD_COMPONENT_EXECUTE, positional=("component", "operation", "target")),
+        CommandSpec(name=CMD_COMPONENT_EXECUTE_MANY, positional=("commands",)),
         CommandSpec(name=CMD_CAPTURE_EPISODE_START),  # capture episode start
         CommandSpec(name=CMD_CAPTURE_EPISODE_END),  # capture episode end
         CommandSpec(name=CMD_CAPTURE_EPISODE_CANCEL),  # capture episode cancel
