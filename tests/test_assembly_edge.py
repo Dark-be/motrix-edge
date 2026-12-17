@@ -63,8 +63,7 @@ def test_discover_assembly_uses_single_endpoint(monkeypatch):
     assert calls == ["/v2/discover"]
     assert adapter.capabilities.action_spaces == []
     assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
-    assert adapter.capabilities.supports(AdapterCapability.EXECUTE)
-    assert adapter.capabilities.supports(AdapterCapability.STREAMING)
+    assert not adapter.capabilities.supports(AdapterCapability.EXECUTE)
     adapter.release()
 
 

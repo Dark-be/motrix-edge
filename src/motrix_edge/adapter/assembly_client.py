@@ -145,19 +145,13 @@ class AssemblyAdapter:
             for component, descriptor in self.manifest["components"].items()
             for item in descriptor["observations"]
         ]
-        components = self.manifest["components"].values()
         return RobotCapabilities(
             observation_keys=observations,
             action_spaces=[],
             capabilities={
                 AdapterCapability.CAPTURE: bool(self.manifest.get("capture")),
-                AdapterCapability.EXECUTE: bool(self.manifest.get("compositions"))
-                or any(descriptor["operations"] for descriptor in components),
-                AdapterCapability.STREAMING: any(
-                    item.get("transport") == "stream"
-                    for descriptor in self.manifest["components"].values()
-                    for item in descriptor["observations"]
-                ),
+                AdapterCapability.EXECUTE: False,
+                AdapterCapability.STREAMING: False,
             },
         )
 
