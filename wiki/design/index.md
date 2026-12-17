@@ -26,6 +26,7 @@
 -   [Edge Web Console（前端）](./motrix_edge_web_console.md)
 -   [robot-pipeline 装配运行时](./robot_pipeline_runtime.md)
 -   [机器人控制器与传感器架构](./robot_assembly.md)
+-   [睿尔曼单臂移动机器人](./single_rm_mobile.md)
 -   [robot-pipeline 机器档案（每台机器一份配置）](./robot_pipeline_machine_profile.md)
 -   [Piper 位姿求解器](./robot_pipeline_cartesian.md)
 -   [robot-pipeline 组件动作空间](./robot_pipeline_action_spaces.md)

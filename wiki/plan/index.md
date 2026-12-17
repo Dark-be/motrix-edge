@@ -13,6 +13,7 @@
 
 ## 索引
 
+-   [Single RM Mobile 实施计划](./single_rm_mobile_plan.md)
 -   [Edge 采集文件上传实施计划](./edge_capture_upload_plan.md)
 -   [Edge Web Console（前端）实施计划](./motrix_edge_web_console_plan.md)
 -   [ACT 走 Lerobot gRPC AsyncInference + transport 通用化实施计划](./motrix_edge_policy_act_grpc_plan.md)
