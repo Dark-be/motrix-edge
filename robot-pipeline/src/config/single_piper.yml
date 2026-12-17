@@ -19,6 +19,7 @@ robot:
       control:
         mode: mit
         max_joint_speed_rad_s: 3.14
+        init_joint: [0, 0, 0, 0, 0, 0]
         mit: { profile: default }
         gravity: { enabled: true, alpha: 1.0, t_ff_limit: 16.0, params: gravity/piper_6dof.json }
   teleop:

@@ -13,7 +13,7 @@
 -   `single_rm_mobile.yml`：RM65 单臂、WATER 底盘与可选腕部 RealSense；现场填写机械臂、底盘地址和 UDP 监听端口。
 -   `test_robot.yml`：无需硬件的双臂三相机演示机型，头部相机提供合成深度。
 
-`robot.controllers` 和 `robot.sensors` 以组件名为键。每个控制器自行解析端口、MIT、重力、IK 和限速配置；每个相机自行解析分辨率、帧率及深度对齐设置。机器档案放在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/<machine>.yml`，按配置树深合并，适合填入现场端口和相机序列号。缺少必需连接参数时启动会报错。
+`robot.controllers` 和 `robot.sensors` 以组件名为键。每个控制器自行解析端口、MIT、重力、IK 和限速配置；执行臂的 `control.init_joint` 是 `robot reset` 提交的六关节目标，可在机器档案中单独覆盖。每个相机自行解析分辨率、帧率及深度对齐设置。机器档案放在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/<machine>.yml`，按配置树深合并，适合填入现场端口和相机序列号。缺少必需连接参数时启动会报错。
 
 ## 启动
 

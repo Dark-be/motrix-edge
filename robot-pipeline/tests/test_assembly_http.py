@@ -4,6 +4,7 @@ import yaml
 from fastapi.testclient import TestClient
 from robot.base_robot import BaseRobot
 from robot.controller.controller import Controller
+from robot.controller.test_arm_controller import TestArmController as VirtualArm
 from robot.sensor.sensor import Sensor
 from server.assembly_server import create_assembly_app
 from server.robot_server import build_app
@@ -101,6 +102,21 @@ def test_base_only_http_discovery_and_navigation():
         assert batch.json()["state"] == "accepted"
         assert len(batch.json()["results"]) == 2
     assert not robot.ready
+
+
+def test_reset_submits_configured_arm_target_without_moving_base():
+    robot = BaseRobot(
+        "mobile_arm",
+        controllers={
+            "arm": VirtualArm("arm", {"control": {"init_joint": [1, 0, 0, 0, 0, 0]}}),
+            "base": Base(),
+        },
+    )
+    with TestClient(create_assembly_app(robot, control_hz=0.01)) as http:
+        edge = AssemblyClient("http://testserver", client=http)
+        assert edge.reset() == {"state": "accepted", "components": ["arm"]}
+        assert robot.controllers["arm"]._target_joint.tolist() == [1, 0, 0, 0, 0, 0]
+        assert robot.controllers["base"].navigation_status == {"state": "idle"}
 
 
 def test_main_robot_server_selects_assembly_runtime(tmp_path, monkeypatch):

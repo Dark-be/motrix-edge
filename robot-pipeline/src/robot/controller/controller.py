@@ -49,6 +49,10 @@ class Controller:
     def stop(self):
         pass
 
+    def reset(self) -> bool:
+        """Submit this controller's configured initial target, if any."""
+        return False
+
     def tick(self, dt: float):
         pass
 

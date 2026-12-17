@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from motrix_edge.adapter import discover_adapter
@@ -64,6 +65,9 @@ def test_discover_assembly_uses_single_endpoint(monkeypatch):
     assert adapter.capabilities.action_spaces == []
     assert adapter.capabilities.observation_keys == ["base/map_pose", "base/navigation_status", "camera/head/frame"]
     assert not adapter.capabilities.supports(AdapterCapability.EXECUTE)
+    assert adapter.capabilities.supports(AdapterCapability.STREAMING)
+    with pytest.raises(ValueError, match="legacy arm/camera selection"):
+        adapter.configure(enabled_arms=["left"])
     adapter.release()
 
 
@@ -188,6 +192,7 @@ def test_capture_capability_uses_existing_edge_capture_methods():
     adapter.end_capture()
     adapter.cancel_capture()
     assert paths == [
+        "/v2/reset",
         "/v2/health",
         "/v1/capture/sync",
         "/v1/capture/start",

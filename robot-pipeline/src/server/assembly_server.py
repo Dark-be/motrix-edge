@@ -30,6 +30,7 @@ from motrix_edge.adapter.assembly_contract import (
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
+    PATH_ASSEMBLY_RESET,
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_STREAMS,
 )
@@ -152,6 +153,15 @@ def create_assembly_app(robot: BaseRobot, *, control_hz: float = 100.0) -> FastA
     def stop() -> dict:
         robot.safe_stop()
         return {"state": "accepted"}
+
+    @app.post(PATH_ASSEMBLY_RESET)
+    def reset() -> dict:
+        try:
+            return robot.reset()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     def capture():
         if robot.capture is None:

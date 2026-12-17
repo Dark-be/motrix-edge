@@ -172,6 +172,17 @@ class BaseRobot:
                 with self._controller_locks[name]:
                     controller.stop()
 
+    def reset(self) -> dict[str, Any]:
+        if not self.ready:
+            raise RuntimeError("robot is not ready")
+        submitted = []
+        with self._motion_lock:
+            for name, controller in self.controllers.items():
+                with self._controller_locks[name]:
+                    if controller.reset():
+                        submitted.append(name)
+        return {"state": "accepted", "components": submitted}
+
     def tick(self, dt: float) -> None:
         if not self.ready:
             raise RuntimeError("robot is not ready")

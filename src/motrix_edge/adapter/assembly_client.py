@@ -24,6 +24,7 @@ from .assembly_contract import (
     PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
+    PATH_ASSEMBLY_RESET,
     PATH_ASSEMBLY_STOP,
     PATH_ASSEMBLY_STREAMS,
 )
@@ -115,6 +116,11 @@ class AssemblyClient:
         response.raise_for_status()
         return response.json()
 
+    def reset(self) -> dict:
+        response = self._client.post(PATH_ASSEMBLY_RESET)
+        response.raise_for_status()
+        return response.json()
+
     def capture_command(self, path: str, payload: dict | None = None) -> None:
         response = self._client.post(path, json=payload)
         if response.status_code == 422:
@@ -151,7 +157,11 @@ class AssemblyAdapter:
             capabilities={
                 AdapterCapability.CAPTURE: bool(self.manifest.get("capture")),
                 AdapterCapability.EXECUTE: False,
-                AdapterCapability.STREAMING: False,
+                AdapterCapability.STREAMING: any(
+                    item.get("transport") == "stream"
+                    for descriptor in self.manifest["components"].values()
+                    for item in descriptor["observations"]
+                ),
             },
         )
 
@@ -163,8 +173,12 @@ class AssemblyAdapter:
     def ready(self) -> bool:
         return self.health().ok
 
+    def configure(self, *, enabled_arms=None, enabled_cameras=None) -> None:
+        if enabled_arms is not None or enabled_cameras is not None:
+            raise ValueError("assembled robots do not use legacy arm/camera selection")
+
     def reset(self) -> None:
-        """The assembled robot is connected by the process lifespan."""
+        self.client.reset()
 
     def set_teleop(self, enabled: bool, mode: str | None = None) -> None:
         self.execute_operation("robot", "teleop", {"enabled": enabled, "mode": mode or "absolute"})

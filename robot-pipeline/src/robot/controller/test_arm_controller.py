@@ -42,6 +42,16 @@ class TestArmController(Controller):
         if self.max_joint_speed_rad_s <= 0:
             raise ValueError("max_joint_speed_rad_s must be positive")
         self.joint = np.zeros(6, dtype=np.float64)
+        self.init_joint = None
+        if "init_joint" in control:
+            joint = np.asarray(control["init_joint"], dtype=np.float64)
+            if (
+                joint.shape != (6,)
+                or not np.all(np.isfinite(joint))
+                or np.any((joint < self.JOINT_MIN) | (joint > self.JOINT_MAX))
+            ):
+                raise ValueError("init_joint must contain six joints within virtual arm limits")
+            self.init_joint = joint.copy()
         self.gripper = 0.0
         self._target_joint: np.ndarray | None = None
 
@@ -141,3 +151,10 @@ class TestArmController(Controller):
 
     def stop(self) -> None:
         self._target_joint = None
+
+    def reset(self) -> bool:
+        if self.init_joint is None:
+            return False
+        self.stop()
+        self.execute("joint_target", self.init_joint)
+        return True

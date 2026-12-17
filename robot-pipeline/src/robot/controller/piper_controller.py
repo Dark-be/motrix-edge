@@ -125,6 +125,7 @@ class PiperController(Controller):
             if not isinstance(control, dict) or set(control) - {
                 "mode",
                 "max_joint_speed_rad_s",
+                "init_joint",
                 "mit",
                 "gravity",
                 "ik",
@@ -137,6 +138,9 @@ class PiperController(Controller):
             if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed <= 0:
                 raise ValueError(f"controller {name!r} requires positive finite max_joint_speed_rad_s")
             self.max_joint_speed_rad_s = float(speed)
+            self.init_joint = self._vector(control["init_joint"], 6, "init_joint") if "init_joint" in control else None
+            if self.init_joint is not None and (role != "follower" or not _KINEMATICS.within_limits(self.init_joint)):
+                raise ValueError(f"controller {name!r} init_joint requires a follower and valid joint limits")
             self.configured_mit_profile = resolve_mit_profiles({"mit": control.get("mit", {})}, (name,))[name]
             self.configured_gravity = control.get("gravity")
             self.ik_config = control.get("ik", {})
@@ -144,6 +148,7 @@ class PiperController(Controller):
                 raise ValueError(f"controller {name!r} control.ik must be a mapping")
         else:
             self.ik_config = {}
+            self.init_joint = None
         self._target_joint: np.ndarray | None = None
         self._commanded_joint: np.ndarray | None = None
         self._target_gripper: float | None = None
@@ -387,6 +392,13 @@ class PiperController(Controller):
     def stop(self) -> None:
         self._target_joint = None
         self._target_gripper = None
+
+    def reset(self) -> bool:
+        if self.init_joint is None or self.role != "follower":
+            return False
+        self.stop()
+        self.execute("joint_target", self.init_joint)
+        return True
 
     @_require_robot
     def get_joint(self):

@@ -47,16 +47,24 @@ class RmController(Controller):
         if type(udp_port) is not int or not 0 < udp_port < 65536:
             raise ValueError(f"controller {name!r} requires local UDP port")
         control = config.get("control", {})
-        if not isinstance(control, dict) or set(control) - {"max_joint_speed_rad_s", "joint_limits_rad", "ik"}:
+        if not isinstance(control, dict) or set(control) - {
+            "max_joint_speed_rad_s",
+            "init_joint",
+            "joint_limits_rad",
+            "ik",
+        }:
             raise ValueError(f"controller {name!r} has invalid control config")
         speed = control.get("max_joint_speed_rad_s")
         if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
             raise ValueError(f"controller {name!r} requires positive max_joint_speed_rad_s")
         self.max_joint_speed_rad_s = float(speed)
+        self.init_joint = self._vector(control["init_joint"], "init_joint") if "init_joint" in control else None
         self.ik_config = control.get("ik", {})
         if not isinstance(self.ik_config, dict) or set(self.ik_config) - IK_CONFIG_KEYS:
             raise ValueError(f"controller {name!r} has invalid IK config")
         self.kinematics = kinematics or Rm65Kinematics(control.get("joint_limits_rad"))
+        if self.init_joint is not None and not self.kinematics.within_limits(self.init_joint):
+            raise ValueError(f"controller {name!r} init_joint exceeds configured limits")
         self._arm_state_at = 0.0
         self.arm = arm or RmArmChannel(host, port, name=f"{name}.tcp", on_state=self._on_arm_state)
         self.udp = udp or RmUdpMonitor(udp_port, name=f"{name}.udp")
@@ -165,3 +173,10 @@ class RmController(Controller):
         self._target_joint = None
         self._target_gripper = None
         self._commanded_joint = None
+
+    def reset(self) -> bool:
+        if self.init_joint is None:
+            return False
+        self.stop()
+        self.execute("joint_target", self.init_joint)
+        return True

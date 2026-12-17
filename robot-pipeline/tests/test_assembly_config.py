@@ -37,6 +37,15 @@ def test_machine_profile_fills_one_controller_port():
     assert robot.controllers["arm"].max_joint_speed_rad_s == 1.0
 
 
+def test_machine_profile_overrides_one_arm_initial_joint():
+    settings = model()
+    settings["controllers"]["arm"]["control"]["init_joint"] = [0, 0, 0, 0, 0, 0]
+    merged = deep_merge(settings, {"controllers": {"arm": {"control": {"init_joint": [0, 0.2, 0, 0, 0, 0]}}}})
+    robot = build_robot(merged)
+    assert robot.controllers["arm"].init_joint.tolist() == [0, 0.2, 0, 0, 0, 0]
+    assert robot.controllers["master"].init_joint is None
+
+
 def test_default_factory_rejects_missing_port_before_hardware_import():
     config = model()
     config["controllers"]["arm"]["port"] = ""

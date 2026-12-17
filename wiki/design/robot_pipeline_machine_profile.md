@@ -16,12 +16,14 @@
 
 ```yaml
 robot:
-  controllers:
-    master/left: {port: can_master_left}
-    arm/left: {port: can_left}
-    base: {host: 192.168.1.10}
-  sensors:
-    camera/head: {serial: "123456"}
+    controllers:
+        master/left: { port: can_master_left }
+        arm/left: { port: can_left, control: { init_joint: [0, 0.2, 0, 0, 0, 0] } }
+        base: { host: 192.168.1.10 }
+    sensors:
+        camera/head: { serial: "123456" }
 ```
 
 机型类决定组件类型，控制器与传感器分别解析自己的配置。缺少必需端口或序列号时在构造阶段报错，避免连接到错误设备。配置契约见 [机器人装配](./robot_assembly.md)。
+
+执行臂的 `control.init_joint` 在机型配置中给出默认复位姿态；机器档案按组件覆盖，列表整体替换。Edge 转发复位请求，不另存姿态。

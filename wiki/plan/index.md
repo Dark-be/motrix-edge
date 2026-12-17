@@ -18,5 +18,4 @@
 -   [ACT 走 Lerobot gRPC AsyncInference + transport 通用化实施计划](./motrix_edge_policy_act_grpc_plan.md)
 -   [robot-pipeline 控制 / 观测双线程实施计划](./robot_pipeline_control_thread_plan.md)
 -   [RTC 过渡策略（权重过渡 / 连续过渡）实施计划](./motrix_edge_rtc_transition_plan.md)
--   [装配机器人复位与适配器契约计划](./assembly_reset_plan.md)
 <!-- 新增计划文档后在此登记标题链接。 -->

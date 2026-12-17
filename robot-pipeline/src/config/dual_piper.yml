@@ -16,14 +16,14 @@ robot:
         driver: piper,
         role: follower,
         port: can_left,
-        control: { mode: mit, max_joint_speed_rad_s: 3.14, mit: { profile: default } },
+        control: { mode: mit, max_joint_speed_rad_s: 3.14, init_joint: [0, 0, 0, 0, 0, 0], mit: { profile: default } },
       }
     arm/right:
       {
         driver: piper,
         role: follower,
         port: can_right,
-        control: { mode: mit, max_joint_speed_rad_s: 3.14, mit: { profile: default } },
+        control: { mode: mit, max_joint_speed_rad_s: 3.14, init_joint: [0, 0, 0, 0, 0, 0], mit: { profile: default } },
       }
   sensors:
     camera/head:
