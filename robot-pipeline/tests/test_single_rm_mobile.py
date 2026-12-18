@@ -8,6 +8,7 @@ from robot import build_robot
 from robot.controller.rm_controller import RmController
 from robot.controller.rm_protocol import build_gripper_position, build_movej_canfd
 from robot.kinematics.rm65 import Rm65Kinematics
+from robot.kinematics.transforms import pose7_to_transform
 
 
 class ArmChannel:
@@ -54,6 +55,15 @@ def test_rm_controller_limits_joints_and_uses_one_tick_per_command():
     assert arm.sent[-1]["command"] == "set_gripper_position"
     with pytest.raises(ValueError, match="limits"):
         controller.execute("joint_target", [10, 0, 0, 0, 0, 0])
+
+
+def test_rm_controller_flange_transform_matches_fk():
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream())
+    joint = np.zeros(6)
+    transform = controller.flange_transform(joint)
+    expected = pose7_to_transform(controller.kinematics.pose(joint))
+    assert transform.shape == (4, 4)
+    assert np.allclose(transform, expected)
 
 
 def test_rm65_pose_round_trip_and_mobile_composition():

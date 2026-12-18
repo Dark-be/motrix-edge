@@ -43,9 +43,13 @@ robot:
             stream:
                 color: { width: 640, height: 480, fps: 30 }
                 depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
+    scene:
+        camera: camera/wrist
+        camera_name: cam_wrist
+        frames: calibration/single_rm_mobile_frames.json
 ```
 
-上述地址仅示意。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
+上述地址仅示意。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。启用腕部相机时，`camera/wrist` 提供 `intrinsics` 观测和 color/depth 流，`scene` 提供同一帧组的 `snapshot`；`scene.snapshot` 以 base64 返回 color/depth，并附带内参、机械臂关节与 FK、手眼变换和底盘 `map_pose`，适合停稳后的低频观察，不替代高频流。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
 
 机器人进程本地调试示例（用 `current_map` 和 `map_pose` 的实测值替换导航目标）：
 

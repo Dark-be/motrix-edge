@@ -19,6 +19,19 @@
 
 相机通过 `frame/color`、`frame/depth` 流提供，深度配置可选择对齐彩色图。无相机时仍能启动臂和底盘。机器人不定义录制映射，导航不生成 episode。
 
+## 同步场景快照与坐标链
+
+腕部相机启用深度时使用与彩色图对齐的深度流。相机组件提供 `intrinsics` 观测，返回 color 和 depth 输出流的有效像素内参；当 depth 为 `aligned_to_color` 时，depth 输出使用 color 内参。
+
+机型在 `robot.scene` 中声明相机、标定中的相机名和标定文件。腕部相机存在时，机型装配计算型 `scene` 传感器；它读取 `robot-pipeline/src/config/calibration/single_rm_mobile_frames.json` 中的 `T_flange_cam`，并用当前关节 FK 组合：
+
+```text
+T_arm_flange(q) = 当前机械臂关节的正解
+T_arm_cam = T_arm_flange(q) @ T_flange_cam
+```
+
+`scene.snapshot` 一次采集返回同一帧组的 color（JPEG）和 depth（PNG）及内参、当前关节与 `T_arm_flange`、`T_flange_cam`、`T_arm_cam`、底盘 `map_pose` 和来源时间戳。图像以 base64 放在 JSON 中，面向停稳后的低频观察；高频图像继续使用相机流。相机、机械臂或底盘在采集期间变化时，快照中的时间戳和机械臂变化标记用于判断数据是否可用。`T_flange_cam` 将相机坐标系变换到法兰坐标系；地图到臂基座的变换不属于本快照，后续由独立标定接入。
+
 ## 控制与现场验收
 
 RM TCP 下发 `movej_canfd` 逐拍关节目标，UDP 接收实测状态；夹爪走 `set_gripper_position`。控制器连接时等待 TCP 心跳和 UDP 新鲜关节帧，不把仅端口可达当作就绪。软停清除待发送机械臂目标并请求取消底盘导航；已发出的机械臂透传帧不能撤回。

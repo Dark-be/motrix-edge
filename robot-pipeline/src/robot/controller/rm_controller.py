@@ -24,7 +24,7 @@ import numpy as np
 
 from robot.kinematics.ik import IK_CONFIG_KEYS, solve_ik
 from robot.kinematics.rm65 import Rm65Kinematics
-from robot.kinematics.transforms import pose6_to_pose7, pose7_to_pose6
+from robot.kinematics.transforms import pose6_to_pose7, pose7_to_pose6, pose7_to_transform
 
 from .controller import Controller
 from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
@@ -125,6 +125,11 @@ class RmController(Controller):
                 "gripper_source": "last_command",
             }
         raise ValueError(f"unknown observation {observation!r}")
+
+    def flange_transform(self, joint: np.ndarray | None = None) -> np.ndarray:
+        """Current Link6 flange pose in arm_base as a 4×4 homogeneous transform."""
+        q = self.read("joint") if joint is None else self._vector(joint, "joint")
+        return pose7_to_transform(self.kinematics.pose(q))
 
     def execute(self, operation: str, target: Any) -> dict[str, str]:
         if operation == "gripper_target":
