@@ -26,7 +26,7 @@ robot_server → 机型类 → BaseRobot
 
 `/v2/commands` 接收 `{component, operation, target}`；`/v2/commands/batch` 依序提交多个命令。批量命令可部分成功，响应列出已接受项和失败项。`/v2/observations` 返回 JSON，`/v2/streams` 返回图像二进制与采样时间。导航命令返回接受结果；是否到达通过底盘的 `navigation_status` 观测读取。
 
-需要逐拍限速的控制器声明 `REQUIRES_TICK`，服务器按 `runtime.control_hz` 调用。WATER 导航由厂家执行，不需要 Edge 持续发送速度。不同控制器有独立锁；慢速底盘调用不阻塞机械臂控制拍。
+需要逐拍限速的控制器声明 `REQUIRES_TICK`，服务器按 `runtime.control_hz` 调用。WATER 地图导航由厂家执行，不需要 Edge 持续发送速度；`base.move_delta` 在机器人进程内以 10 Hz 闭环发送 `/api/joy_control`，任务终止时发送零速，不依赖 Edge 持续驱动。不同控制器有独立锁；底盘相对移动使用独立后台线程，不阻塞机械臂控制拍。
 
 ## 录制
 

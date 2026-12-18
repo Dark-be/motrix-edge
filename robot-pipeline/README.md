@@ -67,9 +67,16 @@ curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/j
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"arm","operation":"tcp_delta","target":[0,0,0.05,0,0,0]}'
 
-# 导航期间持续对准 arm_base 下的相对目标
+# 长距离地图导航
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"base","operation":"navigate_to_pose","target":{"map_id":"<current_map.map_name>","floor":1,"x":0.5,"y":0.5,"yaw":0,"timeout_s":30}}'
+
+# 短距离底盘相对移动：前进 0.10m，最终朝向相对当前左转 30°，不调用 /api/move
+curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
+  -d '{"component":"base","operation":"move_delta","target":{"forward_m":0.10,"left_m":0.0,"turn_rad":0.5236,"timeout_s":20}}'
+curl 'http://127.0.0.1:8090/v2/observations?component=base&name=move_delta_status'
+
+# 导航期间持续对准 arm_base 下的相对目标
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"arm","operation":"track_target","target":[1.0,0.0,0.6]}'
 curl 'http://127.0.0.1:8090/v2/observations?component=arm&name=tracking'
@@ -95,7 +102,7 @@ curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_statu
 
 Edge 从 `/v2/discover` 获取组件名称和操作名，通过 `/v2/commands` 发送 `{component, operation, target}`，通过 `/v2/commands/batch` 依次发送多个目标。`/v2/observations` 返回 JSON 状态，`/v2/streams` 返回相机二进制帧。批量提交不是硬件原子事务；失败响应指出已接受项和失败项。
 
-Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP；额外的 `tcp_delta` 在当前 TCP 系下合成六维增量，`+z` 为夹爪前进方向，`droll/dpitch/dyaw` 分别绕当前 TCP 的 `x/y/z` 轴旋转。`track_target` 接收 `arm_base` 下的三维相对目标，持续把工具 `+z` 轴对准目标并保持 `roll=0`；它只约束姿态，TCP 的 `xyz` 自由，并可通过 `tracking` 观测查看 `desired_rpy`、误差和收敛状态。单 RM 机型的机器人级 `track_map_target` 可把 map 点或当前 `arm_base` 点锚定到地图，导航期间自动换算回 `arm_base` 并更新 `track_target`；`map_tracking.status` 报告缓存的 `map_pose`、换算目标、缓存年龄和失效原因。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose` 和 `stop`，导航状态通过 `navigation_status` 观测查询。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
+Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP；额外的 `tcp_delta` 在当前 TCP 系下合成六维增量，`+z` 为夹爪前进方向，`droll/dpitch/dyaw` 分别绕当前 TCP 的 `x/y/z` 轴旋转。`track_target` 接收 `arm_base` 下的三维相对目标，持续把工具 `+z` 轴对准目标并保持 `roll=0`；它只约束姿态，TCP 的 `xyz` 自由，并可通过 `tracking` 观测查看 `desired_rpy`、误差和收敛状态。单 RM 机型的机器人级 `track_map_target` 可把 map 点或当前 `arm_base` 点锚定到地图，导航期间自动换算回 `arm_base` 并更新 `track_target`；`map_tracking.status` 报告缓存的 `map_pose`、换算目标、缓存年龄和失效原因。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose`、`move_delta` 和 `stop`：长距离地图导航使用厂家 `/api/move`，短距离搜索和对准使用 `move_delta` 以 10 Hz 通过 `/api/joy_control` 闭环执行并在结束时发送零速，避免全局规划器对微小目标的绕行。`navigation_status` 和 `move_delta_status` 分别报告两类运动的状态。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
 
 ## 检查
 
