@@ -43,7 +43,7 @@ class WaterApi:
 
     def request(self, path: str, **params) -> dict:
         request_id = uuid.uuid4().hex
-        query = urlencode({**params, "uuid": request_id})
+        query = urlencode({**params, "uuid": request_id}, safe=",")
         payload = f"{path}?{query}\n".encode("utf-8")
         deadline = time.monotonic() + self.timeout_s
         decoder = json.JSONDecoder()
