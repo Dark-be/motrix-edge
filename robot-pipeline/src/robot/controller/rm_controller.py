@@ -39,14 +39,23 @@ from robot.kinematics.transforms import (
 
 from .controller import Controller
 from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
+from .rm_tracking import TRACK_CONVERGED_RAD, tracking_metrics, tracking_step, wrist_center
 
 
 class RmController(Controller):
     KIND = "arm"
     REQUIRES_TICK = True
-    OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta", "tcp_delta")
-    OBSERVATIONS = ("joint", "gripper", "pose", "control")
-    FRAMES = {"pose": "arm_base"}
+    OPERATIONS = (
+        "joint_target",
+        "joint_delta",
+        "gripper_target",
+        "pose_target",
+        "pose_delta",
+        "tcp_delta",
+        "track_target",
+    )
+    OBSERVATIONS = ("joint", "gripper", "pose", "control", "tracking")
+    FRAMES = {"pose": "arm_base", "tracking": "arm_base"}
 
     def __init__(self, name: str, config: dict[str, Any], *, arm=None, udp=None, kinematics=None):
         super().__init__(name)
@@ -97,6 +106,9 @@ class RmController(Controller):
         self._commanded_joint: np.ndarray | None = None
         self._target_gripper: float | None = None
         self._gripper_position = 1
+        self._tracking_target: np.ndarray | None = None
+        self._tracking_ref_wrist: np.ndarray | None = None
+        self._tracking_yaw: float | None = None
 
     @staticmethod
     def _vector(value: Any, label: str) -> np.ndarray:
@@ -111,6 +123,21 @@ class RmController(Controller):
         if offset.shape != (3,) or not np.all(np.isfinite(offset)):
             raise ValueError("tcp_offset_m requires three finite values")
         return offset.copy()
+
+    @staticmethod
+    def _point(value: Any, label: str) -> np.ndarray:
+        try:
+            point = np.asarray(value, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} requires three finite values") from exc
+        if point.shape != (3,) or not np.all(np.isfinite(point)):
+            raise ValueError(f"{label} requires three finite values")
+        return point.copy()
+
+    def _clear_tracking(self) -> None:
+        self._tracking_target = None
+        self._tracking_ref_wrist = None
+        self._tracking_yaw = None
 
     def connect(self) -> None:
         self.arm.connect()
@@ -156,6 +183,37 @@ class RmController(Controller):
                 "pose_frame": "tcp",
                 "tcp_offset_m": self._tcp_offset.tolist(),
             }
+        if observation == "tracking":
+            if self._tracking_target is None:
+                return {
+                    "enabled": False,
+                    "frame": "arm_base",
+                    "target": None,
+                    "desired_rpy": None,
+                    "target_distance_m": None,
+                    "pointing_error_rad": None,
+                    "orientation_error_rad": None,
+                    "converged": False,
+                    "reason": None,
+                }
+            metrics = tracking_metrics(
+                self.kinematics,
+                self.read("joint"),
+                self._tracking_target,
+                previous_yaw=self._tracking_yaw,
+            )
+            orientation_error = metrics.orientation_error_rad
+            return {
+                "enabled": True,
+                "frame": "arm_base",
+                "target": self._tracking_target.tolist(),
+                "desired_rpy": None if metrics.desired_rpy is None else metrics.desired_rpy.tolist(),
+                "target_distance_m": metrics.target_distance_m,
+                "pointing_error_rad": metrics.pointing_error_rad,
+                "orientation_error_rad": orientation_error,
+                "converged": bool(orientation_error is not None and orientation_error <= TRACK_CONVERGED_RAD),
+                "reason": metrics.reason,
+            }
         raise ValueError(f"unknown observation {observation!r}")
 
     def flange_transform(self, joint: np.ndarray | None = None) -> np.ndarray:
@@ -189,6 +247,28 @@ class RmController(Controller):
         return self._vector(result.q, "IK result")
 
     def execute(self, operation: str, target: Any) -> dict[str, str]:
+        if operation == "track_target":
+            if target is None:
+                self.stop()
+                return {"state": "accepted"}
+            point = self._point(target, "track_target")
+            if self._tracking_target is None:
+                seed = self._commanded_joint
+                if seed is None:
+                    try:
+                        seed = self.read("joint")
+                    except RuntimeError:
+                        seed = self._target_joint
+                if seed is not None:
+                    seed = self._vector(seed, "joint")
+                    self._target_joint = seed.copy()
+                    self._tracking_ref_wrist = wrist_center(self.kinematics, seed)
+                    self._tracking_yaw = float(pose7_to_pose6(self.kinematics.pose(seed))[5])
+                else:
+                    self._tracking_ref_wrist = None
+                    self._tracking_yaw = None
+            self._tracking_target = point
+            return {"state": "accepted"}
         if operation == "gripper_target":
             if type(target) not in (int, float) or not math.isfinite(target) or not 0 <= target <= 1:
                 raise ValueError("gripper target must be within [0, 1]")
@@ -220,10 +300,37 @@ class RmController(Controller):
             raise ValueError(f"unknown operation {operation!r}")
         if not self.kinematics.within_limits(joint):
             raise ValueError("RM joint target exceeds configured limits")
+        self._clear_tracking()
         self._target_joint = joint
         return {"state": "accepted"}
 
+    def _update_tracking_target(self, dt: float) -> None:
+        if self._tracking_target is None or dt <= 0.0:
+            return
+        if self._target_joint is not None:
+            seed = self._target_joint
+        elif self._commanded_joint is not None:
+            seed = self._commanded_joint
+        else:
+            seed = self.read("joint")
+        step = tracking_step(
+            self.kinematics,
+            seed,
+            self._tracking_target,
+            wrist_ref=self._tracking_ref_wrist,
+            previous_yaw=self._tracking_yaw,
+            max_joint_speed_rad_s=self.max_joint_speed_rad_s,
+            dt=dt,
+        )
+        self._tracking_yaw = step.yaw
+        if step.wrist_ref is not None:
+            self._tracking_ref_wrist = step.wrist_ref
+        if step.reason is None:
+            self._target_joint = step.joint
+
     def tick(self, dt: float) -> None:
+        if self._tracking_target is not None:
+            self._update_tracking_target(dt)
         if self._target_joint is not None:
             current = self._commanded_joint if self._commanded_joint is not None else self.read("joint")
             candidate = current + np.clip(
@@ -244,6 +351,7 @@ class RmController(Controller):
         self._target_joint = None
         self._target_gripper = None
         self._commanded_joint = None
+        self._clear_tracking()
 
     def reset(self) -> bool:
         if self.init_joint is None:

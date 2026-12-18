@@ -64,6 +64,25 @@ def quat_xyzw_multiply(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     return result / np.linalg.norm(result)
 
 
+def quat_xyzw_conjugate(quaternion: np.ndarray) -> np.ndarray:
+    """Conjugate of a unit ``[x, y, z, w]`` quaternion."""
+    x, y, z, w = _quat_xyzw_values(quaternion)
+    return np.array([-x, -y, -z, w], dtype=np.float64)
+
+
+def quat_xyzw_to_rotvec(quaternion: np.ndarray) -> np.ndarray:
+    """Shortest rotation vector ``axis * angle`` for a unit ``[x, y, z, w]`` quaternion."""
+    x, y, z, w = _quat_xyzw_values(quaternion)
+    if w < 0.0:
+        x, y, z, w = -x, -y, -z, -w
+    vector = np.array([x, y, z], dtype=np.float64)
+    norm = float(np.linalg.norm(vector))
+    if norm < 1e-12:
+        return np.zeros(3, dtype=np.float64)
+    angle = 2.0 * float(np.arctan2(norm, w))
+    return vector * (angle / norm)
+
+
 def pose7_to_transform(pose: np.ndarray) -> np.ndarray:
     """MotrixSim ``xyz + quat(xyzw)`` → 4×4 homogeneous transform."""
     values = _pose7_values(pose)
