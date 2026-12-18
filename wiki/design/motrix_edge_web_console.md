@@ -14,7 +14,7 @@ Edge Console 是 Motrix Edge 的浏览器工作台。源码位于本仓库 `cons
 
 ## 操作流
 
-1. `GET /v1/health` 获取 Edge 身份；采集页用首位采集人、手动页用本地操作员身份签发租约到 `POST /v1/leases`，并按 `renew_interval` 自动续期。仅当前浏览器保存自己创建的 lease id；其他持有人显示为占用，不接管。
+1. `GET /v1/health` 获取 Edge 身份；采集页用首位采集人、手动页用本地操作员身份签发租约到 `POST /v1/leases`，并按 `renew_interval` 自动续期。其他人持有租约时，按钮显示“抢占控制权”：先读取最新租约，按其 id 撤销，再签发本浏览器的新租约。原持有页面轮询到租约 id 变化后失去控制权；清理本地记录时只移除与旧 id 匹配的值，避免删除新持有者记录。
 2. `GET /v1/captures/meta` 从 Edge 运行目录的 `config/capture.yml` 读取选项。统一弹窗中采集人最多四栏，每栏可选已有 `operator` 或手填，末栏的 `+` 添加下一栏，行尾预留固定操作位以保证宽度一致；任务 `task_name` 同样可选或手填。弹窗内按分类管理已有选项，持租约可调用 meta API 新增、改名、删除并写回 `capture.yml`。其他类别按配置动态显示。点击确认后保存选择；若已经持租约并进入采集会话，先将新值增入配置，再以首次出现去重的英文逗号拼接采集人并调用 `POST /v1/captures/sync`。若会话尚未就绪，则标记待同步，在之后进入会话时自动执行。主页面以 `GET /v1/captures` 返回的 meta 为已同步信息来源，不将弹窗草稿显示为已同步结果。
 3. 节点 `node_state=active`、采集会话 `state=ready`，且 `GET /v1/captures/precheck` 报告就绪、元信息已同步后，向 `POST /v1/commands` 提交 `capture/episode/start`。`end` 保存，`cancel` 丢弃当前轮。按钮按 `capture_status.running` 互锁，回执不当作运行位；同一时间只允许一个操作提交。
 4. 停止录制后可退出会话；退出后可撤销租约。页面不在卸载时自动撤销控制权，以免刷新页面中断操作。

@@ -793,7 +793,7 @@ export default function App() {
             }
             if (localLease && l.lease_id !== localLease) {
                 setLocalLease("");
-                localStorage.removeItem(leaseStorageKey());
+                if (localStorage.getItem(leaseStorageKey()) === localLease) localStorage.removeItem(leaseStorageKey());
                 setPreview(null);
             }
             if (!hasManifest && localLease && l.lease_id === localLease && l.state === "active") {
@@ -948,9 +948,14 @@ export default function App() {
         const subject = page === "manual" ? operators[0].trim() || "local-operator" : operators[0].trim();
         if (!subject || !health) return;
         const id = `${page}-${newId()}`;
+        const takingOver = lease?.state === "active" && !ownsLease;
         void act(
-            "获取控制权",
+            takingOver ? "抢占控制权" : "获取控制权",
             async () => {
+                const current = await api<LeaseStatus>("/v1/leases");
+                if (!current.leasable && current.lease_id) {
+                    await api(`/v1/leases/${encodeURIComponent(current.lease_id)}:revoke`, { method: "POST" });
+                }
                 await api("/v1/leases", {
                     method: "POST",
                     body: JSON.stringify({
@@ -960,15 +965,15 @@ export default function App() {
                         purpose: page === "capture" ? "capture" : "maintenance",
                         state: "active",
                         lease_version: 1,
-                        ttl: lease?.default_ttl ?? 120,
-                        expires_at: new Date(Date.now() + (lease?.default_ttl ?? 120) * 1000).toISOString(),
+                        ttl: current.default_ttl ?? 120,
+                        expires_at: new Date(Date.now() + (current.default_ttl ?? 120) * 1000).toISOString(),
                     }),
                 });
                 setLocalLease(id);
                 localStorage.setItem(leaseStorageKey(), id);
                 localStorage.setItem(savedOperatorKey, subject);
             },
-            "已获取控制权，租约将自动续期"
+            takingOver ? "已抢占控制权，租约将自动续期" : "已获取控制权，租约将自动续期"
         );
     }
 
@@ -979,7 +984,7 @@ export default function App() {
             async () => {
                 await api(`/v1/leases/${encodeURIComponent(localLease)}:revoke`, { method: "POST" });
                 setLocalLease("");
-                localStorage.removeItem(leaseStorageKey());
+                if (localStorage.getItem(leaseStorageKey()) === localLease) localStorage.removeItem(leaseStorageKey());
                 setPreview(null);
             },
             "控制权已释放"
@@ -1212,12 +1217,7 @@ export default function App() {
                             <button
                                 className="button secondary"
                                 type="button"
-                                disabled={
-                                    Boolean(busy) ||
-                                    !online ||
-                                    (page === "capture" && !operators[0].trim()) ||
-                                    !lease?.leasable
-                                }
+                                disabled={Boolean(busy) || !online || (page === "capture" && !operators[0].trim())}
                                 onClick={acquire}
                                 title={
                                     page === "capture" && !operators[0].trim()
@@ -1225,7 +1225,7 @@ export default function App() {
                                         : ""
                                 }
                             >
-                                获取控制权
+                                {lease?.state === "active" ? "抢占控制权" : "获取控制权"}
                             </button>
                         )}
                         {page === "capture" &&
