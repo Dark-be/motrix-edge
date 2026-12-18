@@ -4,6 +4,7 @@ import {
     command,
     getEdgeUrl,
     leaseStorageKey,
+    newId,
     setEdgeUrl,
     type CaptureSnapshot,
     type Health,
@@ -945,7 +946,7 @@ export default function App() {
     function acquire() {
         const subject = page === "manual" ? operators[0].trim() || "local-operator" : operators[0].trim();
         if (!subject || !health) return;
-        const id = `${page}-${crypto.randomUUID()}`;
+        const id = `${page}-${newId()}`;
         void act(
             "获取控制权",
             async () => {
