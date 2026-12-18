@@ -197,6 +197,7 @@ def test_water_base_is_a_peer_component_without_arm_vector():
     assert set(robot.manifest()["components"]) == {"base"}
     assert [operation["name"] for operation in robot.manifest()["components"]["base"]["operations"]] == [
         "navigate_to_pose",
+        "move_delta",
         "stop",
     ]
     robot.connect()
@@ -206,6 +207,7 @@ def test_water_base_is_a_peer_component_without_arm_vector():
     assert robot.observe("base", "navigation_status")["state"] == "running"
     assert robot.execute("base", "stop", None) == {"state": "accepted"}
     assert robot.observe("base", "navigation_status")["state"] == "canceled"
+    assert robot.observe("base", "move_delta_status") == {"state": "idle"}
     robot.disconnect()
 
 

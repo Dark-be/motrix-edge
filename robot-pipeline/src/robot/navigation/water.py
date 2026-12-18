@@ -27,12 +27,20 @@ import socket
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 from urllib.parse import urlencode
 
 
 class WaterProtocolError(RuntimeError):
     """The chassis did not confirm a complete, matching API response."""
+
+
+def chassis_estopped(state: Mapping[str, Any] | None) -> bool:
+    """Return whether any WATER emergency-stop state is active."""
+    if not isinstance(state, Mapping):
+        return False
+    return bool(state.get("estop_state") or state.get("soft_estop_state") or state.get("hard_estop_state"))
 
 
 class WaterApi:
@@ -119,6 +127,8 @@ class WaterNavigation:
             "move_status": result.get("move_status"),
             "current_floor": result.get("current_floor"),
             "estop_state": result.get("estop_state"),
+            "soft_estop_state": result.get("soft_estop_state"),
+            "hard_estop_state": result.get("hard_estop_state"),
             "error_code": result.get("error_code"),
         }
 
@@ -148,7 +158,7 @@ class WaterNavigation:
             if not (info["origin_y"] <= y < info["origin_y"] + info["height"] * info["resolution"]):
                 raise ValueError("goal y outside current map")
             status = self.state()
-            if status["pose"] is None or status["estop_state"]:
+            if status["pose"] is None or chassis_estopped(status):
                 raise ValueError("map localization unavailable or chassis estopped")
             if status["move_status"] == "running" or str(status["current_floor"]) != str(floor):
                 raise ValueError("chassis is busy or localized on another floor")

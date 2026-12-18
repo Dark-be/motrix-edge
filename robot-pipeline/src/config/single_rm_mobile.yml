@@ -19,6 +19,15 @@ robot:
       host: ""
       port: 31001
       timeout_s: 2.0
+      move_delta:
+        max_linear_speed_mps: 0.12
+        max_angular_speed_rad_s: 0.5
+        position_tolerance_m: 0.03
+        heading_tolerance_rad: 0.05
+        timeout_s: 20.0
+        stall_timeout_s: 2.5
+        max_translation_m: 1.0
+        max_turn_rad: 3.141592653589793
   sensors: {} # 腕部 D435 可在机器档案中添加，先独立验收机械臂与底盘
 runtime:
   control_hz: 30

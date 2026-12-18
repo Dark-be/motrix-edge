@@ -170,5 +170,6 @@ def test_rm65_pose_round_trip_and_mobile_composition():
     }
     assert {item["name"] for item in manifest["components"]["base"]["operations"]} == {
         "navigate_to_pose",
+        "move_delta",
         "stop",
     }
