@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, componentStream, type Manifest } from "./api";
+import { formatDecimal } from "./format";
 
 function formatValue(value: unknown): string {
-    if (typeof value === "number") return value.toFixed(3);
+    if (typeof value === "number") return formatDecimal(value);
     if (Array.isArray(value)) return value.map(formatValue).join(" · ");
     if (value === null || value === undefined) return "—";
     if (typeof value === "object") return JSON.stringify(value);

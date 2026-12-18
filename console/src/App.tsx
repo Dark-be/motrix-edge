@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { ManualPage } from "./ManualPage";
 import { AssemblyCameras, AssemblyObservations, useAssemblyObservations } from "./SharedTelemetry";
+import { formatDecimal } from "./format";
 
 const savedOperatorKey = "motrix-capture-operator";
 
@@ -591,14 +592,11 @@ function ObservationRow({
           : [values];
     const format = (part: number[]) =>
         pose && part.length === 6
-            ? `pos=[${part
-                  .slice(0, 3)
-                  .map((n) => n.toFixed(3))
-                  .join(", ")}]  rpy=[${part
+            ? `pos=[${part.slice(0, 3).map(formatDecimal).join(", ")}]  rpy=[${part
                   .slice(3)
-                  .map((n) => n.toFixed(3))
+                  .map(formatDecimal)
                   .join(", ")}]`
-            : part.map((n) => n.toFixed(3)).join(", ");
+            : part.map(formatDecimal).join(", ");
     return (
         <div className="observation-row">
             <span className="observation-label">{label}</span>
@@ -776,11 +774,14 @@ export default function App() {
             setLease(l);
             setPrecheck(p);
             setOnline(true);
+            let hasManifest = false;
             try {
                 const discovered = await api<Manifest>("/v1/components");
+                hasManifest = true;
                 setManifest((current) =>
                     JSON.stringify(current) === JSON.stringify(discovered) ? current : discovered
                 );
+                setPreview(null);
                 if (discovered.capture === false) setPage("manual");
             } catch {
                 setManifest(null);
@@ -795,7 +796,7 @@ export default function App() {
                 localStorage.removeItem(leaseStorageKey());
                 setPreview(null);
             }
-            if (localLease && l.lease_id === localLease && l.state === "active") {
+            if (!hasManifest && localLease && l.lease_id === localLease && l.state === "active") {
                 try {
                     setPreview(await api<Preview>("/v1/preview", {}, localLease));
                 } catch {

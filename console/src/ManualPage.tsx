@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { type Component, type CurrentMap, type Manifest, type MapPose } from "./api";
+import { formatDecimal } from "./format";
 
 type Execute = (component: string, operation: string, target: unknown) => void;
 type PanelProps = {
@@ -20,7 +21,7 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
         component.operations.some((item) => item.name === operation)
     );
     const [operation, setOperation] = useState<string>(modes[0] ?? "");
-    const [targets, setTargets] = useState<Record<string, number[]>>({});
+    const [targets, setTargets] = useState<Record<string, string[]>>({});
     const gripper =
         typeof observations[`${name}.gripper`] === "number" ? (observations[`${name}.gripper`] as number) : null;
     const [gripperTarget, setGripperTarget] = useState<number | null>(null);
@@ -30,9 +31,9 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
         ? ["x", "y", "z", "rx", "ry", "rz"]
         : ["J1", "J2", "J3", "J4", "J5", "J6"];
     const initial = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
-    const target = targets[operation] ?? labels.map((_, index) => initial[index] ?? 0);
+    const target = targets[operation] ?? labels.map((_, index) => formatDecimal(initial[index] ?? 0));
     const current = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
-    const setTarget = (next: number[]) => setTargets((previous) => ({ ...previous, [operation]: next }));
+    const setTarget = (next: string[]) => setTargets((previous) => ({ ...previous, [operation]: next }));
     const title: Record<string, string> = {
         joint_target: "关节目标",
         pose_target: "末端位姿目标",
@@ -49,12 +50,10 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                 </div>
             </div>
             <p className="manual-state">
-                当前关节（rad）：{joint.length ? joint.map((value) => value.toFixed(3)).join(" · ") : "等待观测"}
+                当前关节（rad）：{joint.length ? joint.map(formatDecimal).join(" · ") : "等待观测"}
             </p>
             {pose.length > 0 && (
-                <p className="manual-state">
-                    当前末端位姿（xyzrpy）：{pose.map((value) => value.toFixed(3)).join(" · ")}
-                </p>
+                <p className="manual-state">当前末端位姿（xyzrpy）：{pose.map(formatDecimal).join(" · ")}</p>
             )}
             {modes.length > 0 && (
                 <>
@@ -82,12 +81,10 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                                 <input
                                     aria-label={`${name} ${label}`}
                                     type="number"
-                                    step="0.01"
-                                    value={target[index] ?? 0}
+                                    step="0.001"
+                                    value={target[index] ?? "0.000"}
                                     onChange={(event) =>
-                                        setTarget(
-                                            target.map((old, i) => (i === index ? Number(event.target.value) : old))
-                                        )
+                                        setTarget(target.map((old, i) => (i === index ? event.target.value : old)))
                                     }
                                 />
                             </label>
@@ -97,14 +94,16 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                         <button
                             className="button primary"
                             disabled={!enabled}
-                            onClick={() => execute(name, operation, target)}
+                            onClick={() => execute(name, operation, target.map(Number))}
                         >
                             发送{title[operation]}
                         </button>
                         <button
                             className="button subtle"
                             disabled={operation.endsWith("target") && !current.length}
-                            onClick={() => setTarget(current.length ? current : Array(labels.length).fill(0))}
+                            onClick={() =>
+                                setTarget(current.length ? current.map(formatDecimal) : labels.map(() => "0.000"))
+                            }
                         >
                             {operation.endsWith("delta") ? "清零增量" : "复制当前值"}
                         </button>
@@ -131,7 +130,7 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                     >
                         发送夹爪目标
                     </button>
-                    {gripper !== null && <span className="manual-state">当前值：{gripper.toFixed(3)}</span>}
+                    {gripper !== null && <span className="manual-state">当前值：{formatDecimal(gripper)}</span>}
                 </div>
             )}
         </section>
