@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, command, type CaptureSnapshot, type Health, type LeaseStatus, type Precheck, type Preview } from "./api";
+import {
+    api,
+    command,
+    getEdgeUrl,
+    leaseStorageKey,
+    setEdgeUrl,
+    type CaptureSnapshot,
+    type Health,
+    type LeaseStatus,
+    type Manifest,
+    type Precheck,
+    type Preview,
+} from "./api";
+import { ManualPage } from "./ManualPage";
 
-const savedLeaseKey = "motrix-capture-lease";
 const savedOperatorKey = "motrix-capture-operator";
 
 function joinOperators(operators: string[]): string {
@@ -59,8 +71,8 @@ function lastRoundSummary(value: unknown): string {
     const outcome = result.cancelled
         ? "已取消"
         : result.data_loss || (Array.isArray(result.errors) && result.errors.length)
-        ? "异常结束"
-        : "已保存";
+          ? "异常结束"
+          : "已保存";
     const start = result.started_ns;
     const stop = result.stopped_ns;
     const duration =
@@ -236,7 +248,7 @@ function MetaField({
             )}
             {(choices.length === 0 || custom) && (
                 <input
-                    id={choices.length === 0 ? id ?? `meta-${label}` : undefined}
+                    id={choices.length === 0 ? (id ?? `meta-${label}`) : undefined}
                     aria-label={choices.length > 0 ? `手动填写${label}` : undefined}
                     value={value}
                     onChange={(event) => onChange(event.target.value)}
@@ -400,7 +412,7 @@ function CaptureMetaDialog({
     ) {
         onOptionsUpdated(next);
         if (oldValue && category === "operator")
-            setOperators((current) => current.map((value) => (value === oldValue ? newValue ?? "" : value)));
+            setOperators((current) => current.map((value) => (value === oldValue ? (newValue ?? "") : value)));
         if (oldValue && category === "task_name" && taskName === oldValue) setTaskName(newValue ?? "");
     }
 
@@ -571,10 +583,10 @@ function ObservationRow({
     const segments = !values?.length
         ? []
         : split
-        ? arms.map((_, index) =>
-              values.slice((index * values.length) / arms.length, ((index + 1) * values.length) / arms.length)
-          )
-        : [values];
+          ? arms.map((_, index) =>
+                values.slice((index * values.length) / arms.length, ((index + 1) * values.length) / arms.length)
+            )
+          : [values];
     const format = (part: number[]) =>
         pose && part.length === 6
             ? `pos=[${part
@@ -713,6 +725,10 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
 }
 
 export default function App() {
+    const [address, setAddress] = useState(getEdgeUrl);
+    const [currentAddress, setCurrentAddress] = useState(getEdgeUrl);
+    const [page, setPage] = useState<"capture" | "manual">("capture");
+    const [manifest, setManifest] = useState<Manifest | null>(null);
     const [health, setHealth] = useState<Health | null>(null);
     const [status, setStatus] = useState<CaptureSnapshot | null>(null);
     const [lease, setLease] = useState<LeaseStatus | null>(null);
@@ -723,7 +739,12 @@ export default function App() {
     const [taskName, setTaskName] = useState("");
     const [editorOpen, setEditorOpen] = useState(false);
     const [extra, setExtra] = useState<Record<string, string>>({});
-    const [localLease, setLocalLease] = useState(() => localStorage.getItem(savedLeaseKey) ?? "");
+    const [localLease, setLocalLease] = useState(
+        () =>
+            localStorage.getItem(leaseStorageKey()) ??
+            sessionStorage.getItem(`assembly-console:lease:${getEdgeUrl()}`) ??
+            ""
+    );
     const [busy, setBusy] = useState("");
     const [transition, setTransition] = useState<"start" | "end" | "cancel" | null>(null);
     const [message, setMessage] = useState("");
@@ -737,7 +758,7 @@ export default function App() {
     const syncingMeta = useRef(false);
 
     const refresh = useCallback(async () => {
-        if (polling.current || document.hidden) return;
+        if (!currentAddress || polling.current || document.hidden) return;
         polling.current = true;
         try {
             const [h, s, l, p] = await Promise.all([
@@ -751,6 +772,13 @@ export default function App() {
             setLease(l);
             setPrecheck(p);
             setOnline(true);
+            try {
+                const discovered = await api<Manifest>("/v1/components");
+                setManifest(discovered);
+                if (discovered.capture === false) setPage("manual");
+            } catch {
+                setManifest(null);
+            }
             if (offlineNotified.current) {
                 offlineNotified.current = false;
                 setError("");
@@ -758,7 +786,7 @@ export default function App() {
             }
             if (localLease && l.lease_id !== localLease) {
                 setLocalLease("");
-                localStorage.removeItem(savedLeaseKey);
+                localStorage.removeItem(leaseStorageKey());
                 setPreview(null);
             }
             if (localLease && l.lease_id === localLease && l.state === "active") {
@@ -778,7 +806,7 @@ export default function App() {
         } finally {
             polling.current = false;
         }
-    }, [localLease]);
+    }, [localLease, currentAddress]);
 
     useEffect(() => {
         void refresh();
@@ -796,13 +824,14 @@ export default function App() {
     }, [refresh]);
 
     const loadOptions = useCallback(async () => {
+        if (!getEdgeUrl()) return;
         try {
             const data = await api<{ meta: Record<string, string[]> }>("/v1/captures/meta");
             setOptions(data.meta);
         } catch (cause) {
             setError(`读取采集选项失败：${cause instanceof Error ? cause.message : String(cause)}`);
         }
-    }, []);
+    }, [currentAddress]);
 
     useEffect(() => {
         void loadOptions();
@@ -824,11 +853,11 @@ export default function App() {
 
     const ownsLease = Boolean(
         online &&
-            localLease &&
-            lease?.lease_id === localLease &&
-            lease.state === "active" &&
-            lease.expires_at &&
-            new Date(lease.expires_at).getTime() > now
+        localLease &&
+        lease?.lease_id === localLease &&
+        lease.state === "active" &&
+        lease.expires_at &&
+        new Date(lease.expires_at).getTime() > now
     );
     const inCapture = status?.session_type === "capture" && status.node_state === "active" && status.state === "ready";
     const recording = Boolean(status?.capture_status?.running);
@@ -836,10 +865,10 @@ export default function App() {
     const operator = joinOperators(operators);
     const metaMatches = Boolean(
         operator &&
-            taskName.trim() &&
-            meta.operator === operator &&
-            meta.task_name === taskName.trim() &&
-            Object.entries(extra).every(([key, value]) => !value.trim() || meta[key] === value.trim())
+        taskName.trim() &&
+        meta.operator === operator &&
+        meta.task_name === taskName.trim() &&
+        Object.entries(extra).every(([key, value]) => !value.trim() || meta[key] === value.trim())
     );
     const canRecord =
         ownsLease &&
@@ -909,9 +938,9 @@ export default function App() {
     }
 
     function acquire() {
-        const subject = operators[0].trim();
+        const subject = page === "manual" ? operators[0].trim() || "local-operator" : operators[0].trim();
         if (!subject || !health) return;
-        const id = `capture-${crypto.randomUUID()}`;
+        const id = `${page}-${crypto.randomUUID()}`;
         void act(
             "获取控制权",
             async () => {
@@ -921,7 +950,7 @@ export default function App() {
                         lease_id: id,
                         edge_id: health.identity["X-Edge-Id"],
                         holder_subject_id: subject,
-                        purpose: "capture",
+                        purpose: page === "capture" ? "capture" : "maintenance",
                         state: "active",
                         lease_version: 1,
                         ttl: lease?.default_ttl ?? 120,
@@ -929,7 +958,7 @@ export default function App() {
                     }),
                 });
                 setLocalLease(id);
-                localStorage.setItem(savedLeaseKey, id);
+                localStorage.setItem(leaseStorageKey(), id);
                 localStorage.setItem(savedOperatorKey, subject);
             },
             "已获取控制权，租约将自动续期"
@@ -943,7 +972,7 @@ export default function App() {
             async () => {
                 await api(`/v1/leases/${encodeURIComponent(localLease)}:revoke`, { method: "POST" });
                 setLocalLease("");
-                localStorage.removeItem(savedLeaseKey);
+                localStorage.removeItem(leaseStorageKey());
                 setPreview(null);
             },
             "控制权已释放"
@@ -1068,6 +1097,36 @@ export default function App() {
             });
     }
 
+    function connect() {
+        if (ownsLease) return;
+        try {
+            setEdgeUrl(address);
+            setCurrentAddress(getEdgeUrl());
+            setAddress(getEdgeUrl());
+            setLocalLease(
+                localStorage.getItem(leaseStorageKey()) ??
+                    sessionStorage.getItem(`assembly-console:lease:${getEdgeUrl()}`) ??
+                    ""
+            );
+            setManifest(null);
+            setStatus(null);
+            setHealth(null);
+            setLease(null);
+            setOnline(false);
+            setError("");
+        } catch (cause) {
+            setError(`连接失败：${String(cause)}`);
+        }
+    }
+
+    function execute(component: string, operation: string, target: unknown) {
+        void act(
+            `${component}.${operation}`,
+            async () => verifyCommand(await command("component/execute", localLease, { component, operation, target })),
+            "目标已提交；请观察机器人状态确认执行"
+        );
+    }
+
     const writer = status?.capture_status?.recording ?? {};
     const free = status?.disk.free;
     const total = status?.disk.total;
@@ -1083,14 +1142,47 @@ export default function App() {
                     <small>Edge Console</small>
                 </div>
                 <div className="topbar-right">
+                    <input
+                        aria-label="Edge 地址"
+                        className="edge-address"
+                        placeholder="http://192.168.1.20:8000"
+                        value={address}
+                        disabled={ownsLease}
+                        onChange={(event) => setAddress(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key === "Enter") connect();
+                        }}
+                    />
+                    <button
+                        type="button"
+                        className="button subtle"
+                        disabled={ownsLease || !address.trim()}
+                        onClick={connect}
+                    >
+                        连接
+                    </button>
                     <span className="edge-name">{health?.identity["X-Edge-Name"] ?? "Edge 未连接"}</span>
                     <Badge tone={online ? "good" : "bad"}>{online ? "Edge 在线" : "Edge 离线"}</Badge>
                 </div>
             </header>
             <nav className="tabbar" aria-label="产品页面">
                 <div className="tabbar-inner">
-                    <button type="button" className="tab active" aria-current="page">
+                    <button
+                        type="button"
+                        className={`tab ${page === "capture" ? "active" : ""}`}
+                        aria-current={page === "capture" ? "page" : undefined}
+                        disabled={manifest?.capture === false}
+                        onClick={() => setPage("capture")}
+                    >
                         采集
+                    </button>
+                    <button
+                        type="button"
+                        className={`tab ${page === "manual" ? "active" : ""}`}
+                        aria-current={page === "manual" ? "page" : undefined}
+                        onClick={() => setPage("manual")}
+                    >
+                        手动操作
                     </button>
                 </div>
             </nav>
@@ -1102,12 +1194,12 @@ export default function App() {
                             {ownsLease
                                 ? `${lease?.holder_subject_id} · 剩余 ${countdown(lease?.expires_at ?? null, now)}`
                                 : lease?.state === "active"
-                                ? `由 ${lease.holder_subject_id} 持有`
-                                : "当前无人控制"}
+                                  ? `由 ${lease.holder_subject_id} 持有`
+                                  : "当前无人控制"}
                         </strong>
                     </div>
                     <div className="lease-actions">
-                        <RatesMenu adapter={online ? status?.adapter ?? null : null} />
+                        {page === "capture" && <RatesMenu adapter={online ? (status?.adapter ?? null) : null} />}
                         {ownsLease ? (
                             <button
                                 className="button subtle"
@@ -1122,327 +1214,350 @@ export default function App() {
                             <button
                                 className="button secondary"
                                 type="button"
-                                disabled={Boolean(busy) || !online || !operators[0].trim() || !lease?.leasable}
+                                disabled={
+                                    Boolean(busy) ||
+                                    !online ||
+                                    (page === "capture" && !operators[0].trim()) ||
+                                    !lease?.leasable
+                                }
                                 onClick={acquire}
-                                title={!operators[0].trim() ? "请先在采集信息弹窗中选择首位采集人" : ""}
+                                title={
+                                    page === "capture" && !operators[0].trim()
+                                        ? "请先在采集信息弹窗中选择首位采集人"
+                                        : ""
+                                }
                             >
                                 获取控制权
                             </button>
                         )}
-                        {inCapture ? (
-                            <button
-                                className="button subtle"
-                                type="button"
-                                disabled={Boolean(busy) || recording || !ownsLease || !status?.capture_status}
-                                onClick={exit}
-                            >
-                                退出采集
-                            </button>
-                        ) : (
-                            <button
-                                className="button secondary"
-                                type="button"
-                                disabled={Boolean(busy) || !ownsLease || status?.node_state !== "ready" || otherSession}
-                                onClick={enter}
-                                title={status?.node_state !== "ready" ? "等待机器人就绪" : ""}
-                            >
-                                进入采集
-                            </button>
-                        )}
+                        {page === "capture" &&
+                            (inCapture ? (
+                                <button
+                                    className="button subtle"
+                                    type="button"
+                                    disabled={Boolean(busy) || recording || !ownsLease || !status?.capture_status}
+                                    onClick={exit}
+                                >
+                                    退出采集
+                                </button>
+                            ) : (
+                                <button
+                                    className="button secondary"
+                                    type="button"
+                                    disabled={
+                                        Boolean(busy) || !ownsLease || status?.node_state !== "ready" || otherSession
+                                    }
+                                    onClick={enter}
+                                    title={status?.node_state !== "ready" ? "等待机器人就绪" : ""}
+                                >
+                                    进入采集
+                                </button>
+                            ))}
                     </div>
                 </div>
             </div>
-            <main className="shell">
-                <div className="workspace">
-                    <div className="main-column">
-                        <section className="panel workflow">
-                            <details className="prepare-details" open>
-                                <summary className="section-heading">
-                                    <div>
-                                        <span className="eyebrow">01 / PREPARE</span>
-                                        <h2>准备采集</h2>
-                                    </div>
-                                    <span className="collapse-hint" aria-hidden="true">
-                                        ▾
-                                    </span>
-                                </summary>
-                                <div className="meta-summary">
-                                    <div className="meta-summary-heading">
-                                        <strong>采集信息</strong>
-                                        <button
-                                            type="button"
-                                            className="icon-button"
-                                            disabled={Boolean(busy) || recording}
-                                            onClick={() => setEditorOpen(true)}
-                                        >
-                                            ✎ 编辑
-                                        </button>
-                                    </div>
-                                    <div className="details">
-                                        <Detail label="采集人" value={meta.operator} />
-                                        <Detail label="采集任务" value={meta.task_name} />
-                                        {Object.keys(options)
-                                            .filter((key) => key !== "operator" && key !== "task_name" && meta[key])
-                                            .map((key) => (
-                                                <Detail key={key} label={key} value={meta[key]} />
-                                            ))}
-                                    </div>
-                                    <p className="meta-state">
-                                        {pendingMeta.current
-                                            ? "新选择待同步；上方为机器人当前信息"
-                                            : meta.operator && meta.task_name
-                                            ? "机器人当前已同步的信息"
-                                            : "尚未同步，请先编辑采集信息"}
-                                    </p>
-                                </div>
-                            </details>
-                            <div className={`record-panel ${recording ? "recording" : ""}`}>
-                                <div className="section-heading">
-                                    <div>
-                                        <span className="eyebrow">02 / RECORD</span>
-                                        <h2>录制控制</h2>
-                                    </div>
-                                    <Badge tone={recording ? "bad" : inCapture ? "good" : "neutral"}>
-                                        {recording ? "● 正在录制" : inCapture ? "等待开始" : "未进入会话"}
-                                    </Badge>
-                                </div>
-                                <div className="record-actions">
-                                    {!recording ? (
-                                        <button
-                                            type="button"
-                                            className="button primary record-button"
-                                            disabled={Boolean(busy) || recording || !canRecord}
-                                            onClick={() => episode("start")}
-                                            title={!canRecord ? "需要有效控制权、采集会话、机器人就绪与已同步信息" : ""}
-                                        >
-                                            <span className="record-glyph" />
-                                            开始录制
-                                        </button>
-                                    ) : (
-                                        <>
+            {page === "manual" ? (
+                <ManualPage manifest={manifest} enabled={ownsLease && !Boolean(busy)} execute={execute} />
+            ) : (
+                <main className="shell">
+                    <div className="workspace">
+                        <div className="main-column">
+                            <section className="panel workflow">
+                                <details className="prepare-details" open>
+                                    <summary className="section-heading">
+                                        <div>
+                                            <span className="eyebrow">01 / PREPARE</span>
+                                            <h2>准备采集</h2>
+                                        </div>
+                                        <span className="collapse-hint" aria-hidden="true">
+                                            ▾
+                                        </span>
+                                    </summary>
+                                    <div className="meta-summary">
+                                        <div className="meta-summary-heading">
+                                            <strong>采集信息</strong>
                                             <button
                                                 type="button"
-                                                className="button secondary"
-                                                disabled={
-                                                    Boolean(busy) ||
-                                                    Boolean(transition) ||
-                                                    !recording ||
-                                                    !ownsLease ||
-                                                    !inCapture
-                                                }
-                                                onClick={() => episode("end")}
+                                                className="icon-button"
+                                                disabled={Boolean(busy) || recording}
+                                                onClick={() => setEditorOpen(true)}
                                             >
-                                                结束并保存
+                                                ✎ 编辑
                                             </button>
-                                            <button
-                                                type="button"
-                                                className="button subtle danger-text"
-                                                disabled={
-                                                    Boolean(busy) ||
-                                                    Boolean(transition) ||
-                                                    !recording ||
-                                                    !ownsLease ||
-                                                    !inCapture
-                                                }
-                                                onClick={() => episode("cancel")}
-                                            >
-                                                取消本轮
-                                            </button>
-                                        </>
-                                    )}
-                                </div>
-                                <div className="robot-controls">
-                                    <div className="robot-control-heading">
-                                        <strong>机器人控制</strong>
-                                        <span>{status?.adapter.name ?? "未连接机器人"}</span>
+                                        </div>
+                                        <div className="details">
+                                            <Detail label="采集人" value={meta.operator} />
+                                            <Detail label="采集任务" value={meta.task_name} />
+                                            {Object.keys(options)
+                                                .filter((key) => key !== "operator" && key !== "task_name" && meta[key])
+                                                .map((key) => (
+                                                    <Detail key={key} label={key} value={meta[key]} />
+                                                ))}
+                                        </div>
+                                        <p className="meta-state">
+                                            {pendingMeta.current
+                                                ? "新选择待同步；上方为机器人当前信息"
+                                                : meta.operator && meta.task_name
+                                                  ? "机器人当前已同步的信息"
+                                                  : "尚未同步，请先编辑采集信息"}
+                                        </p>
                                     </div>
-                                    <div className="robot-control-actions">
-                                        <label
-                                            className="teleop-control"
-                                            title={!ownsLease ? "须先获取控制权" : "遥操作开关"}
-                                        >
-                                            <span>遥操作</span>
-                                            <input
-                                                type="checkbox"
-                                                role="switch"
-                                                checked={Boolean(status?.adapter.teleop)}
-                                                disabled={!ownsLease || Boolean(busy) || !status?.adapter.running}
-                                                onChange={(event) =>
-                                                    robotCommand(
-                                                        event.target.checked ? "开启遥操作" : "关闭遥操作",
-                                                        "robot/teleop",
-                                                        { enabled: event.target.checked }
-                                                    )
-                                                }
-                                            />
-                                            <span className="switch-track" aria-hidden="true" />
-                                        </label>
-                                        <button
-                                            type="button"
-                                            className="button subtle"
-                                            disabled={
-                                                !ownsLease || Boolean(busy) || !status?.adapter.running || recording
-                                            }
-                                            onClick={() => robotCommand("机器人复位", "robot/reset")}
-                                        >
-                                            机器人复位
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="button danger"
-                                            disabled={!ownsLease}
-                                            onClick={emergencyStop}
-                                        >
-                                            ■ 急停
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                            <section className="status-panel">
-                                <div className="section-heading">
-                                    <div>
-                                        <span className="eyebrow">STATUS</span>
-                                        <h2>采集状态</h2>
-                                    </div>
-                                    <Badge tone={status?.node_state === "ready" || inCapture ? "good" : "warn"}>
-                                        {status?.node_state ?? "未知状态"}
-                                    </Badge>
-                                </div>
-                                <div className="details status-list">
-                                    <Detail label="机器人" value={status?.adapter.name ?? "未连接"} />
-                                    <Detail label="会话" value={inCapture ? "采集中" : status?.session_type ?? "无"} />
-                                    <Detail
-                                        label="运行状态"
-                                        value={
-                                            status?.adapter.running == null
-                                                ? null
-                                                : status?.adapter.running
-                                                ? "运行中"
-                                                : "已停止"
-                                        }
-                                    />
-                                    <Detail
-                                        label="频率 · 控制 / 实测"
-                                        value={`${nice(status?.adapter.control_hz)} / ${nice(
-                                            status?.adapter.measured_hz
-                                        )} Hz`}
-                                    />
-                                    <Detail
-                                        label="遥操作"
-                                        value={status?.adapter.teleop ? status.adapter.teleop_mode ?? "开启" : "关闭"}
-                                    />
-                                </div>
-                                <div className="status-line">
-                                    <span>录制预检</span>
-                                    <Badge tone={precheck?.ok ? "good" : "warn"}>
-                                        {precheck?.ok ? "可以录制" : "尚未就绪"}
-                                    </Badge>
-                                </div>
-                                {!precheck?.ok && (
-                                    <p className="status-note">
-                                        {precheck?.ok
-                                            ? "机器人、会话与磁盘状态正常"
-                                            : !inCapture
-                                            ? "进入采集会话后检查机器人状态"
-                                            : precheck?.errors.join("；") ||
-                                              (precheck?.robot_ready ? "检查中" : "机器人尚未就绪")}
-                                    </p>
-                                )}
-                                <div className="status-line status-divider">
-                                    <span>磁盘可用 / 总计</span>
-                                    <strong>
-                                        {bytes(free)} / {bytes(total)}
-                                    </strong>
-                                </div>
-                                <div
-                                    className="progress"
-                                    aria-label={`磁盘已使用 ${total ? diskPercent.toFixed(0) : "未知"}%`}
-                                >
-                                    <span style={{ width: `${diskPercent}%` }} />
-                                </div>
-                                {status?.disk.error && <p className="inline-error">{status.disk.error}</p>}
-                                <details className="capture-detail-list">
-                                    <summary>本轮详情</summary>
-                                    <div className="details">
-                                        <Detail label="采集人" value={meta.operator} />
-                                        <Detail label="任务" value={meta.task_name} />
-                                        <Detail label="数据目录" value={status?.capture_status?.data_dir} />
-                                        <Detail label="写入阶段" value={writer.phase} />
-                                        <Detail
-                                            label="首段等待跳过"
-                                            value={status?.capture_status?.head_skip?.skipped}
-                                        />
-                                        <Detail label="已接收" value={countSummary(writer.accepted)} />
-                                        <Detail label="丢帧" value={countSummary(writer.dropped)} />
-                                        <Detail label="最近完成" value={lastRoundSummary(writer.last_summary)} />
-                                    </div>
-                                    {Boolean(writer.error) && <p className="inline-error">{nice(writer.error)}</p>}
                                 </details>
+                                <div className={`record-panel ${recording ? "recording" : ""}`}>
+                                    <div className="section-heading">
+                                        <div>
+                                            <span className="eyebrow">02 / RECORD</span>
+                                            <h2>录制控制</h2>
+                                        </div>
+                                        <Badge tone={recording ? "bad" : inCapture ? "good" : "neutral"}>
+                                            {recording ? "● 正在录制" : inCapture ? "等待开始" : "未进入会话"}
+                                        </Badge>
+                                    </div>
+                                    <div className="record-actions">
+                                        {!recording ? (
+                                            <button
+                                                type="button"
+                                                className="button primary record-button"
+                                                disabled={Boolean(busy) || recording || !canRecord}
+                                                onClick={() => episode("start")}
+                                                title={
+                                                    !canRecord ? "需要有效控制权、采集会话、机器人就绪与已同步信息" : ""
+                                                }
+                                            >
+                                                <span className="record-glyph" />
+                                                开始录制
+                                            </button>
+                                        ) : (
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    className="button secondary"
+                                                    disabled={
+                                                        Boolean(busy) ||
+                                                        Boolean(transition) ||
+                                                        !recording ||
+                                                        !ownsLease ||
+                                                        !inCapture
+                                                    }
+                                                    onClick={() => episode("end")}
+                                                >
+                                                    结束并保存
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="button subtle danger-text"
+                                                    disabled={
+                                                        Boolean(busy) ||
+                                                        Boolean(transition) ||
+                                                        !recording ||
+                                                        !ownsLease ||
+                                                        !inCapture
+                                                    }
+                                                    onClick={() => episode("cancel")}
+                                                >
+                                                    取消本轮
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                    <div className="robot-controls">
+                                        <div className="robot-control-heading">
+                                            <strong>机器人控制</strong>
+                                            <span>{status?.adapter.name ?? "未连接机器人"}</span>
+                                        </div>
+                                        <div className="robot-control-actions">
+                                            <label
+                                                className="teleop-control"
+                                                title={!ownsLease ? "须先获取控制权" : "遥操作开关"}
+                                            >
+                                                <span>遥操作</span>
+                                                <input
+                                                    type="checkbox"
+                                                    role="switch"
+                                                    checked={Boolean(status?.adapter.teleop)}
+                                                    disabled={!ownsLease || Boolean(busy) || !status?.adapter.running}
+                                                    onChange={(event) =>
+                                                        robotCommand(
+                                                            event.target.checked ? "开启遥操作" : "关闭遥操作",
+                                                            "robot/teleop",
+                                                            { enabled: event.target.checked }
+                                                        )
+                                                    }
+                                                />
+                                                <span className="switch-track" aria-hidden="true" />
+                                            </label>
+                                            <button
+                                                type="button"
+                                                className="button subtle"
+                                                disabled={
+                                                    !ownsLease || Boolean(busy) || !status?.adapter.running || recording
+                                                }
+                                                onClick={() => robotCommand("机器人复位", "robot/reset")}
+                                            >
+                                                机器人复位
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="button danger"
+                                                disabled={!ownsLease}
+                                                onClick={emergencyStop}
+                                            >
+                                                ■ 急停
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <section className="status-panel">
+                                    <div className="section-heading">
+                                        <div>
+                                            <span className="eyebrow">STATUS</span>
+                                            <h2>采集状态</h2>
+                                        </div>
+                                        <Badge tone={status?.node_state === "ready" || inCapture ? "good" : "warn"}>
+                                            {status?.node_state ?? "未知状态"}
+                                        </Badge>
+                                    </div>
+                                    <div className="details status-list">
+                                        <Detail label="机器人" value={status?.adapter.name ?? "未连接"} />
+                                        <Detail
+                                            label="会话"
+                                            value={inCapture ? "采集中" : (status?.session_type ?? "无")}
+                                        />
+                                        <Detail
+                                            label="运行状态"
+                                            value={
+                                                status?.adapter.running == null
+                                                    ? null
+                                                    : status?.adapter.running
+                                                      ? "运行中"
+                                                      : "已停止"
+                                            }
+                                        />
+                                        <Detail
+                                            label="频率 · 控制 / 实测"
+                                            value={`${nice(status?.adapter.control_hz)} / ${nice(
+                                                status?.adapter.measured_hz
+                                            )} Hz`}
+                                        />
+                                        <Detail
+                                            label="遥操作"
+                                            value={
+                                                status?.adapter.teleop ? (status.adapter.teleop_mode ?? "开启") : "关闭"
+                                            }
+                                        />
+                                    </div>
+                                    <div className="status-line">
+                                        <span>录制预检</span>
+                                        <Badge tone={precheck?.ok ? "good" : "warn"}>
+                                            {precheck?.ok ? "可以录制" : "尚未就绪"}
+                                        </Badge>
+                                    </div>
+                                    {!precheck?.ok && (
+                                        <p className="status-note">
+                                            {precheck?.ok
+                                                ? "机器人、会话与磁盘状态正常"
+                                                : !inCapture
+                                                  ? "进入采集会话后检查机器人状态"
+                                                  : precheck?.errors.join("；") ||
+                                                    (precheck?.robot_ready ? "检查中" : "机器人尚未就绪")}
+                                        </p>
+                                    )}
+                                    <div className="status-line status-divider">
+                                        <span>磁盘可用 / 总计</span>
+                                        <strong>
+                                            {bytes(free)} / {bytes(total)}
+                                        </strong>
+                                    </div>
+                                    <div
+                                        className="progress"
+                                        aria-label={`磁盘已使用 ${total ? diskPercent.toFixed(0) : "未知"}%`}
+                                    >
+                                        <span style={{ width: `${diskPercent}%` }} />
+                                    </div>
+                                    {status?.disk.error && <p className="inline-error">{status.disk.error}</p>}
+                                    <details className="capture-detail-list">
+                                        <summary>本轮详情</summary>
+                                        <div className="details">
+                                            <Detail label="采集人" value={meta.operator} />
+                                            <Detail label="任务" value={meta.task_name} />
+                                            <Detail label="数据目录" value={status?.capture_status?.data_dir} />
+                                            <Detail label="写入阶段" value={writer.phase} />
+                                            <Detail
+                                                label="首段等待跳过"
+                                                value={status?.capture_status?.head_skip?.skipped}
+                                            />
+                                            <Detail label="已接收" value={countSummary(writer.accepted)} />
+                                            <Detail label="丢帧" value={countSummary(writer.dropped)} />
+                                            <Detail label="最近完成" value={lastRoundSummary(writer.last_summary)} />
+                                        </div>
+                                        {Boolean(writer.error) && <p className="inline-error">{nice(writer.error)}</p>}
+                                    </details>
+                                </section>
                             </section>
-                        </section>
-                    </div>
-                    <div className="center-column">
-                        <section className="panel observation-panel">
-                            <div className="section-heading">
-                                <div>
-                                    <span className="eyebrow">03 / OBSERVE</span>
-                                    <h2>实时观测</h2>
+                        </div>
+                        <div className="center-column">
+                            <section className="panel observation-panel">
+                                <div className="section-heading">
+                                    <div>
+                                        <span className="eyebrow">03 / OBSERVE</span>
+                                        <h2>实时观测</h2>
+                                    </div>
+                                    <Badge tone={preview ? "good" : "neutral"}>
+                                        {preview ? "实时更新" : ownsLease ? "等待观测" : "需控制权"}
+                                    </Badge>
                                 </div>
-                                <Badge tone={preview ? "good" : "neutral"}>
-                                    {preview ? "实时更新" : ownsLease ? "等待观测" : "需控制权"}
-                                </Badge>
-                            </div>
-                            <div className="observation-list">
-                                <ObservationRow
-                                    label="关节位置 qpos"
-                                    values={preview?.observation.qpos}
-                                    arms={preview?.observation.arms ?? []}
-                                />
-                                <ObservationRow
-                                    label="夹爪 gripper"
-                                    values={preview?.observation.gripper}
-                                    arms={preview?.observation.arms ?? []}
-                                />
-                                <ObservationRow
-                                    label="实际动作 action"
-                                    values={preview?.observation.action}
-                                    arms={preview?.observation.arms ?? []}
-                                />
-                                <ObservationRow
-                                    label="末端位姿 EEF 实测 · xyzrpy"
-                                    values={preview?.observation.pose}
-                                    arms={preview?.observation.arms ?? []}
-                                />
-                                <ObservationRow
-                                    label="末端位姿 EEF 目标"
-                                    values={preview?.observation.pose_target}
-                                    arms={preview?.observation.arms ?? []}
-                                    pose
-                                />
-                            </div>
-                        </section>
-                    </div>
-                    <aside className="side-column">
-                        <section className="panel side-panel camera-panel">
-                            <div className="section-heading">
-                                <div>
-                                    <span className="eyebrow">CAMERA</span>
-                                    <h2>实时相机</h2>
+                                <div className="observation-list">
+                                    <ObservationRow
+                                        label="关节位置 qpos"
+                                        values={preview?.observation.qpos}
+                                        arms={preview?.observation.arms ?? []}
+                                    />
+                                    <ObservationRow
+                                        label="夹爪 gripper"
+                                        values={preview?.observation.gripper}
+                                        arms={preview?.observation.arms ?? []}
+                                    />
+                                    <ObservationRow
+                                        label="实际动作 action"
+                                        values={preview?.observation.action}
+                                        arms={preview?.observation.arms ?? []}
+                                    />
+                                    <ObservationRow
+                                        label="末端位姿 EEF 实测 · xyzrpy"
+                                        values={preview?.observation.pose}
+                                        arms={preview?.observation.arms ?? []}
+                                    />
+                                    <ObservationRow
+                                        label="末端位姿 EEF 目标"
+                                        values={preview?.observation.pose_target}
+                                        arms={preview?.observation.arms ?? []}
+                                        pose
+                                    />
                                 </div>
-                                <span className="section-note">{preview?.observation.images.length ?? 0} 路</span>
-                            </div>
-                            <Camera
-                                leaseId={localLease}
-                                names={preview?.observation.images ?? []}
-                                enabled={ownsLease && Boolean(preview?.observation.images.length)}
-                            />
-                        </section>
-                    </aside>
-                </div>
-                <footer>
-                    Motrix Edge Console · 0.1 <span>仅用于采集 · 状态每 2 秒更新</span>
-                </footer>
-            </main>
+                            </section>
+                        </div>
+                        <aside className="side-column">
+                            <section className="panel side-panel camera-panel">
+                                <div className="section-heading">
+                                    <div>
+                                        <span className="eyebrow">CAMERA</span>
+                                        <h2>实时相机</h2>
+                                    </div>
+                                    <span className="section-note">{preview?.observation.images.length ?? 0} 路</span>
+                                </div>
+                                <Camera
+                                    leaseId={localLease}
+                                    names={preview?.observation.images ?? []}
+                                    enabled={ownsLease && Boolean(preview?.observation.images.length)}
+                                />
+                            </section>
+                        </aside>
+                    </div>
+                    <footer>
+                        Motrix Edge Console · 0.1 <span>仅用于采集 · 状态每 2 秒更新</span>
+                    </footer>
+                </main>
+            )}
             {(message || error) && (
                 <div className={`toast ${error ? "toast-error" : "toast-success"}`} role={error ? "alert" : "status"}>
                     <span aria-hidden="true">{error ? "✕" : "✓"}</span>
@@ -1466,16 +1581,16 @@ export default function App() {
                         (taskName
                             ? { operators, taskName, extra }
                             : meta.operator && meta.task_name
-                            ? {
-                                  operators: String(meta.operator).split(",").slice(0, 4),
-                                  taskName: String(meta.task_name),
-                                  extra: Object.fromEntries(
-                                      Object.keys(options)
-                                          .filter((key) => key !== "operator" && key !== "task_name" && meta[key])
-                                          .map((key) => [key, String(meta[key])])
-                                  ),
-                              }
-                            : { operators, taskName, extra })
+                              ? {
+                                    operators: String(meta.operator).split(",").slice(0, 4),
+                                    taskName: String(meta.task_name),
+                                    extra: Object.fromEntries(
+                                        Object.keys(options)
+                                            .filter((key) => key !== "operator" && key !== "task_name" && meta[key])
+                                            .map((key) => [key, String(meta[key])])
+                                    ),
+                                }
+                              : { operators, taskName, extra })
                     }
                     options={options}
                     leaseId={localLease}

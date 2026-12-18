@@ -2,18 +2,19 @@
 
 ## 摘要
 
-Edge Console 是 Motrix Edge 的浏览器采集界面。源码位于本仓库 `console/`，由 Vite、React 和 TypeScript 构建，直接使用 Edge `/v1/*` API。0.1 仅覆盖采集，不引入 BFF 或飞书登录。
+Edge Console 是 Motrix Edge 的浏览器工作台。源码位于本仓库 `console/`，由 Vite、React 和 TypeScript 构建；采集页沿用 #140，手动操作页按装配式机器人实际组件生成。Console 可托管在操作电脑上，经同源代理访问选定的机器人 Edge。
 
 ## 目标与边界
 
 -   操作员能按顺序获取控制权、进入采集会话、同步采集信息、开始及结束一轮录制，并能取消当前一轮。
+-   手动页读取 `/v1/components`，仅展示实际存在的机械臂和轮式底盘：关节、夹爪目标和地图导航使用同一 `component/execute` 命令通道。导航完成状态从观测读取，不把命令接收视为到位。
 -   节点、机器人、租约、磁盘、观测和录制诊断在同页可见；后端未提供的数据明确显示为空。
--   顶栏沿用 Loop 前端的 Motphys 标识与 Motrix Loop 品牌，Edge Console 作为弱化的子产品名称；导航只显示采集标签，保留未来扩展其他标签的结构。租约栏紧邻导航下方。左侧可折叠准备区仅展示机器人已同步的采集信息，折叠按钮只用一个三角标；选择与管理选项集中在一个弹窗。录制与机器人控制区、设备/预检/磁盘状态紧随其后；中间以列表展示按机械臂分组的实时观测；右侧显示相机。窄屏依次纵向排列。
--   前端通过 Vite 代理连接本机 `:8000` Edge。部署时同源反向代理 `/v1` 即可；本版不增加服务端代码。
+-   顶栏沿用 Loop 前端的 Motphys 标识与 Motrix Loop 品牌，Edge Console 作为弱化的子产品名称；导航提供采集和手动操作两页。租约栏紧邻导航下方并由两页共用。采集页左侧可折叠准备区仅展示机器人已同步的采集信息，选择与管理选项集中在一个弹窗；录制与状态紧随其后，中间展示按机械臂分组的观测，右侧显示相机。手动页按组件展示目标输入和状态。窄屏纵向排列。
+-   页面选择 Edge HTTP 地址；Vite 开发服务和 Node 生产服务均代理 `/api/edge/v1/*`，浏览器只连接 Console 电脑。每个 Edge 地址有独立的本地租约记录，切换机器人不复用租约。
 
 ## 操作流
 
-1. `GET /v1/health` 获取 Edge 身份；操作员手工填写或选择首位采集人后，由页面签发采集租约镜像到 `POST /v1/leases`，并按 `renew_interval` 自动续期。仅当前浏览器保存自己创建的 lease id；其他持有人显示为占用，不接管。
+1. `GET /v1/health` 获取 Edge 身份；采集页用首位采集人、手动页用本地操作员身份签发租约到 `POST /v1/leases`，并按 `renew_interval` 自动续期。仅当前浏览器保存自己创建的 lease id；其他持有人显示为占用，不接管。
 2. `GET /v1/captures/meta` 从 Edge 运行目录的 `config/capture.yml` 读取选项。统一弹窗中采集人最多四栏，每栏可选已有 `operator` 或手填，末栏的 `+` 添加下一栏，行尾预留固定操作位以保证宽度一致；任务 `task_name` 同样可选或手填。弹窗内按分类管理已有选项，持租约可调用 meta API 新增、改名、删除并写回 `capture.yml`。其他类别按配置动态显示。点击确认后保存选择；若已经持租约并进入采集会话，先将新值增入配置，再以首次出现去重的英文逗号拼接采集人并调用 `POST /v1/captures/sync`。若会话尚未就绪，则标记待同步，在之后进入会话时自动执行。主页面以 `GET /v1/captures` 返回的 meta 为已同步信息来源，不将弹窗草稿显示为已同步结果。
 3. 节点 `node_state=active`、采集会话 `state=ready`，且 `GET /v1/captures/precheck` 报告就绪、元信息已同步后，向 `POST /v1/commands` 提交 `capture/episode/start`。`end` 保存，`cancel` 丢弃当前轮。按钮按 `capture_status.running` 互锁，回执不当作运行位；同一时间只允许一个操作提交。
 4. 停止录制后可退出会话；退出后可撤销租约。页面不在卸载时自动撤销控制权，以免刷新页面中断操作。
@@ -29,4 +30,4 @@ Edge Console 是 Motrix Edge 的浏览器采集界面。源码位于本仓库 `c
 
 ## 不在 0.1 中
 
-文件扫描、打包、上传、推理、原语和其他通用机器人命令。相关接口及行为分别由 [HTTP 控制面](./motrix_edge_server.md)、[采集会话](./motrix_edge_session.md) 和 [租约](./motrix_edge_lease.md) 定义。
+文件扫描、打包、上传、推理和原语。相关接口及行为分别由 [HTTP 控制面](./motrix_edge_server.md)、[采集会话](./motrix_edge_session.md) 和 [租约](./motrix_edge_lease.md) 定义。

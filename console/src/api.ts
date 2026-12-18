@@ -78,18 +78,49 @@ export type Health = {
     version: string;
 };
 
+export type Component = {
+    kind: string;
+    operations: { name: string }[];
+    observations: { name: string }[];
+};
+export type Manifest = { name: string; components: Record<string, Component>; capture?: boolean };
+export type MapPose = { valid: boolean; pose: { x: number; y: number; theta: number } | null; current_floor?: number };
+export type CurrentMap = { map_name: string; floor: number };
+
+let edgeUrl = localStorage.getItem("motrix-console:edge-url") || "";
+
+export function getEdgeUrl(): string {
+    return edgeUrl;
+}
+
+export function setEdgeUrl(value: string): void {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("Edge 地址必须使用 HTTP(S)");
+    edgeUrl = url.origin;
+    localStorage.setItem("motrix-console:edge-url", edgeUrl);
+}
+
+export function leaseStorageKey(): string {
+    return `motrix-console:lease:${edgeUrl}`;
+}
+
 export class ApiError extends Error {
-    constructor(public status: number, message: string) {
+    constructor(
+        public status: number,
+        message: string
+    ) {
         super(message);
     }
 }
 
 export async function api<T>(path: string, init: RequestInit = {}, leaseId?: string): Promise<T> {
-    const response = await fetch(path, {
+    if (!edgeUrl) throw new Error("请先填写 Edge 地址");
+    const response = await fetch(`/api/edge${path}`, {
         ...init,
         headers: {
             ...(init.body ? { "Content-Type": "application/json" } : {}),
             ...(leaseId ? { "X-Lease-Id": leaseId } : {}),
+            "X-Edge-Url": edgeUrl,
             ...init.headers,
         },
         signal: init.signal ?? AbortSignal.timeout(15000),
