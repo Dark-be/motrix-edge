@@ -63,7 +63,7 @@ JSON 观测按名称读取，图像通过独立二进制流读取。发现结果
 
 机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出连接、控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。录制机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。服务器只有装配式契约入口，不再分流到旧 `ArmRobot`/`BaseEnv` 运行模式。
 
-现有外参数据按机型分别保存在 `robot-pipeline/src/config/calibration/dual_piper_frames.json` 与 `robot-pipeline/src/config/calibration/single_rm_mobile_frames.json`。前者的 `world` 是左臂基座，后者的 `world` 是 RM65 臂基座，都不能作为其他机型的默认坐标系。当前装配式运行时尚未读取相机外参；这些文件仅保留已有标定结果，后续接入时由机型显式选择并验证标定数据。
+现有外参数据按机型分别保存在 `robot-pipeline/src/config/calibration/dual_piper_frames.json` 与 `robot-pipeline/src/config/calibration/single_rm_mobile_frames.json`。前者的 `world` 是左臂基座，后者的 `world` 是 RM65 臂基座，都不能作为其他机型的默认坐标系。单 RM 机型通过 `scene.snapshot` 显式读取后者的 `T_flange_cam` 并组合当前关节 FK；其他机型不会自动使用该文件。地图到臂基座的变换仍需独立标定。
 
 ## 验收边界
 
