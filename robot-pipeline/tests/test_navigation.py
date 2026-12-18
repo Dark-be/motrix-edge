@@ -109,6 +109,39 @@ def test_water_api_ignores_unrelated_packets(monkeypatch):
     assert WaterApi("fake", 31001).request("/api/map/list")["results"] == {"shelf": [1]}
 
 
+def test_water_api_preserves_move_location_commas(monkeypatch):
+    payloads = []
+
+    class Socket:
+        def __init__(self):
+            self.chunks = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def settimeout(self, _):
+            pass
+
+        def sendall(self, payload):
+            text = payload.decode()
+            payloads.append(text)
+            request_id = parse_qs(urlsplit(text).query)["uuid"][0]
+            response = {"type": "response", "command": "/api/move", "uuid": request_id, "status": "OK"}
+            self.chunks = [json.dumps(response).encode()]
+
+        def recv(self, _):
+            return self.chunks.pop(0) if self.chunks else b""
+
+    monkeypatch.setattr("robot.navigation.water.socket.create_connection", lambda *_args, **_kwargs: Socket())
+    WaterApi("fake", 31001).request("/api/move", location="4.520227,0.626882,-0.707601")
+    assert len(payloads) == 1
+    assert "location=4.520227,0.626882,-0.707601" in payloads[0]
+    assert "%2C" not in payloads[0]
+
+
 def test_navigation_has_single_active_goal_until_confirmed_cancel():
     api = FakeWater()
     navigation = WaterNavigation(api)
