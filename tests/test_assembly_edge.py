@@ -133,6 +133,10 @@ def test_component_command_and_read_routes():
     app = create_app({"identity": {"edge_id": "test", "edge_name": "test", "edge_version": "1"}}, node=node)
     with TestClient(app) as edge:
         assert edge.get("/v1/components").json() == MANIFEST
+        assert node.adapter_config_effective() is None
+        assert edge.get("/v1/adapters/config").status_code == 404
+        assert edge.get("/v1/adapters/current").status_code == 404
+        assert edge.post("/v1/adapters/config", json={}).status_code == 404
         assert (
             edge.get("/v1/components/observations", params={"component": "base", "name": "map_pose"}).json()["value"][
                 "frame_id"

@@ -91,6 +91,8 @@ def build_router(services: Services) -> APIRouter:
         """
         if node is None:
             return {}
+        if getattr(getattr(node, "adapter", None), "type", None) == "assembly":
+            raise ServiceError("use /v1/components for assembled robots", code=ErrorCode.NOT_FOUND)
         return node.adapter_config
 
     @router.get("/v1/adapters/current")
@@ -118,6 +120,8 @@ def build_router(services: Services) -> APIRouter:
         """
         if node is None:
             raise ServiceError("node not initialized", code=ErrorCode.NOT_IMPLEMENTED)
+        if getattr(getattr(node, "adapter", None), "type", None) == "assembly":
+            raise ServiceError("use /v1/components for assembled robots", code=ErrorCode.NOT_FOUND)
         leases.require(x_lease_id)
         if node.session is not None:
             raise ServiceError(

@@ -379,25 +379,27 @@ class EdgeNode:
         return result
 
     def adapter_config_effective(self) -> dict | None:
-        """当前绑定 adapter **实际生效**的能力配置；**未绑定 → None**。
+        """当前向量 adapter **实际生效**的能力配置；未绑定或装配式 → None。
 
         与 ``adapter_config``（节点运行时配置状态，可能尚未应用）不同：读 adapter 实例
         实际生效值（``configure()`` 应用后），并返回位姿动作与观测共用的 ``pose_frame``；
         ``enabled`` 为**能力启用字典**
         ``{"arms": {臂: bool}, "cameras": {相机: bool}}``（前端勾选展示 / 同步用）。
 
-        **未绑定 adapter → None**（调用方回 404 / rejected）：能力布局（臂名 / 相机名）是
+        **未绑定或装配式 adapter → None**（调用方回 404 / rejected）：能力布局（臂名 / 相机名）是
         adapter 类常量、**discover 不传**，未绑定就没有任何机型信息——拿某个 adapter 的
         常量当“默认”会展示错误机型（真机项目不猜）。
         """
         adapter = self.adapter
         if adapter is None:
             return None
-        home = getattr(adapter, "_home", None)
         enabled_map = getattr(adapter, "enabled_map", None)
+        if not callable(enabled_map):
+            return None
+        home = getattr(adapter, "_home", None)
         return {
             "adapter": self.adapter_ref,
-            "enabled": enabled_map() if callable(enabled_map) else {},
+            "enabled": enabled_map(),
             "action_dim": getattr(adapter, "action_dim", None),
             "action_dims": dict(getattr(adapter, "action_dims", None) or {}),
             "pose_frame": getattr(adapter, "POSE_FRAME", "unknown"),
@@ -413,7 +415,7 @@ class EdgeNode:
         """
         cfg = self.adapter_config_effective()
         if cfg is None:
-            return CommandResult(status="rejected", error="adapter not bound", code=ErrorCode.CONFLICT)
+            return CommandResult(status="rejected", error="vector adapter not bound", code=ErrorCode.CONFLICT)
         return ok_result(**cfg)
 
     def _on_lease_revoke(self, cmd):

@@ -21,7 +21,6 @@ import httpx
 from .assembly_contract import (
     PATH_ASSEMBLY_COMMANDS,
     PATH_ASSEMBLY_COMMANDS_BATCH,
-    PATH_ASSEMBLY_DISCOVER,
     PATH_ASSEMBLY_HEALTH,
     PATH_ASSEMBLY_OBSERVATIONS,
     PATH_ASSEMBLY_RESET,
@@ -44,17 +43,10 @@ class AssemblyClient:
     def __init__(self, endpoint: str, *, client: httpx.Client | None = None):
         self._client = client or httpx.Client(base_url=endpoint, timeout=15.0)
         self._owns_client = client is None
-        self._manifest: dict | None = None
 
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
-
-    def discover(self) -> dict:
-        response = self._client.post(PATH_ASSEMBLY_DISCOVER)
-        response.raise_for_status()
-        self._manifest = response.json()
-        return self._manifest
 
     def health(self) -> dict:
         response = self._client.get(PATH_ASSEMBLY_HEALTH)
@@ -62,15 +54,6 @@ class AssemblyClient:
         return response.json()
 
     def execute(self, component: str, operation: str, target: Any) -> dict:
-        if self._manifest is None:
-            self.discover()
-        if component == "robot":
-            operations = self._manifest.get("compositions", [])
-        else:
-            descriptor = self._manifest["components"].get(component)
-            operations = [] if descriptor is None else descriptor["operations"]
-        if operation not in {item["name"] for item in operations}:
-            raise ValueError(f"unsupported operation {component}.{operation}")
         response = self._client.post(
             PATH_ASSEMBLY_COMMANDS, json={"component": component, "operation": operation, "target": target}
         )
@@ -88,15 +71,6 @@ class AssemblyClient:
         return response.json()["value"]
 
     def read_stream(self, component: str, name: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
-        if self._manifest is None:
-            self.discover()
-        descriptor = self._manifest["components"].get(component)
-        streams = [] if descriptor is None else descriptor["observations"]
-        if not any(
-            item["name"] == name and item.get("transport") == "stream" and channel in item.get("channels", [])
-            for item in streams
-        ):
-            raise ValueError(f"unsupported stream {component}.{name}/{channel}")
         response = self._client.get(
             PATH_ASSEMBLY_STREAMS, params={"component": component, "name": name, "channel": channel}
         )
@@ -140,7 +114,6 @@ class AssemblyAdapter:
 
     def __init__(self, endpoint: str, manifest: dict, *, client: AssemblyClient | None = None):
         self.client = client or AssemblyClient(endpoint)
-        self.client._manifest = manifest
         self.manifest = manifest
         self.name = manifest["name"]
 
@@ -204,6 +177,13 @@ class AssemblyAdapter:
         self.client.safe_stop()
 
     def execute_operation(self, component: str, operation: str, target: object) -> dict:
+        if component == "robot":
+            operations = self.manifest.get("compositions", [])
+        else:
+            descriptor = self.manifest["components"].get(component)
+            operations = [] if descriptor is None else descriptor["operations"]
+        if operation not in {item["name"] for item in operations}:
+            raise ValueError(f"unsupported operation {component}.{operation}")
         return self.client.execute(component, operation, target)
 
     def execute_operations(self, commands: list[dict[str, object]]) -> dict:
@@ -213,4 +193,11 @@ class AssemblyAdapter:
         return self.client.observe(component, name)
 
     def read_stream(self, component: str, name: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        descriptor = self.manifest["components"].get(component)
+        streams = [] if descriptor is None else descriptor["observations"]
+        if not any(
+            item["name"] == name and item.get("transport") == "stream" and channel in item.get("channels", [])
+            for item in streams
+        ):
+            raise ValueError(f"unsupported stream {component}.{name}/{channel}")
         return self.client.read_stream(component, name, channel)

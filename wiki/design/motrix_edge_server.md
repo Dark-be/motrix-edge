@@ -82,7 +82,7 @@ correlation 中间件：`X-Correlation-Id` 贯穿请求与响应（缺省自动�
 
 ## /v1/adapters（运行时能力配置）
 
-运行时裁剪 adapter 能力（启用臂 / 相机）——能力裁剪语义见
+运行时裁剪旧向量 adapter 的臂和相机。装配式机器人从 `/v1/components` 查询当前组件，旧向量配置端点在绑定装配式机器人时返回 404。能力裁剪语义见
 [机器人适配器（adapter）](./motrix_edge_adapter.md) 的「能力裁剪」：
 
 | 方法 | 路径                   | 租约 | 说明                                                                                                                  |
