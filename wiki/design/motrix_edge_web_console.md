@@ -1,147 +1,32 @@
-# Edge Web Console（前端）
-
-> **状态**：前端源码**不在本仓库**（`frontend/` 未入库，控制台在独立仓库）。文中契约分两类：
-> master 已提供（`/v1/leases`、`/v1/captures` 的 `capture_status`、`POST /v1/uploads/pack`、
-> `/v1/preview` 的 `pose`·`arms` / `gripper` / `pose_target` 等）与**后续 MR 才提供**
-> （`<scope>/<verb>` 能力名如 `robot/estop`、人工接管 `mode=delta`、`infer rollout stop`、策略 schema
-> 的 `multiline`、服务端 3 位小数取整）。未标注的均为 master 现状。
+# Edge Console 0.1
 
 ## 摘要
 
-Edge Web Console 是 MotrixEdge 的**浏览器调试 / 测试前端**（Vite + React + TypeScript +
-Tailwind CSS）：经 Edge HTTP API（`/v1/*`）展示 Edge 状态、管理租约、驱动采集 / 推理会话、
-发送控制信号，并经 WebRTC 播放机器人摄像头实时视频流。定位为**测试项目**——信息展示尽可能完整
-（租约到期倒计时、命令名、状态、能力、磁盘等），按钮即信号。
+Edge Console 是 Motrix Edge 的浏览器采集界面。源码位于本仓库 `console/`，由 Vite、React 和 TypeScript 构建，直接使用 Edge `/v1/*` API。0.1 仅覆盖采集，不引入 BFF 或飞书登录。
 
-## 目标与原则
+## 目标与边界
 
--   **纯前端、零后端改动**：只消费现有 HTTP API 契约（见 [HTTP 控制面（server）](./motrix_edge_server.md)
-    / [Edge 级租约（lease）](./motrix_edge_lease.md) / [FrameManager 与 WebRTC 推流](./motrix_edge_frame_webrtc.md)）。
--   **信息尽可能完整**：每个面板展示原始契约字段 + 派生信息（如租约到期倒计时）；错误展示 HTTP status / detail。
--   **按钮即命令**：每个控制按钮即一个 HTTP 动作，UI 标注其对应命令名。
--   **租约自动维护**：激活后按 `renew_interval` 自动续租（浏览器端定时器）+ 到期倒计时；可手动续租 / 释放。
--   **受控操作带租约**：所有受控请求携带 `X-Lease-Id` 头；退出经 query `lease_id` 提交。
--   **轮询刷新**：只读状态轮询（1s，`usePolling`）；**上一发未返回则跳过本轮**、页面不可见时暂停（切回立即补一次），避免慢请求叠加；观测预览（全部数值字段 / 图像）独立开关。
+-   操作员能按顺序获取控制权、进入采集会话、同步采集信息、开始及结束一轮录制，并能取消当前一轮。
+-   节点、机器人、租约、磁盘、观测和录制诊断在同页可见；后端未提供的数据明确显示为空。
+-   顶栏沿用 Loop 前端的 Motphys 标识与 Motrix Loop 品牌，Edge Console 作为弱化的子产品名称；导航只显示采集标签，保留未来扩展其他标签的结构。租约栏紧邻导航下方。左侧可折叠准备区仅展示机器人已同步的采集信息，折叠按钮只用一个三角标；选择与管理选项集中在一个弹窗。录制与机器人控制区、设备/预检/磁盘状态紧随其后；中间以列表展示按机械臂分组的实时观测；右侧显示相机。窄屏依次纵向排列。
+-   前端通过 Vite 代理连接本机 `:8000` Edge。部署时同源反向代理 `/v1` 即可；本版不增加服务端代码。
 
-## 页面布局（单页分区）
+## 操作流
 
-总体：**顶部 sticky 状态条** + 两栏（左：观测与操作，右：租约与状态）；操作结果即时 toast，完整历史进左下角日志抽屉。
+1. `GET /v1/health` 获取 Edge 身份；操作员手工填写或选择首位采集人后，由页面签发采集租约镜像到 `POST /v1/leases`，并按 `renew_interval` 自动续期。仅当前浏览器保存自己创建的 lease id；其他持有人显示为占用，不接管。
+2. `GET /v1/captures/meta` 从 Edge 运行目录的 `config/capture.yml` 读取选项。统一弹窗中采集人最多四栏，每栏可选已有 `operator` 或手填，末栏的 `+` 添加下一栏，行尾预留固定操作位以保证宽度一致；任务 `task_name` 同样可选或手填。弹窗内按分类管理已有选项，持租约可调用 meta API 新增、改名、删除并写回 `capture.yml`。其他类别按配置动态显示。点击确认后保存选择；若已经持租约并进入采集会话，先将新值增入配置，再以首次出现去重的英文逗号拼接采集人并调用 `POST /v1/captures/sync`。若会话尚未就绪，则标记待同步，在之后进入会话时自动执行。主页面以 `GET /v1/captures` 返回的 meta 为已同步信息来源，不将弹窗草稿显示为已同步结果。
+3. 节点 `node_state=active`、采集会话 `state=ready`，且 `GET /v1/captures/precheck` 报告就绪、元信息已同步后，向 `POST /v1/commands` 提交 `capture/episode/start`。`end` 保存，`cancel` 丢弃当前轮。按钮按 `capture_status.running` 互锁，回执不当作运行位；同一时间只允许一个操作提交。
+4. 停止录制后可退出会话；退出后可撤销租约。页面不在卸载时自动撤销控制权，以免刷新页面中断操作。
+5. 持有有效租约时，可在录制区通过 `robot/teleop` 的 `enabled` 参数切换遥操作；可使用 `robot/reset` 复位机器人；急停使用 `robot/estop`，即使其他普通操作正在进行也保持可点，接受 `accepted` 回执。开关状态来自适配器快照，不把命令回执当作当前状态。
 
-0. **顶部状态条（sticky）**：Edge Base URL（默认 `http://localhost:8000`，localStorage 记忆 + **刷新自动重连**）+ 连接 / 断开 + 在线 / **离线（数据已过期）** + `node_state` + 当前会话类型 / 状态 + 租约状态与到期倒计时 + **全局急停**（须持租约；快捷键 `Esc`）。
-    - **顶部状态条常驻**：急停、租约倒计时、节点 / 会话状态不必滚到下面的卡片里找。
-1. **观测预览面板（左栏首卡，瞩目位置）**：WebRTC `<video>` 逐相机播放 + 连接状态 + 连接 / 断开按钮 + `GET /v1/preview` 的**全部数值字段**（`qpos` / `gripper` / `action` / 末端位姿 EEF 实测 `pose` / 目标 `pose_target`）与摄像头名列表（图像不内联）。所有数值**按 `arms` 切成每臂一段、同一行并列**（`LEFT qpos: …  RIGHT qpos: …`；EEF 段内为 `pos=[…] rpy=[…]`），3 位小数；无臂名或除不尽时退化为整条一行。**观测无需进入会话**（节点级持续观测）；默认展开，头部「预览显示」开关可收起（收起时停止轮询与推流，保留会话状态 / 相机路数 / 视频状态摘要）。
+## 状态与显示
 
-> **原语接口（外部 agent 执行层）不走会话**：外部 agent 用 `GET /v1/primitives`（能力）/
-> `POST /v1/primitives`（执行，同步等到位）直接驱动机器人（持租约即可），见
-> [边缘原语接口](./motrix_edge_primitives.md)。**前端不做对话界面**（循环 / 记忆 / LLM 都在外部）；
-> 计划中的只是一个只读的**原语状态卡片**（当前 op / 误差 / 终态 + 中止按钮）。
+-   `GET /v1/captures` 是节点、会话、适配器、录制运行位、元信息、写入诊断、数据目录及磁盘的状态来源，每 2 秒刷新。页面不可见时暂停轮询，切回立即刷新；慢请求不叠加。
+-   `GET /v1/preview` 需持有效租约。中栏参照 dev console 的观测卡，以每臂一段展示关节、夹爪、动作、实测与目标位姿；EEF 实测标题注明 `xyzrpy`，数据只显示六个分量，不加 `pos` / `rpy` 包装。不能整除臂数时保留完整向量，不猜测布局。数值仅在展示时保留三位小数。右栏相机从 `images` 展示名称，由用户主动开启视频，经 `POST /v1/webrtc/offer` 协商，不从 JSON 读取图像。
+-   录制详情将 `capture_status.recording` 的逐流已接收/丢弃计数归纳为机械臂、相机等短摘要；上轮结果仅显示完成/取消/失败、时长及数据丢失情况，不把诊断 JSON 直接显示在页面。`recording` 是写入诊断对象，是否正在录制只看 `capture_status.running`。
+-   控制权栏的“运行频率”按钮展开只读浮层，使用采集状态中缓存的 adapter `control_hz`、`measured_hz` 和 `streams` 展示机械臂、观测与逐相机的目标/实测频率、样本年龄和错误。缺失的实测值显示为空；无须租约即可查看，随两秒状态轮询更新。
+-   请求结果与错误以右下角按成功、失败着色的提示卡显示，5 秒后自动消失；轮询离线只提示一次，恢复时再次提示。Edge 离线时状态标记离线，控制按钮不可用。旧状态不得作为新录制的许可。
 
-2. **会话区（采集 / 推理二选一）**：同一时刻只可能有一个会话，故两张卡共用一块位置——顶部「会话类型」分段控件切换（会话进行中则锁定为当前会话）；只有被选中的那张面板参与渲染。
+## 不在 0.1 中
 
-3. **采集会话面板**：进入采集（enter）/ 退出采集（exit）；**采集开始 / 结束 / 取消（`capture episode start/end/cancel`）按采集运行位互锁**——`capture_status.running=true` 时「开始」置灰、「结束」与「取消」使能，反之亦然，避免把异步命令的入队回执误当作机器人侧状态已经切换；取消会丢弃尚未封闭的当前 episode。「开始」前须先成功同步非空采集人和任务名，规则见[采集会话](./motrix_edge_session.md#capturesession采集会话)。另提供「预检」（`GET /v1/captures/precheck`：节点 / 会话 / 机器人就绪 + 磁盘 + 可否签发租约）。**采集元信息**（`capture meta`）按 `GET /v1/captures/meta` 返回的**分类动态渲染**（不硬编码分类，`capture.yml` 新增分类即出现），选中后 `POST /v1/captures/sync` 同步到机器人进程（进程保存数据时附加）；同一面板的「管理选项」展开后可直接增 / 改 / 删选项与分类（`POST` / `PATCH` / `DELETE /v1/captures/meta`，配置级、与节点 / 会话状态无关，写操作须持租约，回执 `{meta: 全量}` 就地刷新列表）。面板按下文「契约要点」读取 `GET /v1/captures` 的 `capture_status`。
-
-4. **机器人命令卡片**：estop / reset / execute / teleop / **人工接管（`mode=delta` 增量）** 命令控制；头部显示**当前遥操作位**（程控 / 遥操作（absolute）/ 人工接管（增量）），关遥操作在未开启时置灰。
-
-5. **租约面板（右栏）**：租约状态 + 到期倒计时 + 签发 / 续租 / 撤销 + 自动续租开关（默认开）。
-
-6. **本地文件面板**：输入目录并扫描 `.mcap` / `.json`，按 episode 选择。旧的 `/v1/uploads/upload` 与 `/v1/uploads/retry` 固定返回 `501`；可用「**打包**」（`POST /v1/uploads/pack`）：包名默认 `pack<选中数量>`（预填 `suggested_pack_name`，可改名），把选中 episode 的 `.mcap` + `.json` **移动**到 `<扫描目录>/<包名>/`；同名目录已存在 → `409`（改名后重试）；成功后仅在回执的 `scan` 非空时刷新列表，否则提示重新扫描（源文件已移走）。
-
-7. **状态面板（右栏）**：节点状态（`node_state`）、会话状态（`state`）、**匹配到的适配器**（name / type / running / control_hz / measured_hz）、磁盘。
-
-8. **推理面板（两张卡，配置在前）**：会话区选中「推理」后先渲染**策略配置卡片**（在推理卡片之前），
-   再渲染**推理会话卡片**——用户顺序是「选策略 / 填配置 → 进入推理」。
-
-    - **策略配置卡片**：从 `/v1/health` 的已注册策略列表中必选策略 + 按所选策略动态渲染配置项
-      （schema 来自 `/v1/health` 的 `adapters.policies[].config_items`，会话内改用 `GET /v1/infers`
-      的 `policy_config`）：**需端点的策略**（openpi / lerobot-act）清单最前是端点项 `host` /
-      `port`（与其它项同层级、同一张表单），随后是策略项——openpi → 文本指令 `prompt`（必填）/
-      `image_size`；lerobot-act → 模型路径 `pretrained_name_or_path`（必填）/ `device` /
-      `actions_per_chunk` / `image_size`。长文本项（`prompt`，schema 标 `multiline`）渲染为**多行
-      textarea**（占满整行、可拖拽调高）。
-      **配置在「进入推理」时随会话下发并锁定**（会话内整张卡片只读，没有「应用配置」按钮）；要改
-      先退出推理（写内存态，下一会话生效）。必填项缺失（`missing` 非空）或端点项
-      （`group=endpoint`）为空 / 越界时「进入推理」禁用（端点门控按 schema 的端点分组推导，
-      不硬编码键名）。
-    - **进入推理 = 进入会话 + 自动连接预热**：`POST /v1/infers` 成功后**前端自动调用**
-      `POST /v1/infers/connect`（`infer connect`：连接策略服务端 → lerobot-act 下发策略指令 /
-      服务端加载模型，openpi 预热一帧），**连接成功后其余操作（推理一步 / 持续推理 / 重新连接 /
-      RTC）才使能**；连接失败**不撤销会话**（提示「可点重新连接重试」，状态经 `GET /v1/infers` 的
-      `connected` 回读）。
-    - **推理会话卡片按钮区**（一个按钮 = 一个命令）：**进入推理**、**连接推理节点 / 重新连接**
-      （同一命令 `infer connect`：未连接时作重试入口，已连接时用于服务端变更后重连并预热）、
-      **推理一步**（`infer rollout`）、**持续推理**（`infer rollout continuous`）/ **停止推理**
-      （`infer rollout stop`，`continuous` 运行位控制两者互斥）、**开始录制 / 结束录制**
-      / **取消录制**（`POST /v1/infers/episode/start·end·cancel` → `capture episode start/end/cancel`，
-      cancel 丢弃尚未封闭的当前 episode，robot 不关心模式；
-      前端开始录制前先显式 `POST /v1/infers/sync` 同步 `{operator: "policy"}`，需要 prompt 的策略额外带
-      `task_name=prompt`；非语言策略的任务名补齐规则见[推理会话](./motrix_edge_session.md#infersession推理会话)；
-      同步成功后才提交开始录制命令）、**退出推理**。
-      推理只提供「单步」与「持续」两种模式。
-    - 卡片下部：RTC 卡片 → **策略服务器 metadata**（只展示 `metadata` 与「已连接 / 未连接」徽标，
-      连接 / 重连按钮统一在按钮区）→ 推理参数（Prompt / 录制 operator / task_name
-      / 已同步 meta）。
-    - **已同步 meta**（采集 / 推理两处）：只展示**非空值**（`null` / 空串 / 空列表 / 空对象不显示）——
-      meta 分类多时不该把面板撑长；全空时提示「尚未同步元信息」。前端用 `metaEntries()` 统一过滤。
-
-9. **RTC 卡片（推理面板内，默认收起）**：展示 `enabled` / 块长上限 H / 执行段 E / 后缀段 S / 前置段 P（跳过）/ 步号与剩余 / 最近切分 `P/E/S` / 实测推理耗时（`rtc.last_delay` 及其折算步数，供定 P 参考）；「展开参数」后可输入 H / P / S / E / 聚合函数并「应用 RTC 参数」（`POST /v1/infers/rtc`），参数会话内即时生效（下一块起）。
-10. **操作反馈**：每次受控操作弹 **toast**（右下角，约 4.5s 自动消失，只给一行摘要），完整记录进**左下角日志抽屉**（可展开 / 清空）；完整 JSON 回执留在各面板内部，不刷日志。
-11. **数值展示口径（日志 = 网页）**：动作 / qpos 等浮点**统一保留 3 位小数**（`-0.062` 而不是
-    `-0.06196591258049011`）。⚠️ **本节的服务端取整随后续控制面 MR 提供**：master 上
-    `utils/data_handler.py` 只有日志函数（无 `round_floats` / `DISPLAY_FLOAT_DIGITS`），
-    `GET /v1/preview` 也原样返回 float。该 MR 之后的口径是：`utils/data_handler.round_floats`
-    （常量 `DISPLAY_FLOAT_DIGITS = 3`）统一作用于推理 rollout 回执与日志、`GET /v1/preview`
-    的**所有数值字段**（`qpos` / `gripper` / `pose` / `pose_target` / `action`）与
-    `robot execute` 回执；**内部链路（推理、控制、录制）仍用全精度**。不论服务端是否取整，
-    **前端展示一律按 3 位小数渲染**（`toFixed(3)`）。
-
-## 动作 → 命令映射
-
-| HTTP 动作                                              | 底层命令                   |
-| ------------------------------------------------------ | -------------------------- |
-| `POST /v1/captures`（enter）                           | `session run capture`      |
-| `DELETE /v1/captures?lease_id=`                        | `session quit`             |
-| `POST /v1/infers`（必填 `policy_type`；可选 `config`） | `session run infer`        |
-| `POST /v1/infers/rollout`（缺省）                      | `infer rollout`（单步）    |
-| `POST /v1/infers/rollout`（body `mode=continuous`）    | `infer rollout continuous` |
-| `POST /v1/infers/episode/start`                        | `capture episode start`    |
-| `POST /v1/infers/episode/end`                          | `capture episode end`      |
-| `POST /v1/infers/episode/cancel`                       | `capture episode cancel`   |
-| `POST /v1/infers/sync`                                 | `capture sync`             |
-| `POST /v1/infers/config`                               | `infer config set <json>`  |
-| `POST /v1/infers/prompt`                               | `infer prompt <text>`      |
-| `POST /v1/infers/rtc`                                  | `infer rtc set <json>`     |
-| `DELETE /v1/infers?lease_id=`                          | `session quit`             |
-| `POST /v1/commands`（`capability=robot/estop`）        | `robot estop`              |
-
-> ⚠️ 上表的 `<scope>/<verb>` 能力名（`robot/estop` 一类）来自**命名统一 MR**，master 上仍是
-> `estop` / `robot_execute` 这样的扁平名（兼容别名也在同一 MR 内）。
-
-## 契约要点（前端实现，单点定义）
-
--   受控请求封装：统一注入 `X-Lease-Id`；非 2xx 抛出 `{ status, detail }`；**请求带超时**（缺省 15s，上传扫描 / 打包 120s），超时抛明确文案而不是永久 busy。
--   命令回执 `POST /v1/commands`：`status` 即命令结果（`ok` / `rejected` / `error`；`accepted` = push 型无回执），`data` 带结果字段（teleop 的 `teleop`/`mode`、episode 的 `episode`；仅推理会话额外回显 `recording`）。采集按钮以 `capture_status.running` 为权威，推理录制按钮可按回执即时翻转。
--   租约状态 `GET /v1/leases`：`expires_at` 为 ISO 字符串（北京时区），倒计时 = 本地时间差；续租定时器 = `renew_interval * 1000` ms。
--   会话状态 `GET /v1/captures` / `/v1/infers`：`node_state` / `session_type` / `state` / adapter / policy / lease_id；两者的 `capture_status` 都返回机器人进程的状态缓存（共享字段见 [`state.py`](../../src/motrix_edge/server/state.py)）；只有 `/v1/captures.capture_status` 额外提供 `data_dir`，`/v1/infers.capture_status` 不提供；adapter 段带**遥操作位**（`teleop` / `teleop_mode`）；推理状态额外返回连接成功后的 `metadata`、`prompt` / `recording` / **`continuous`**（持续推理运行位）。
--   采集元信息选项：`GET /v1/captures/meta` 读列表（免租约）与写回执同构 `{meta: {分类: [选项]}}`；前端按返回的分类动态渲染选择框与管理的下拉（不硬编码分类，新分类无需改前端）。
--   推理面板提供 Prompt 输入（`POST /v1/infers/prompt` 预置，推理/录制前必须非空）；单步响应展示最后动作及 `actions` 列表。
--   **RTC 卡片**：展示 `GET /v1/infers` 的 `rtc`（enabled / 块长 H / 执行段 E / 后缀 S / 聚合函数 /
-    步号与剩余 / 最近一块的 prefix·execution·suffix 切分），并可经 `POST /v1/infers/rtc` 运行期改参数。
--   WebRTC：`RTCPeerConnection` recvonly 视频轨 → `createOffer` → `setLocalDescription` →
-    `POST /v1/webrtc/offer`（body `{sdp: pc.localDescription.sdp, type}`）→ `setRemoteDescription(answer)`；
-    **必须发送含 ICE 候选的 `localDescription.sdp`**。
--   错误语义：`409`（无租约 / 已在环境 / 非法状态转移 / 节点未就绪）、`403`（异租约）、`410`（租约过期）、
-    `501`（服务未注入）。UI 一律展示。
-
-## 布局与可用性
-
--   **卡片可折叠**：收起暂时不用的卡片；头部保留关键摘要（租约状态 + 到期倒计时、node_state / session_state、「可发命令」、日志条数），收起也不丢状态。
--   **默认收起**：RTC 参数（高级）默认收起，需要时再展开；观测预览是**左栏首卡、默认展开**（见第 1 条），只有头部「预览显示」开关能收起它。
--   **按钮互锁与原因提示**：采集 / 录制的开始与结束 / 取消、持续推理 / 停止按运行位互锁；置灰时 `title` 说明「为什么不能点」（而不只是默默变灰）。
--   **快捷反馈**：右下角 toast（一行摘要，自动消失）+ 左下角日志抽屉（完整历史）；快捷键 `Esc` = 急停（输入框 / 下拉聚焦时不抢键）。
--   按钮 / 输入框设最小长度与 `whitespace-nowrap`，防止文字被挤压到两行。
--   状态值（如会话状态）在小屏**纵向堆叠**（label 在上、value 在下），避免右对齐覆盖输入框。
-
-## 后续
-
--   多路相机选择 / 切换；遥操作（双向数据通道）按钮。
--   部署：`vite build` 产物由 Edge 静态托管（`server` 挂载 dist）。
+文件扫描、打包、上传、推理、原语和其他通用机器人命令。相关接口及行为分别由 [HTTP 控制面](./motrix_edge_server.md)、[采集会话](./motrix_edge_session.md) 和 [租约](./motrix_edge_lease.md) 定义。
