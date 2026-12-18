@@ -1,51 +1,44 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, type Component, type CurrentMap, type Manifest, type MapPose } from "./api";
+import { useState } from "react";
+import { type Component, type CurrentMap, type Manifest, type MapPose } from "./api";
 
 type Execute = (component: string, operation: string, target: unknown) => void;
-type PanelProps = { name: string; component: Component; enabled: boolean; execute: Execute };
+type PanelProps = {
+    name: string;
+    component: Component;
+    enabled: boolean;
+    execute: Execute;
+    observations: Record<string, unknown>;
+};
 
 const round = (value: number) => Number(value.toFixed(4));
 const angle = (value: number) => Math.atan2(Math.sin(value), Math.cos(value));
 
-async function observe<T>(component: string, name: string): Promise<T> {
-    const query = new URLSearchParams({ component, name });
-    const result = await api<{ value: T }>(`/v1/components/observations?${query}`);
-    return result.value;
-}
-
-function ArmPanel({ name, component, enabled, execute }: PanelProps) {
-    const [joint, setJoint] = useState<number[]>([]);
-    const [target, setTarget] = useState<number[]>([]);
-    const [gripper, setGripper] = useState<number | null>(null);
-    const [gripperTarget, setGripperTarget] = useState(0);
-    const [error, setError] = useState("");
-    const operations = new Set(component.operations.map(({ name }) => name));
-    const hasGripper = component.observations.some(({ name }) => name === "gripper");
-
-    const read = useCallback(
-        async (initial = false) => {
-            try {
-                const nextJoint = await observe<number[]>(name, "joint");
-                setJoint(nextJoint);
-                if (initial) setTarget(nextJoint);
-                if (hasGripper) {
-                    const nextGripper = await observe<number>(name, "gripper");
-                    setGripper(nextGripper);
-                    if (initial) setGripperTarget(nextGripper);
-                }
-                setError("");
-            } catch (cause) {
-                setError(String(cause));
-            }
-        },
-        [name, hasGripper]
+function ArmPanel({ name, component, enabled, execute, observations }: PanelProps) {
+    const joint = Array.isArray(observations[`${name}.joint`]) ? (observations[`${name}.joint`] as number[]) : [];
+    const pose = Array.isArray(observations[`${name}.pose`]) ? (observations[`${name}.pose`] as number[]) : [];
+    const modes = (["joint_target", "pose_target", "joint_delta", "pose_delta"] as const).filter((operation) =>
+        component.operations.some((item) => item.name === operation)
     );
+    const [operation, setOperation] = useState<string>(modes[0] ?? "");
+    const [targets, setTargets] = useState<Record<string, number[]>>({});
+    const gripper =
+        typeof observations[`${name}.gripper`] === "number" ? (observations[`${name}.gripper`] as number) : null;
+    const [gripperTarget, setGripperTarget] = useState<number | null>(null);
+    const operations = new Set(component.operations.map(({ name }) => name));
 
-    useEffect(() => {
-        void read(true);
-        const timer = window.setInterval(() => void read(), 1000);
-        return () => window.clearInterval(timer);
-    }, [read]);
+    const labels = operation.startsWith("pose")
+        ? ["x", "y", "z", "rx", "ry", "rz"]
+        : ["J1", "J2", "J3", "J4", "J5", "J6"];
+    const initial = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
+    const target = targets[operation] ?? labels.map((_, index) => initial[index] ?? 0);
+    const current = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
+    const setTarget = (next: number[]) => setTargets((previous) => ({ ...previous, [operation]: next }));
+    const title: Record<string, string> = {
+        joint_target: "关节目标",
+        pose_target: "末端位姿目标",
+        joint_delta: "关节增量",
+        pose_delta: "末端位姿增量",
+    };
 
     return (
         <section className="panel manual-panel">
@@ -58,18 +51,39 @@ function ArmPanel({ name, component, enabled, execute }: PanelProps) {
             <p className="manual-state">
                 当前关节（rad）：{joint.length ? joint.map((value) => value.toFixed(3)).join(" · ") : "等待观测"}
             </p>
-            {error && <p className="inline-error">{error}</p>}
-            {operations.has("joint_target") && (
+            {pose.length > 0 && (
+                <p className="manual-state">
+                    当前末端位姿（xyzrpy）：{pose.map((value) => value.toFixed(3)).join(" · ")}
+                </p>
+            )}
+            {modes.length > 0 && (
                 <>
+                    <label className="field">
+                        <span>动作空间</span>
+                        <select
+                            aria-label={`${name} 动作空间`}
+                            value={operation}
+                            onChange={(event) => setOperation(event.target.value)}
+                        >
+                            {modes.map((mode) => (
+                                <option value={mode} key={mode}>
+                                    {title[mode]}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
                     <div className="manual-grid joints">
-                        {target.map((value, index) => (
+                        {labels.map((label, index) => (
                             <label className="field" key={index}>
-                                <span>J{index + 1}</span>
+                                <span>
+                                    {label}
+                                    {operation.startsWith("pose") ? (index < 3 ? " (m)" : " (rad)") : " (rad)"}
+                                </span>
                                 <input
-                                    aria-label={`${name} J${index + 1}`}
+                                    aria-label={`${name} ${label}`}
                                     type="number"
                                     step="0.01"
-                                    value={value}
+                                    value={target[index] ?? 0}
                                     onChange={(event) =>
                                         setTarget(
                                             target.map((old, i) => (i === index ? Number(event.target.value) : old))
@@ -82,13 +96,17 @@ function ArmPanel({ name, component, enabled, execute }: PanelProps) {
                     <div className="manual-actions">
                         <button
                             className="button primary"
-                            disabled={!enabled || !target.length}
-                            onClick={() => execute(name, "joint_target", target)}
+                            disabled={!enabled}
+                            onClick={() => execute(name, operation, target)}
                         >
-                            发送关节目标
+                            发送{title[operation]}
                         </button>
-                        <button className="button subtle" disabled={!joint.length} onClick={() => setTarget(joint)}>
-                            复制当前关节
+                        <button
+                            className="button subtle"
+                            disabled={operation.endsWith("target") && !current.length}
+                            onClick={() => setTarget(current.length ? current : Array(labels.length).fill(0))}
+                        >
+                            {operation.endsWith("delta") ? "清零增量" : "复制当前值"}
                         </button>
                     </div>
                 </>
@@ -102,54 +120,33 @@ function ArmPanel({ name, component, enabled, execute }: PanelProps) {
                             min="0"
                             max="1"
                             step="0.05"
-                            value={gripperTarget}
+                            value={gripperTarget ?? gripper ?? 0}
                             onChange={(event) => setGripperTarget(Number(event.target.value))}
                         />
                     </label>
                     <button
                         className="button secondary"
                         disabled={!enabled}
-                        onClick={() => execute(name, "gripper_target", gripperTarget)}
+                        onClick={() => execute(name, "gripper_target", gripperTarget ?? gripper ?? 0)}
                     >
                         发送夹爪目标
                     </button>
-                    {gripper !== null && <span className="manual-state">上次下发：{gripper.toFixed(3)}</span>}
+                    {gripper !== null && <span className="manual-state">当前值：{gripper.toFixed(3)}</span>}
                 </div>
             )}
         </section>
     );
 }
 
-function BasePanel({ name, component, enabled, execute }: PanelProps) {
-    const [pose, setPose] = useState<MapPose | null>(null);
-    const [map, setMap] = useState<CurrentMap | null>(null);
-    const [status, setStatus] = useState<unknown>(null);
+function BasePanel({ name, component, enabled, execute, observations }: PanelProps) {
+    const pose = observations[`${name}.map_pose`] as MapPose | undefined;
+    const map = observations[`${name}.current_map`] as CurrentMap | undefined;
+    const status = observations[`${name}.navigation_status`];
     const [goal, setGoal] = useState({ x: 0, y: 0, yaw: 0 });
     const [distance, setDistance] = useState(0.3);
     const [turn, setTurn] = useState(15);
     const [timeout, setTimeout] = useState(60);
-    const [error, setError] = useState("");
     const operations = new Set(component.operations.map(({ name }) => name));
-    const read = useCallback(async () => {
-        try {
-            const [nextPose, nextMap, nextStatus] = await Promise.all([
-                observe<MapPose>(name, "map_pose"),
-                observe<CurrentMap>(name, "current_map"),
-                observe<unknown>(name, "navigation_status"),
-            ]);
-            setPose(nextPose);
-            setMap(nextMap);
-            setStatus(nextStatus);
-            setError("");
-        } catch (cause) {
-            setError(String(cause));
-        }
-    }, [name]);
-    useEffect(() => {
-        void read();
-        const timer = window.setInterval(() => void read(), 1000);
-        return () => window.clearInterval(timer);
-    }, [read]);
     const ready = enabled && Boolean(pose?.valid && pose.pose && map?.map_name);
     const send = (x: number, y: number, yaw: number) => {
         if (!map) return;
@@ -188,7 +185,6 @@ function BasePanel({ name, component, enabled, execute }: PanelProps) {
             <p className="manual-state">
                 导航状态：<code>{JSON.stringify(status ?? { state: "unknown" })}</code>
             </p>
-            {error && <p className="inline-error">{error}</p>}
             {operations.has("navigate_to_pose") && (
                 <>
                     <h3>相对移动</h3>
@@ -306,14 +302,16 @@ export function ManualPage({
     manifest,
     enabled,
     execute,
+    observations,
 }: {
     manifest: Manifest | null;
     enabled: boolean;
     execute: Execute;
+    observations: Record<string, unknown>;
 }) {
     const entries = Object.entries(manifest?.components ?? {});
     return (
-        <main className="shell">
+        <>
             <div className="manual-heading">
                 <h1>手动操作</h1>
                 <p>按机器人实际装配的控制器下发目标；导航完成情况以状态观测为准。</p>
@@ -321,15 +319,29 @@ export function ManualPage({
             <div className="manual-layout">
                 {entries.map(([name, component]) =>
                     component.kind === "arm" ? (
-                        <ArmPanel key={name} name={name} component={component} enabled={enabled} execute={execute} />
+                        <ArmPanel
+                            key={name}
+                            name={name}
+                            component={component}
+                            enabled={enabled}
+                            execute={execute}
+                            observations={observations}
+                        />
                     ) : component.kind === "base" ? (
-                        <BasePanel key={name} name={name} component={component} enabled={enabled} execute={execute} />
+                        <BasePanel
+                            key={name}
+                            name={name}
+                            component={component}
+                            enabled={enabled}
+                            execute={execute}
+                            observations={observations}
+                        />
                     ) : null
                 )}
                 {!entries.some(([, component]) => ["arm", "base"].includes(component.kind)) && (
                     <p>当前没有可手动控制的执行器。</p>
                 )}
             </div>
-        </main>
+        </>
     );
 }

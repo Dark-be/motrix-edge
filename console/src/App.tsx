@@ -13,6 +13,7 @@ import {
     type Preview,
 } from "./api";
 import { ManualPage } from "./ManualPage";
+import { AssemblyCameras, AssemblyObservations, useAssemblyObservations } from "./SharedTelemetry";
 
 const savedOperatorKey = "motrix-capture-operator";
 
@@ -726,9 +727,11 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
 
 export default function App() {
     const [address, setAddress] = useState(getEdgeUrl);
+    const [edgeDialogOpen, setEdgeDialogOpen] = useState(false);
     const [currentAddress, setCurrentAddress] = useState(getEdgeUrl);
     const [page, setPage] = useState<"capture" | "manual">("capture");
     const [manifest, setManifest] = useState<Manifest | null>(null);
+    const { values: componentObservations, error: componentObservationError } = useAssemblyObservations(manifest);
     const [health, setHealth] = useState<Health | null>(null);
     const [status, setStatus] = useState<CaptureSnapshot | null>(null);
     const [lease, setLease] = useState<LeaseStatus | null>(null);
@@ -774,7 +777,9 @@ export default function App() {
             setOnline(true);
             try {
                 const discovered = await api<Manifest>("/v1/components");
-                setManifest(discovered);
+                setManifest((current) =>
+                    JSON.stringify(current) === JSON.stringify(discovered) ? current : discovered
+                );
                 if (discovered.capture === false) setPage("manual");
             } catch {
                 setManifest(null);
@@ -1114,6 +1119,7 @@ export default function App() {
             setLease(null);
             setOnline(false);
             setError("");
+            setEdgeDialogOpen(false);
         } catch (cause) {
             setError(`连接失败：${String(cause)}`);
         }
@@ -1142,27 +1148,17 @@ export default function App() {
                     <small>Edge Console</small>
                 </div>
                 <div className="topbar-right">
-                    <input
-                        aria-label="Edge 地址"
-                        className="edge-address"
-                        placeholder="http://192.168.1.20:8000"
-                        value={address}
-                        disabled={ownsLease}
-                        onChange={(event) => setAddress(event.target.value)}
-                        onKeyDown={(event) => {
-                            if (event.key === "Enter") connect();
-                        }}
-                    />
                     <button
                         type="button"
-                        className="button subtle"
-                        disabled={ownsLease || !address.trim()}
-                        onClick={connect}
+                        className="edge-status-button"
+                        onClick={() => {
+                            setAddress(currentAddress);
+                            setEdgeDialogOpen(true);
+                        }}
                     >
-                        连接
+                        <span className="edge-name">{health?.identity["X-Edge-Name"] ?? "Edge 未连接"}</span>
+                        <Badge tone={online ? "good" : "bad"}>{online ? "Edge 在线" : "Edge 离线"}</Badge>
                     </button>
-                    <span className="edge-name">{health?.identity["X-Edge-Name"] ?? "Edge 未连接"}</span>
-                    <Badge tone={online ? "good" : "bad"}>{online ? "Edge 在线" : "Edge 离线"}</Badge>
                 </div>
             </header>
             <nav className="tabbar" aria-label="产品页面">
@@ -1199,7 +1195,7 @@ export default function App() {
                         </strong>
                     </div>
                     <div className="lease-actions">
-                        {page === "capture" && <RatesMenu adapter={online ? (status?.adapter ?? null) : null} />}
+                        <RatesMenu adapter={online ? (status?.adapter ?? null) : null} />
                         {ownsLease ? (
                             <button
                                 className="button subtle"
@@ -1256,12 +1252,17 @@ export default function App() {
                     </div>
                 </div>
             </div>
-            {page === "manual" ? (
-                <ManualPage manifest={manifest} enabled={ownsLease && !Boolean(busy)} execute={execute} />
-            ) : (
-                <main className="shell">
-                    <div className="workspace">
-                        <div className="main-column">
+            <main className="shell">
+                <div className="workspace">
+                    <div className="main-column">
+                        {page === "manual" ? (
+                            <ManualPage
+                                manifest={manifest}
+                                enabled={ownsLease && !Boolean(busy)}
+                                execute={execute}
+                                observations={componentObservations}
+                            />
+                        ) : (
                             <section className="panel workflow">
                                 <details className="prepare-details" open>
                                     <summary className="section-heading">
@@ -1494,18 +1495,26 @@ export default function App() {
                                     </details>
                                 </section>
                             </section>
-                        </div>
-                        <div className="center-column">
-                            <section className="panel observation-panel">
-                                <div className="section-heading">
-                                    <div>
-                                        <span className="eyebrow">03 / OBSERVE</span>
-                                        <h2>实时观测</h2>
-                                    </div>
-                                    <Badge tone={preview ? "good" : "neutral"}>
-                                        {preview ? "实时更新" : ownsLease ? "等待观测" : "需控制权"}
-                                    </Badge>
+                        )}
+                    </div>
+                    <div className="center-column">
+                        <section className="panel observation-panel">
+                            <div className="section-heading">
+                                <div>
+                                    <span className="eyebrow">03 / OBSERVE</span>
+                                    <h2>实时观测</h2>
                                 </div>
+                                <Badge tone={manifest ? "good" : preview ? "good" : "neutral"}>
+                                    {manifest ? "实时更新" : preview ? "实时更新" : ownsLease ? "等待观测" : "需控制权"}
+                                </Badge>
+                            </div>
+                            {manifest ? (
+                                <AssemblyObservations
+                                    manifest={manifest}
+                                    values={componentObservations}
+                                    error={componentObservationError}
+                                />
+                            ) : (
                                 <div className="observation-list">
                                     <ObservationRow
                                         label="关节位置 qpos"
@@ -1534,29 +1543,85 @@ export default function App() {
                                         pose
                                     />
                                 </div>
-                            </section>
-                        </div>
-                        <aside className="side-column">
-                            <section className="panel side-panel camera-panel">
-                                <div className="section-heading">
-                                    <div>
-                                        <span className="eyebrow">CAMERA</span>
-                                        <h2>实时相机</h2>
-                                    </div>
-                                    <span className="section-note">{preview?.observation.images.length ?? 0} 路</span>
+                            )}
+                        </section>
+                    </div>
+                    <aside className="side-column">
+                        <section className="panel side-panel camera-panel">
+                            <div className="section-heading">
+                                <div>
+                                    <span className="eyebrow">CAMERA</span>
+                                    <h2>实时相机</h2>
                                 </div>
+                                <span className="section-note">
+                                    {manifest
+                                        ? Object.values(manifest.components).filter((item) => item.kind === "camera")
+                                              .length
+                                        : (preview?.observation.images.length ?? 0)}{" "}
+                                    路
+                                </span>
+                            </div>
+                            {manifest ? (
+                                <AssemblyCameras manifest={manifest} />
+                            ) : (
                                 <Camera
                                     leaseId={localLease}
                                     names={preview?.observation.images ?? []}
                                     enabled={ownsLease && Boolean(preview?.observation.images.length)}
                                 />
-                            </section>
-                        </aside>
+                            )}
+                        </section>
+                    </aside>
+                </div>
+                <footer>
+                    Motrix Edge Console · 0.1 <span>状态每 2 秒更新</span>
+                </footer>
+            </main>
+            {edgeDialogOpen && (
+                <div
+                    className="modal-backdrop"
+                    onMouseDown={(event) => {
+                        if (event.target === event.currentTarget) setEdgeDialogOpen(false);
+                    }}
+                >
+                    <div className="modal" role="dialog" aria-modal="true" aria-label="连接 Edge">
+                        <div className="modal-heading">
+                            <h2>连接 Edge</h2>
+                            <button type="button" className="icon-button" onClick={() => setEdgeDialogOpen(false)}>
+                                ×
+                            </button>
+                        </div>
+                        <p className="modal-hint">当前地址：{currentAddress || "尚未设置"}</p>
+                        <label className="field">
+                            <span>机器人 Edge 地址</span>
+                            <input
+                                aria-label="机器人 Edge 地址"
+                                autoFocus
+                                placeholder="http://192.168.1.20:8000"
+                                value={address}
+                                disabled={ownsLease}
+                                onChange={(event) => setAddress(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter") connect();
+                                }}
+                            />
+                        </label>
+                        {ownsLease && <p className="modal-hint">切换 Edge 前请先释放当前控制权。</p>}
+                        <div className="modal-footer">
+                            <button type="button" className="button subtle" onClick={() => setEdgeDialogOpen(false)}>
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                className="button primary"
+                                disabled={ownsLease || !address.trim()}
+                                onClick={connect}
+                            >
+                                连接
+                            </button>
+                        </div>
                     </div>
-                    <footer>
-                        Motrix Edge Console · 0.1 <span>仅用于采集 · 状态每 2 秒更新</span>
-                    </footer>
-                </main>
+                </div>
             )}
             {(message || error) && (
                 <div className={`toast ${error ? "toast-error" : "toast-success"}`} role={error ? "alert" : "status"}>

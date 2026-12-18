@@ -67,16 +67,16 @@ summary:focus-visible {
 .topbar-right {
     gap: 22px;
 }
-.edge-address {
-    width: min(28vw, 280px);
-    min-width: 150px;
-    height: 32px;
-    padding: 0 9px;
-    border: 1px solid #475569;
-    border-radius: 5px;
-    background: #0f172a;
-    color: #e2e8f0;
-    font-size: 12px;
+.edge-status-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    border: 0;
+    background: transparent;
+    padding: 4px;
+}
+.edge-status-button:hover .badge {
+    filter: brightness(0.95);
 }
 .edge-name {
     font-size: 12px;
@@ -141,7 +141,8 @@ summary:focus-visible {
     font-size: 11px;
     color: #607078;
 }
-.manual-panel .field input {
+.manual-panel .field input,
+.manual-panel .field select {
     width: 100%;
     min-width: 0;
     height: 34px;
@@ -541,10 +542,25 @@ summary:focus-visible {
     position: relative;
     overflow: hidden;
 }
-.camera-box video {
+.camera-box video,
+.camera-box img {
     width: 100%;
     height: 100%;
     object-fit: contain;
+}
+.camera-item figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.camera-item figcaption .text-button {
+    color: #c2410c;
+}
+.observation-segments code {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-size: 11px;
 }
 .camera-placeholder {
     color: #dce8e9;
@@ -1192,10 +1208,6 @@ footer {
         gap: 6px;
         justify-content: flex-end;
         flex: 1;
-    }
-    .edge-address {
-        width: min(44vw, 220px);
-        min-width: 100px;
     }
     .brand-logo {
         width: 75px;

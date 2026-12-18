@@ -81,7 +81,7 @@ export type Health = {
 export type Component = {
     kind: string;
     operations: { name: string }[];
-    observations: { name: string }[];
+    observations: { name: string; frame_id?: string; transport?: string; channels?: string[] }[];
 };
 export type Manifest = { name: string; components: Record<string, Component>; capture?: boolean };
 export type MapPose = { valid: boolean; pose: { x: number; y: number; theta: number } | null; current_floor?: number };
@@ -138,4 +138,19 @@ export function command(capability: string, leaseId: string, params: Record<stri
         method: "POST",
         body: JSON.stringify({ command_id: crypto.randomUUID(), lease_id: leaseId, capability, params }),
     });
+}
+
+export async function componentStream(
+    component: string,
+    name: string,
+    channel: string,
+    signal: AbortSignal
+): Promise<Blob> {
+    const query = new URLSearchParams({ component, name, channel });
+    const response = await fetch(`/api/edge/v1/components/streams?${query}`, {
+        headers: { "X-Edge-Url": edgeUrl },
+        signal,
+    });
+    if (!response.ok) throw new Error(`相机流读取失败：${response.status}`);
+    return response.blob();
 }
