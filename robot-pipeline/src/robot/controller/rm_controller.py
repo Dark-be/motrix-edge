@@ -12,7 +12,10 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""RM65 arm controller: TCP JSON motion commands and UDP measured joint state."""
+"""RM65 arm controller: JSON motion commands over TCP and UDP measured joint state.
+
+FK/IK stay on Link6; reported and accepted poses use the TCP defined by ``tcp_offset_m``.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +27,13 @@ import numpy as np
 
 from robot.kinematics.ik import IK_CONFIG_KEYS, solve_ik
 from robot.kinematics.rm65 import Rm65Kinematics
-from robot.kinematics.transforms import pose6_to_pose7, pose7_to_pose6, pose7_to_transform
+from robot.kinematics.transforms import (
+    pose6_to_pose7,
+    pose7_to_pose6,
+    pose7_to_transform,
+    quat_xyzw_to_matrix,
+    wrap_angles,
+)
 
 from .controller import Controller
 from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
@@ -39,7 +48,14 @@ class RmController(Controller):
 
     def __init__(self, name: str, config: dict[str, Any], *, arm=None, udp=None, kinematics=None):
         super().__init__(name)
-        if not isinstance(config, dict) or set(config) - {"driver", "host", "port", "udp_port", "control"}:
+        if not isinstance(config, dict) or set(config) - {
+            "driver",
+            "host",
+            "port",
+            "udp_port",
+            "tcp_offset_m",
+            "control",
+        }:
             raise ValueError(f"controller {name!r} has invalid RM config")
         if config.get("driver", "rm65") != "rm65":
             raise ValueError(f"controller {name!r} requires driver rm65")
@@ -48,6 +64,11 @@ class RmController(Controller):
             raise ValueError(f"controller {name!r} requires RM TCP host and port")
         if type(udp_port) is not int or not 0 < udp_port < 65536:
             raise ValueError(f"controller {name!r} requires local UDP port")
+        if "tcp_offset_m" not in config:
+            raise ValueError(f"controller {name!r} requires tcp_offset_m with three finite values")
+        self._tcp_offset = self._offset(config["tcp_offset_m"])
+        self._tcp_offset_transform = np.eye(4, dtype=np.float64)
+        self._tcp_offset_transform[:3, 3] = self._tcp_offset
         control = config.get("control", {})
         if not isinstance(control, dict) or set(control) - {
             "max_joint_speed_rad_s",
@@ -81,6 +102,13 @@ class RmController(Controller):
         if vector.shape != (6,) or not np.all(np.isfinite(vector)):
             raise ValueError(f"{label} requires six finite values")
         return vector.copy()
+
+    @staticmethod
+    def _offset(value: Any) -> np.ndarray:
+        offset = np.asarray(value, dtype=np.float64)
+        if offset.shape != (3,) or not np.all(np.isfinite(offset)):
+            raise ValueError("tcp_offset_m requires three finite values")
+        return offset.copy()
 
     def connect(self) -> None:
         self.arm.connect()
@@ -117,12 +145,14 @@ class RmController(Controller):
         if observation == "gripper":
             return (self._gripper_position - 1) / 999.0
         if observation == "pose":
-            return pose7_to_pose6(self.kinematics.pose(self.read("joint")))
+            return pose7_to_pose6(self._tcp_pose7(self.read("joint")))
         if observation == "control":
             return {
                 "max_joint_speed_rad_s": self.max_joint_speed_rad_s,
                 "joint_limits_rad": self.kinematics.joint_limits.tolist(),
                 "gripper_source": "last_command",
+                "pose_frame": "tcp",
+                "tcp_offset_m": self._tcp_offset.tolist(),
             }
         raise ValueError(f"unknown observation {observation!r}")
 
@@ -130,6 +160,31 @@ class RmController(Controller):
         """Current Link6 flange pose in arm_base as a 4×4 homogeneous transform."""
         q = self.read("joint") if joint is None else self._vector(joint, "joint")
         return pose7_to_transform(self.kinematics.pose(q))
+
+    def tcp_offset_transform(self) -> np.ndarray:
+        """Fixed ``T_flange_tcp`` (TCP pose in the flange frame) as a 4×4 homogeneous transform."""
+        return self._tcp_offset_transform.copy()
+
+    def tcp_transform(self, joint: np.ndarray | None = None) -> np.ndarray:
+        """Current TCP pose in arm_base as a 4×4 homogeneous transform."""
+        return self.flange_transform(joint) @ self._tcp_offset_transform
+
+    def _tcp_pose7(self, joint: np.ndarray) -> np.ndarray:
+        flange_pose7 = np.asarray(self.kinematics.pose(joint), dtype=np.float64)
+        tcp_pose7 = flange_pose7.copy()
+        tcp_pose7[:3] += quat_xyzw_to_matrix(flange_pose7[3:]) @ self._tcp_offset
+        return tcp_pose7
+
+    def _flange_pose7_from_tcp(self, tcp_pose7: np.ndarray) -> np.ndarray:
+        flange_pose7 = np.asarray(tcp_pose7, dtype=np.float64).copy()
+        flange_pose7[:3] -= quat_xyzw_to_matrix(flange_pose7[3:]) @ self._tcp_offset
+        return flange_pose7
+
+    def _solve_ik(self, target_pose7: np.ndarray, seed: np.ndarray) -> np.ndarray:
+        result = solve_ik(self.kinematics, target_pose7, seed, **self.ik_config)
+        if not result.ok or result.q is None:
+            raise ValueError(f"RM IK failed: {result.describe()}")
+        return self._vector(result.q, "IK result")
 
     def execute(self, operation: str, target: Any) -> dict[str, str]:
         if operation == "gripper_target":
@@ -143,15 +198,15 @@ class RmController(Controller):
             start = self._target_joint if self._target_joint is not None else self.read("joint")
             joint = start + self._vector(target, "joint_delta")
         elif operation in {"pose_target", "pose_delta"}:
-            pose = self._vector(target, operation)
+            target_vector = self._vector(target, operation)
             seed = self._target_joint if self._target_joint is not None else self.read("joint")
-            if operation == "pose_delta":
-                pose += pose7_to_pose6(self.kinematics.pose(seed))
-                pose[3:] = (pose[3:] + np.pi) % (2 * np.pi) - np.pi
-            result = solve_ik(self.kinematics, pose6_to_pose7(pose), seed, **self.ik_config)
-            if not result.ok or result.q is None:
-                raise ValueError(f"RM IK failed: {result.describe()}")
-            joint = self._vector(result.q, "IK result")
+            if operation == "pose_target":
+                flange_target = self._flange_pose7_from_tcp(pose6_to_pose7(target_vector))
+            else:
+                tcp_target6 = pose7_to_pose6(self._tcp_pose7(seed)) + target_vector
+                tcp_target6[3:] = wrap_angles(tcp_target6[3:])
+                flange_target = self._flange_pose7_from_tcp(pose6_to_pose7(tcp_target6))
+            joint = self._solve_ik(flange_target, seed)
         else:
             raise ValueError(f"unknown operation {operation!r}")
         if not self.kinematics.within_limits(joint):

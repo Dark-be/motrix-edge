@@ -8,7 +8,7 @@ from robot import build_robot
 from robot.controller.rm_controller import RmController
 from robot.controller.rm_protocol import build_gripper_position, build_movej_canfd
 from robot.kinematics.rm65 import Rm65Kinematics
-from robot.kinematics.transforms import pose7_to_transform
+from robot.kinematics.transforms import pose6_to_transform, pose7_to_transform
 
 
 class ArmChannel:
@@ -22,8 +22,11 @@ class ArmChannel:
 
 
 class JointStream:
+    def __init__(self, joint=None):
+        self.joint = np.zeros(6) if joint is None else np.asarray(joint, dtype=np.float64)
+
     def snapshot(self):
-        return {"joint_rad": np.zeros(6), "age": 0.01}
+        return {"joint_rad": self.joint.copy(), "age": 0.01}
 
 
 RM_CONFIG = {
@@ -31,8 +34,12 @@ RM_CONFIG = {
     "host": "192.0.2.10",
     "port": 8080,
     "udp_port": 8089,
+    "tcp_offset_m": [0.0, 0.0, 0.20],
     "control": {"max_joint_speed_rad_s": 1.0},
 }
+
+TCP_OFFSET = np.array([0.0, 0.0, 0.20])
+SAMPLE_JOINT = np.array([0.2, -1.0, 1.0, 0.5, 0.3, 0.2])
 
 
 def test_rm_packets_use_millidegrees_and_gripper_position():
@@ -55,6 +62,53 @@ def test_rm_controller_limits_joints_and_uses_one_tick_per_command():
     assert arm.sent[-1]["command"] == "set_gripper_position"
     with pytest.raises(ValueError, match="limits"):
         controller.execute("joint_target", [10, 0, 0, 0, 0, 0])
+
+
+def test_rm_controller_requires_valid_tcp_offset():
+    missing = dict(RM_CONFIG)
+    missing.pop("tcp_offset_m")
+    with pytest.raises(ValueError, match="tcp_offset_m"):
+        RmController("arm", missing, arm=ArmChannel(), udp=JointStream())
+    for offset in ([0.0, 0.0], [0.0, 0.0, float("nan")]):
+        config = dict(RM_CONFIG, tcp_offset_m=offset)
+        with pytest.raises(ValueError, match="tcp_offset_m"):
+            RmController("arm", config, arm=ArmChannel(), udp=JointStream())
+
+
+def test_rm_pose_observation_uses_tcp_offset():
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    transform = controller.tcp_transform(SAMPLE_JOINT)
+    expected_offset = np.eye(4)
+    expected_offset[:3, 3] = TCP_OFFSET
+    assert np.allclose(controller.tcp_offset_transform(), expected_offset)
+    assert np.allclose(transform, controller.flange_transform(SAMPLE_JOINT) @ expected_offset)
+    pose = controller.read("pose")
+    assert np.allclose(pose[:3], transform[:3, 3], atol=1e-6)
+    assert not np.allclose(pose[:3], controller.flange_transform(SAMPLE_JOINT)[:3, 3], atol=1e-6)
+    assert controller.read("control")["pose_frame"] == "tcp"
+    assert np.allclose(controller.read("control")["tcp_offset_m"], TCP_OFFSET)
+
+
+def test_rm_pose_target_and_pose_delta_use_tcp_origin_in_arm_base():
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    controller.execute("joint_target", SAMPLE_JOINT.tolist())
+    before = controller.tcp_transform(SAMPLE_JOINT)
+
+    target = controller.read("pose")
+    target[0] += 0.03
+    controller.execute("pose_target", target.tolist())
+    target_transform = controller.tcp_transform(controller._target_joint)
+    assert np.allclose(target_transform[:3, 3], pose6_to_transform(target)[:3, 3], atol=2e-4)
+    assert np.allclose(target_transform[:3, :3], before[:3, :3], atol=2e-3)
+
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    controller.execute("joint_target", SAMPLE_JOINT.tolist())
+    controller.execute("pose_delta", [0.03, 0.0, 0.0, 0.0, 0.0, 0.0])
+    delta_transform = controller.tcp_transform(controller._target_joint)
+    expected = before.copy()
+    expected[:3, 3] += np.array([0.03, 0.0, 0.0])
+    assert np.allclose(delta_transform[:3, 3], expected[:3, 3], atol=2e-4)
+    assert np.allclose(delta_transform[:3, :3], before[:3, :3], atol=2e-3)
 
 
 def test_rm_controller_flange_transform_matches_fk():
