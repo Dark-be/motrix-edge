@@ -46,7 +46,8 @@ def test_virtual_arm_and_cameras_use_assembly_contract():
         robot.disconnect()
 
 
-def test_virtual_robot_starts_from_packaged_config():
+def test_virtual_robot_starts_from_packaged_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
     app = build_app("test_robot")
     with TestClient(app) as client:
         assert client.get("/v2/health").json() == {"ready": True, "error": None}

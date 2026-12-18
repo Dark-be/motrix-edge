@@ -58,7 +58,7 @@ def test_binary_observation_is_available_as_stream():
     robot.sensors.__setitem__("camera/head", Camera())
     with TestClient(create_assembly_app(robot)) as http:
         edge = AssemblyClient("http://testserver", client=http)
-        manifest = edge.discover()
+        manifest = http.post("/v2/discover").json()
         assert manifest["components"]["camera/head"]["observations"][0]["channels"] == ["color"]
         content, mime, headers = edge.read_stream("camera/head", "frame", "color")
         assert content == b"jpeg-data"
@@ -77,7 +77,7 @@ def test_base_only_http_discovery_and_navigation():
     robot.controllers.__setitem__("base", Base())
     with TestClient(create_assembly_app(robot)) as http:
         edge = AssemblyClient("http://testserver", client=http)
-        manifest = edge.discover()
+        manifest = http.post("/v2/discover").json()
         assert set(manifest["components"]) == {"base"}
         assert manifest["capture"] is False
         assert http.post("/v1/capture/start").status_code == 404
