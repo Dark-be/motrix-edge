@@ -26,6 +26,9 @@ _SOURCE_PATH = Path(__file__).resolve().parents[3] / _RELATIVE_PATH
 _INSTALLED_PATH = Path(sysconfig.get_path("data")) / "share/robot-pipeline" / _RELATIVE_PATH
 RM65_MODEL_PATH = _SOURCE_PATH if _SOURCE_PATH.is_file() else _INSTALLED_PATH
 
+# Distance from the joint 4/5 wrist center to the Link6 flange along the tool +z axis.
+RM65_WRIST_TO_FLANGE_M = 0.144
+
 # Intersection of the standard URDF bounds and existing conservative hardware limits.
 RM65_JOINT_LIMITS = np.array(
     [

@@ -13,9 +13,11 @@
 
 ## 装配与契约
 
-`SingleRmMobileRobot` 继承 `BaseRobot`，装配 `controllers["arm"]`、`controllers["base"]`，按配置加入 `sensors["camera/wrist"]`。RM 控制器直接实现组件接口，内部持有 TCP JSON 命令通道和 UDP 状态监听；WATER 底盘沿用已有 `WaterBaseController`。无需 Alicia 主手即可启动和独立控制；未来若需要异构遥操作，由本机型单独实现。
+`SingleRmMobileRobot` 继承 `BaseRobot`，装配 `controllers["arm"]`、`controllers["base"]`、`sensors["map_tracking"]`，按配置加入 `sensors["camera/wrist"]`。RM 控制器直接实现组件接口，内部持有 TCP JSON 命令通道和 UDP 状态监听；WATER 底盘沿用已有 `WaterBaseController`。无需 Alicia 主手即可启动和独立控制；未来若需要异构遥操作，由本机型单独实现。
 
-`arm` 接收 `joint_target`、`joint_delta`、`gripper_target`、`pose_target`、`pose_delta`、`tcp_delta`；读取 `joint`、`gripper`、`pose`、`control`。关节目标以弧度为单位，速度限制属于机械臂控制器。`pose` 观测、`pose_target` 绝对目标和 `pose_delta` 的位姿点均为 TCP，TCP 与法兰之间是 `controllers.arm.tcp_offset_m` 给出的纯平移；`tcp_delta` 在当前 TCP 系下合成刚体增量，用于前进、平移和转向。语义见 [robot-pipeline 动作空间](./robot_pipeline_action_spaces.md)。`base` 接收 `navigate_to_pose` 和 `stop`，读取 `map_pose`、`maps`、`current_map`、`navigation_status`。导航提交只代表接受，完成状态通过 `navigation_status` 查询。目标按地图的 `map_id`、`floor`、`x`、`y`、`yaw`、`timeout_s` 传入。
+`arm` 接收 `joint_target`、`joint_delta`、`gripper_target`、`pose_target`、`pose_delta`、`tcp_delta`、`track_target`；读取 `joint`、`gripper`、`pose`、`control`、`tracking`。关节目标以弧度为单位，速度限制属于机械臂控制器。`pose` 观测、`pose_target` 绝对目标和 `pose_delta` 的位姿点均为 TCP，TCP 与法兰之间是 `controllers.arm.tcp_offset_m` 给出的纯平移；`tcp_delta` 在当前 TCP 系下合成刚体增量，用于前进、平移和转向。`track_target` 持续把工具轴对准 `arm_base` 下的给定坐标，底盘导航仍在独立控制器上并行运行。语义见 [robot-pipeline 动作空间](./robot_pipeline_action_spaces.md)。`base` 接收 `navigate_to_pose` 和 `stop`，读取 `map_pose`、`maps`、`current_map`、`navigation_status`。导航提交只代表接受，完成状态通过 `navigation_status` 查询。目标按地图的 `map_id`、`floor`、`x`、`y`、`yaw`、`timeout_s` 传入。
+
+机型级 `robot.track_map_target` 把目标锚定在 map 坐标系，并按最新 `base.map_pose` 在每个控制拍换算为 `arm_base` 点后更新 `arm.track_target`。输入支持 `{"frame": "arm_base", "point": [...]}`（先由深度相机相对点锚定到 map）和 `{"frame": "map", "point": [...]}`（直接使用地图点）；`target: null` 取消。第一版约定 `T_base_arm = I`、平面底盘 `x/y/theta`，map 与 `arm_base` 的 z 重合。机器人进程用 10 Hz 后台缓存读取 `map_pose`，缓存过期、定位无效或楼层变化时保持机械臂目标并记录原因；`map_tracking.status` 提供地图位姿、当前相对目标、缓存年龄和原因。手动机械臂目标命令会先退出地图跟踪，底盘导航与夹爪命令不影响地图跟踪。
 
 相机通过 `frame/color`、`frame/depth` 流提供，深度配置可选择对齐彩色图。无相机时仍能启动臂和底盘。机器人不定义录制映射，导航不生成 episode。
 
@@ -32,6 +34,12 @@ T_arm_cam = T_arm_flange(q) @ T_flange_cam
 ```
 
 `scene.snapshot` 一次采集返回同一帧组的 color（JPEG）和 depth（PNG）及内参、当前关节与 `T_arm_flange`、`T_flange_tcp`、`T_arm_tcp`、`T_flange_cam`、`T_arm_cam`、底盘 `map_pose` 和来源时间戳。图像以 base64 放在 JSON 中，面向停稳后的低频观察；高频图像继续使用相机流。相机、机械臂或底盘在采集期间变化时，快照中的时间戳和机械臂变化标记用于判断数据是否可用。`T_flange_cam` 将相机坐标系变换到法兰坐标系；地图到臂基座的变换不属于本快照，后续由独立标定接入。
+
+## 目标跟踪
+
+`track_target` 的目标始终是 `arm_base` 下的相对坐标，不读取 `map_pose`，也不要求地图或 `T_map_arm_base`。跟踪模式与底盘导航互不阻塞：机械臂在控制拍中持续根据目标方向调整工具姿态，底盘可以同时执行地图导航；目标在世界中固定时，由视觉或上层按底盘运动更新 `arm_base` 下的目标点。再次提交 `track_target` 会更新目标，`target: null` 取消跟踪并清空待执行机械臂目标；其他机械臂运动命令成功后自动退出跟踪，夹爪命令不影响跟踪。
+
+跟踪只约束工具 `+z` 轴指向目标以及 `roll = 0`，TCP 的 `xyz` 不约束。控制器在角速度雅可比上做姿态求解，并用腕心位置正则、关节限位和逐拍限速保证运动连续；目标可以超出臂展，只要方向可达。`tracking` 观测返回目标、`desired_rpy`、指向误差、完整姿态误差和收敛状态，详细契约见 [动作空间](./robot_pipeline_action_spaces.md)。
 
 ## 控制与现场验收
 

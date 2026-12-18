@@ -12,6 +12,31 @@ RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给
 
 当前安装方向下，TCP 与法兰同向：`+z` 为前进方向，`+y` 为左侧，`-x` 为上方，旋转正方向遵循右手定则；更换夹爪或安装方向后需要重新确认。因此前进 5 cm 是 `[0, 0, 0.05, 0, 0, 0]`，左移 5 cm 是 `[0, 0.05, 0, 0, 0, 0]`；夹爪水平朝前时，左转 θ 对应绕 TCP `-x` 轴旋转，即 `[-θ, 0, 0, 0, 0, 0]`，右转为 `[+θ, 0, 0, 0, 0, 0]`，绕 TCP `z` 轴旋转是沿夹爪轴线的自转。关节目标、位姿目标的限位、IK 与逐拍限速规则沿用 [位姿求解器](./robot_pipeline_cartesian.md)。
 
+### 目标跟踪
+
+`track_target` 接收 `arm_base` 下的三维目标点 `[x, y, z]`（米），进入持续跟踪模式；再次提交会更新目标，`target: null` 取消跟踪并清空待执行机械臂目标。该操作只读取 `arm_base` 下的目标，不查询底盘 `map_pose`，也不依赖预建地图；目标在世界中固定时，由视觉或上层按基座运动持续更新该相对坐标。跟踪期间收到 `joint_target`、`joint_delta`、`pose_target`、`pose_delta` 或 `tcp_delta` 后，新命令成功后自动退出跟踪；`gripper_target` 不影响跟踪。
+
+跟踪只约束末端工具轴方向和滚转：工具 `+z` 轴指向目标，期望姿态按 `R = Rz(yaw) · Ry(pitch)` 给出（`roll = 0`），`yaw` 和 `pitch` 随目标方向变化；向下目标对应 `pitch > π/2`，主值 RPY 提取可能显示等价分支，`tracking` 状态中的 `desired_rpy` 基于当前实测位姿给出无滚转的 `[0, pitch, yaw]`，用于确认 `roll=0` 与 `yaw/pitch` 方向。工具轴射线以腕心（关节 4/5 交点）为起点，法兰与 TCP 沿该轴伸出，TCP 的 `xyz` 不约束；目标可以超出机械臂的触及范围，只要方向可达。
+
+控制器使用角速度雅可比做有阻尼最小二乘求解，只约束三轴姿态，保留 3 个自由度用于腕心位置正则、关节限位和连续路径；不以完整 6D 位姿 IK 为目标。每拍对姿态误差和关节目标变化分别限速，沿用 `max_joint_speed_rad_s` 的关节限速，并用活动集处理关节限位；目标过近（小于 5 cm）时保持当前姿态并在状态中报告 `target_too_close`。目标方向接近 TCP `+z` 的正上方或正下方时保持上一拍 `yaw`，避免方位角突变。
+
+`tracking` 观测返回 `enabled`、`frame`、`target`、`desired_rpy`、`target_distance_m`、`pointing_error_rad`、`orientation_error_rad`、`converged` 和 `reason`。`target_distance_m` 是腕心到目标的距离，用于判断方向是否稳定，不是 TCP 到目标的距离；`pointing_error_rad` 是实测工具 `+z` 与腕心到目标方向的夹角，`orientation_error_rad` 是实测姿态到无滚转目标姿态的完整转角；`converged` 在完整误差不超过 0.02 rad 时为真。
+
+### 地图目标跟踪
+
+单 RM 机型在 `robot` 级提供 `track_map_target`，把目标锚定在 `map` 坐标系，并在导航期间持续换算回 `arm_base` 后驱动上面的姿态内环。目标有两种输入形式：`{"frame": "map", "point": [x, y, z]}` 直接给出地图坐标；`{"frame": "arm_base", "point": [x, y, z]}` 使用当前地图定位把来自深度相机/手眼的相对点转换为地图点后再开始跟踪。`target: null` 取消跟踪并清空待执行机械臂目标。
+
+`T_base_arm` 取单位阵，底盘的 `map_pose` 按平面位姿 `(x, y, theta)` 解释，map 的 z 原点与 `arm_base` 重合；因此 z 在两种坐标之间保持不变。初始锚定与导航中的换算为：
+
+```text
+p_map = Rz(theta) @ p_arm + [x, y, 0]
+p_arm = Rz(-theta) @ (p_map - [x, y, 0])
+```
+
+机器人进程用后台线程按 10 Hz 读取并缓存 `base.map_pose`，避免在 30 Hz 控制拍里同步调用厂家接口。缓存的 `map_pose` 超过 1 s 未更新、定位无效、或 `current_floor` 与锚定时不一致时，不更新机械臂目标；`map_tracking.status` 分别报告 `map_pose_stale`、`map_pose_unavailable`、`map_pose_invalid` 或 `floor_changed`。地图目标只对当前地图有效，切换地图后需要重新锚定。
+
+`robot.track_map_target` 与 `base.navigate_to_pose` 并行运行。跟踪期间收到 `arm` 的 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`tcp_delta` 或 `track_target` 时，先取消地图跟踪再执行新的机械臂命令；`gripper_target` 不影响地图跟踪；`robot reset` 和机器人软停会取消地图跟踪。机械臂侧仍通过 `arm.tracking` 报告无滚转指向状态；`map_tracking.status` 报告地图锚点、最近换算的 `arm_base` 目标、缓存的 `map_pose`、缓存年龄和转换原因。
+
 ## Piper 机械臂
 
 `joint_target` 接收 6 个关节角的绝对目标，`joint_delta` 相对当前目标增加 6 个关节角。`pose_target` 接收 `[x, y, z, roll, pitch, yaw]` 的绝对位姿，`pose_delta` 相对当前关节目标的正解位姿增量；姿态角归一到 `[-π, π)`。位姿操作先做 IK，成功后与关节操作共用逐拍限速下发。`gripper_target` 接收 `[0, 1]` 的归一化开合值。运动学、限位和失败语义见 [位姿求解器](./robot_pipeline_cartesian.md)。
