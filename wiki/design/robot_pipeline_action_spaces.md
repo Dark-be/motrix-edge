@@ -4,6 +4,14 @@
 
 动作空间是控制器操作的一部分，按组件独立存在。机器人底座不规定机械臂关节数、位姿维度或底盘路径格式。
 
+## RM65 机械臂
+
+RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给出 TCP 在法兰系中的位置，单位为米，必须是三个有限数；当前 RM65 与闭合 EG2 夹爪的配置为 `[0, 0, 0.20]`，即沿法兰 `+z` 伸出 0.20 m。控制器在 FK 后把法兰位姿换算为 TCP 位姿，在 IK 前把 TCP 目标还原为法兰目标，运动学模型本身保持法兰语义。
+
+`pose` 观测返回 TCP 在 `arm_base` 中的 `[x, y, z, roll, pitch, yaw]`，`pose_target` 接收同一坐标系中的绝对 TCP 目标。`pose_delta` 保留臂基座系增量语义：平移增量在 `arm_base` 中叠加，RPY 增量按 `arm_base` 的 `roll/pitch/yaw` 分量叠加并归一到 `[-π, π)`，位姿点同样为 TCP。`pose_delta` 以当前目标位姿为基准，没有待执行目标时使用实测位姿；IK 失败不替换已有目标。`control` 观测提供 `pose_frame: "tcp"` 和 `tcp_offset_m`。
+
+关节目标、位姿目标的限位、IK 与逐拍限速规则沿用 [位姿求解器](./robot_pipeline_cartesian.md)。
+
 ## Piper 机械臂
 
 `joint_target` 接收 6 个关节角的绝对目标，`joint_delta` 相对当前目标增加 6 个关节角。`pose_target` 接收 `[x, y, z, roll, pitch, yaw]` 的绝对位姿，`pose_delta` 相对当前关节目标的正解位姿增量；姿态角归一到 `[-π, π)`。位姿操作先做 IK，成功后与关节操作共用逐拍限速下发。`gripper_target` 接收 `[0, 1]` 的归一化开合值。运动学、限位和失败语义见 [位姿求解器](./robot_pipeline_cartesian.md)。

@@ -96,6 +96,11 @@ class FakeArm:
             assert np.allclose(joint, self.joint)
         return self.transform.copy()
 
+    def tcp_offset_transform(self):
+        offset = np.eye(4)
+        offset[2, 3] = 0.20
+        return offset
+
 
 class FakeBase:
     name = "base"
@@ -220,9 +225,13 @@ def test_scene_snapshot_contains_one_frame_handeye_and_base_pose():
     assert snapshot["sync"]["arm_moved_during_capture"] is False
     assert snapshot["base"]["map_pose"]["pose"]["x"] == 1.0
     expected_arm_cam = T_arm_flange @ calibration.flange_camera("cam_wrist")
+    expected_flange_tcp = np.eye(4)
+    expected_flange_tcp[2, 3] = 0.20
     assert np.allclose(np.asarray(snapshot["calibration"]["T_flange_cam"]), calibration.flange_camera("cam_wrist"))
     assert np.allclose(np.asarray(snapshot["calibration"]["T_arm_cam"]), expected_arm_cam)
     assert np.allclose(np.asarray(snapshot["arm"]["T_arm_flange"]), T_arm_flange)
+    assert np.allclose(np.asarray(snapshot["arm"]["T_flange_tcp"]), expected_flange_tcp)
+    assert np.allclose(np.asarray(snapshot["arm"]["T_arm_tcp"]), T_arm_flange @ expected_flange_tcp)
 
 
 def test_single_rm_mobile_wires_scene_sensor_from_config():

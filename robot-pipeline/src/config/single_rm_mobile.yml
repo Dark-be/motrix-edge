@@ -12,6 +12,7 @@ robot:
       host: ""
       port: 8080
       udp_port: 8089
+      tcp_offset_m: [0.0, 0.0, 0.20]
       control: { max_joint_speed_rad_s: 1.5, init_joint: [0, 0, 0, 0, 0, 0] }
     base:
       driver: water

@@ -93,6 +93,10 @@ class SceneSensor(Sensor):
         T_arm_flange = np.asarray(self.arm.flange_transform(joint_after), dtype=np.float64)
         if T_arm_flange.shape != (4, 4) or not np.all(np.isfinite(T_arm_flange)):
             raise RuntimeError(f"{self.name}: invalid T_arm_flange from arm")
+        T_flange_tcp = np.asarray(self.arm.tcp_offset_transform(), dtype=np.float64)
+        if T_flange_tcp.shape != (4, 4) or not np.all(np.isfinite(T_flange_tcp)):
+            raise RuntimeError(f"{self.name}: invalid T_flange_tcp from arm")
+        T_arm_tcp = T_arm_flange @ T_flange_tcp
         T_flange_cam = self.calibration.flange_camera(self.camera_name)
         T_arm_cam = T_arm_flange @ T_flange_cam
 
@@ -140,6 +144,8 @@ class SceneSensor(Sensor):
             "arm": {
                 "joint": joint_after.tolist(),
                 "T_arm_flange": T_arm_flange.tolist(),
+                "T_flange_tcp": T_flange_tcp.tolist(),
+                "T_arm_tcp": T_arm_tcp.tolist(),
                 "observed_at_ns": arm_observed_ns,
             },
             "base": {

@@ -10,7 +10,7 @@
 -   `dual_alicia_piper.yml`：双 Alicia 主臂、双 Piper 从臂及三个相机；支持 ACT MCAP 录制。
 -   `single_piper.yml`：单 Piper 主从臂。
 -   `mobile_base.yml`：WATER 轮式底盘导航。
--   `single_rm_mobile.yml`：RM65 单臂、WATER 底盘与可选腕部 RealSense；现场填写机械臂、底盘地址和 UDP 监听端口。
+-   `single_rm_mobile.yml`：RM65 单臂、WATER 底盘与可选腕部 RealSense；现场填写机械臂 TCP 偏移、底盘地址和 UDP 监听端口。
 -   `test_robot.yml`：无需硬件的双臂三相机演示机型，头部相机提供合成深度。
 
 `robot.controllers` 和 `robot.sensors` 以组件名为键。每个控制器自行解析端口、MIT、重力、IK 和限速配置；执行臂的 `control.init_joint` 是 `robot reset` 提交的六关节目标，可在机器档案中单独覆盖。每个相机自行解析分辨率、帧率及深度对齐设置。机器档案放在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/<machine>.yml`，按配置树深合并，适合填入现场端口和相机序列号。缺少必需连接参数时启动会报错。
@@ -33,7 +33,7 @@ uv run python src/server/robot_server.py --config mobile_base --machine rm01
 ```yaml
 robot:
     controllers:
-        arm: { host: 192.168.10.18, port: 8080, udp_port: 8089 }
+        arm: { host: 192.168.10.18, port: 8080, udp_port: 8089, tcp_offset_m: [0.0, 0.0, 0.20] }
         base: { host: 192.168.10.20, port: 31001 }
     # 启用腕部 D435 时再添加以下传感器；序列号换成现场值。
     sensors:
@@ -49,13 +49,14 @@ robot:
         frames: calibration/single_rm_mobile_frames.json
 ```
 
-上述地址仅示意。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。启用腕部相机时，`camera/wrist` 提供 `intrinsics` 观测和 color/depth 流，`scene` 提供同一帧组的 `snapshot`；`scene.snapshot` 以 base64 返回 color/depth，并附带内参、机械臂关节与 FK、手眼变换和底盘 `map_pose`，适合停稳后的低频观察，不替代高频流。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
+上述地址仅示意。`tcp_offset_m` 是 TCP 在法兰系中的位置，单位为米，必须为三个有限数；RM65 与闭合 EG2 夹爪当前取 `[0.0, 0.0, 0.20]`，即沿法兰 `+z` 伸出 20 cm。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。启用腕部相机时，`camera/wrist` 提供 `intrinsics` 观测和 color/depth 流，`scene` 提供同一帧组的 `snapshot`；`scene.snapshot` 以 base64 返回 color/depth，并附带内参、机械臂关节与法兰/TCP FK、手眼变换和底盘 `map_pose`，适合停稳后的低频观察，不替代高频流。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint`、`/v2/observations?component=arm&name=pose` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
 
 机器人进程本地调试示例（用 `current_map` 和 `map_pose` 的实测值替换导航目标）：
 
 ```bash
 curl 'http://127.0.0.1:8090/v2/observations?component=base&name=current_map'
 curl 'http://127.0.0.1:8090/v2/observations?component=arm&name=joint'
+curl 'http://127.0.0.1:8090/v2/observations?component=arm&name=pose'
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"arm","operation":"joint_target","target":[0,-1.5708,0,0,0,0]}'
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
@@ -73,7 +74,7 @@ curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_statu
 
 Edge 从 `/v2/discover` 获取组件名称和操作名，通过 `/v2/commands` 发送 `{component, operation, target}`，通过 `/v2/commands/batch` 依次发送多个目标。`/v2/observations` 返回 JSON 状态，`/v2/streams` 返回相机二进制帧。批量提交不是硬件原子事务；失败响应指出已接受项和失败项。
 
-Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`；姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose` 和 `stop`，导航状态通过 `navigation_status` 观测查询。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
+Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose` 和 `stop`，导航状态通过 `navigation_status` 观测查询。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
 
 ## 检查
 
