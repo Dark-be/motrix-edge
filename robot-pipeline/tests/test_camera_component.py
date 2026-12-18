@@ -53,6 +53,54 @@ def test_camera_owns_depth_alignment_resolution_and_fps():
     robot.disconnect()
 
 
+def test_camera_exposes_driver_intrinsics():
+    payload = {
+        "color": {
+            "width": 640,
+            "height": 480,
+            "fx": 600.0,
+            "fy": 601.0,
+            "cx": 320.0,
+            "cy": 240.0,
+            "model": "brown_conrady",
+            "coeffs": [0.0] * 5,
+        },
+        "depth": {
+            "width": 640,
+            "height": 480,
+            "fx": 600.0,
+            "fy": 601.0,
+            "cx": 320.0,
+            "cy": 240.0,
+            "model": "brown_conrady",
+            "coeffs": [0.0] * 5,
+        },
+        "depth_alignment": "aligned_to_color",
+        "depth_intrinsics_source": "color",
+    }
+
+    class IntrinsicsDriver(Driver):
+        def get_intrinsics(self):
+            return payload
+
+    camera = RealsenseCameraSensor(
+        "camera/head",
+        {
+            "serial": "camera-123",
+            "stream": {
+                "color": {"width": 640, "height": 480, "fps": 30},
+                "depth": {"width": 640, "height": 480, "fps": 30, "alignment": "aligned_to_color"},
+            },
+        },
+        driver=IntrinsicsDriver(),
+    )
+    robot = BaseRobot("camera-only")
+    robot.sensors.__setitem__("camera/head", camera)
+    robot.connect()
+    assert robot.observe("camera/head", "intrinsics") == payload
+    robot.disconnect()
+
+
 def test_camera_rejects_invalid_alignment():
     with pytest.raises(ValueError, match="depth alignment"):
         RealsenseCameraSensor(

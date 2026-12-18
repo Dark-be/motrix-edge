@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import cv2
@@ -33,6 +34,7 @@ def _resolution(value: Any, label: str) -> tuple[int, int]:
 
 class RealsenseCameraSensor(Sensor):
     KIND = "camera"
+    OBSERVATIONS = ("intrinsics",)
     STREAMS = {"frame": ("color",)}
 
     def __init__(self, name: str, config: dict[str, Any], *, driver: Any = None):
@@ -71,6 +73,7 @@ class RealsenseCameraSensor(Sensor):
                 raise ValueError("depth alignment must be raw or aligned_to_color")
         self.STREAMS = {"frame": ("color", "depth") if self.enable_depth else ("color",)}
         self.driver = driver
+        self._frame_lock = threading.RLock()
 
     def connect(self) -> None:
         if self.driver is None:
@@ -92,14 +95,19 @@ class RealsenseCameraSensor(Sensor):
         self.driver.disconnect()
 
     def read(self, observation: str) -> Any:
+        if observation == "intrinsics":
+            getter = getattr(self.driver, "get_intrinsics", None)
+            if not callable(getter):
+                raise RuntimeError(f"{self.name}: camera driver does not expose intrinsics")
+            return getter()
         if observation != "frame":
             raise ValueError(f"unknown observation {observation!r}")
-        return self.driver.get_information()
+        with self._frame_lock:
+            return self.driver.get_information()
 
-    def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
-        if observation != "frame" or channel not in self.STREAMS["frame"]:
-            raise ValueError(f"unknown camera stream {observation!r}/{channel!r}")
-        frame = self.read("frame")
+    def encode_frame(self, frame: dict, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if channel not in self.STREAMS["frame"]:
+            raise ValueError(f"unknown camera stream frame/{channel!r}")
         pixels = frame[channel]
         if channel == "color":
             if not isinstance(pixels, np.ndarray) or pixels.ndim != 3 or pixels.shape[2] != 3:
@@ -119,3 +127,9 @@ class RealsenseCameraSensor(Sensor):
             headers["X-Depth-Alignment"] = self.depth_alignment
             headers["X-Depth-Encoding"] = "16UC1"
         return encoded.tobytes(), mime, headers
+
+    def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:
+        if observation != "frame" or channel not in self.STREAMS["frame"]:
+            raise ValueError(f"unknown camera stream {observation!r}/{channel!r}")
+        frame = self.read("frame")
+        return self.encode_frame(frame, channel)

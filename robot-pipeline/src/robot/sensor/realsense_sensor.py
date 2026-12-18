@@ -12,6 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
+import copy
 import math
 import time
 
@@ -36,6 +37,21 @@ def find_device_by_serial(devices, serial):
     return None
 
 
+def _intrinsics_payload(intrinsics):
+    """Serialize the active video stream intrinsics for the public camera observation."""
+    model = getattr(intrinsics, "model", None)
+    return {
+        "width": int(intrinsics.width),
+        "height": int(intrinsics.height),
+        "fx": float(intrinsics.fx),
+        "fy": float(intrinsics.fy),
+        "cx": float(intrinsics.ppx),
+        "cy": float(intrinsics.ppy),
+        "model": getattr(model, "name", str(model)) if model is not None else "",
+        "coeffs": [float(value) for value in getattr(intrinsics, "coeffs", ())],
+    }
+
+
 class RealsenseSensor(Sensor):
     # 支持的 color 输出格式（connect() 用 pixel_format 选择）
     PIXEL_FORMAT_JPG = "jpg"  # color 返回 JPEG 编码 bytes（1 维 ndarray，调用方 imdecode）
@@ -50,6 +66,7 @@ class RealsenseSensor(Sensor):
         self.pipeline = None
         self.config = None
         self._align = None
+        self.intrinsics = None
 
     def connect(
         self,
@@ -151,10 +168,32 @@ class RealsenseSensor(Sensor):
             self.config.enable_stream(rs.stream.depth, *depth_size, rs.format.z16, depth_fps)
 
         try:
-            self.pipeline.start(self.config)
+            profile = self.pipeline.start(self.config)
+            self.intrinsics = self._read_intrinsics(profile)
             debug_print(self.name, f"Started camera: {self.name} (SN: {serial})", "INFO")
         except RuntimeError as e:
             raise RuntimeError(f"Error starting camera: {str(e)}")
+
+    def _read_intrinsics(self, profile):
+        color = _intrinsics_payload(profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics())
+        result = {"color": color, "depth_alignment": self.depth_alignment}
+        if self.enable_depth:
+            raw_depth = _intrinsics_payload(
+                profile.get_stream(rs.stream.depth).as_video_stream_profile().get_intrinsics()
+            )
+            result["raw_depth"] = raw_depth
+            if self.depth_alignment == "aligned_to_color":
+                result["depth"] = copy.deepcopy(color)
+                result["depth_intrinsics_source"] = "color"
+            else:
+                result["depth"] = raw_depth
+                result["depth_intrinsics_source"] = "depth"
+        return result
+
+    def get_intrinsics(self):
+        if self.intrinsics is None:
+            raise RuntimeError(f"{self.name}: camera intrinsics unavailable before connect")
+        return copy.deepcopy(self.intrinsics)
 
     @staticmethod
     def _frame_time(frame, fallback_ns):
@@ -211,6 +250,8 @@ class RealsenseSensor(Sensor):
             self.pipeline.stop()
         except Exception as e:
             debug_print(self.name, f"Pipeline stop failed: {e}", "ERROR")
+        finally:
+            self.intrinsics = None
 
 
 if __name__ == "__main__":
