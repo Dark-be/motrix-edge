@@ -15,7 +15,7 @@
 
 `SingleRmMobileRobot` 继承 `BaseRobot`，装配 `controllers["arm"]`、`controllers["base"]`，按配置加入 `sensors["camera/wrist"]`。RM 控制器直接实现组件接口，内部持有 TCP JSON 命令通道和 UDP 状态监听；WATER 底盘沿用已有 `WaterBaseController`。无需 Alicia 主手即可启动和独立控制；未来若需要异构遥操作，由本机型单独实现。
 
-`arm` 接收 `joint_target`、`joint_delta`、`gripper_target`、`pose_target`、`pose_delta`；读取 `joint`、`gripper`、`pose`、`control`。关节目标以弧度为单位，速度限制属于机械臂控制器。`pose` 观测、`pose_target` 绝对目标和 `pose_delta` 的位姿点均为 TCP，TCP 与法兰之间是 `controllers.arm.tcp_offset_m` 给出的纯平移。语义见 [robot-pipeline 动作空间](./robot_pipeline_action_spaces.md)。`base` 接收 `navigate_to_pose` 和 `stop`，读取 `map_pose`、`maps`、`current_map`、`navigation_status`。导航提交只代表接受，完成状态通过 `navigation_status` 查询。目标按地图的 `map_id`、`floor`、`x`、`y`、`yaw`、`timeout_s` 传入。
+`arm` 接收 `joint_target`、`joint_delta`、`gripper_target`、`pose_target`、`pose_delta`、`tcp_delta`；读取 `joint`、`gripper`、`pose`、`control`。关节目标以弧度为单位，速度限制属于机械臂控制器。`pose` 观测、`pose_target` 绝对目标和 `pose_delta` 的位姿点均为 TCP，TCP 与法兰之间是 `controllers.arm.tcp_offset_m` 给出的纯平移；`tcp_delta` 在当前 TCP 系下合成刚体增量，用于前进、平移和转向。语义见 [robot-pipeline 动作空间](./robot_pipeline_action_spaces.md)。`base` 接收 `navigate_to_pose` 和 `stop`，读取 `map_pose`、`maps`、`current_map`、`navigation_status`。导航提交只代表接受，完成状态通过 `navigation_status` 查询。目标按地图的 `map_id`、`floor`、`x`、`y`、`yaw`、`timeout_s` 传入。
 
 相机通过 `frame/color`、`frame/depth` 流提供，深度配置可选择对齐彩色图。无相机时仍能启动臂和底盘。机器人不定义录制映射，导航不生成 episode。
 

@@ -14,4 +14,4 @@
 
 ## 参数归属
 
-机械臂的 `joint_target`、`joint_delta`、`pose_target`、`pose_delta` 和 `gripper_target` 由机械臂控制器解释，IK 与限速在该控制器内。底盘的 `navigate_to_pose`、`stop` 由底盘控制器解释。相机只有观测和流。详见 [机器人装配](./robot_assembly.md) 与 [动作空间](./robot_pipeline_action_spaces.md)。
+机械臂的 `joint_target`、`joint_delta`、`pose_target`、`pose_delta` 和 `gripper_target` 由机械臂控制器解释，IK 与限速在该控制器内；支持 TCP 系位姿的控制器还可以声明 `tcp_delta`。底盘的 `navigate_to_pose`、`stop` 由底盘控制器解释。相机只有观测和流。详见 [机器人装配](./robot_assembly.md) 与 [动作空间](./robot_pipeline_action_spaces.md)。
