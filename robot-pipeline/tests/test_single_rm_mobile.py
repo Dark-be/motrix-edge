@@ -111,6 +111,32 @@ def test_rm_pose_target_and_pose_delta_use_tcp_origin_in_arm_base():
     assert np.allclose(delta_transform[:3, :3], before[:3, :3], atol=2e-3)
 
 
+def test_rm_tcp_delta_uses_current_tcp_frame():
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    controller.execute("joint_target", SAMPLE_JOINT.tolist())
+    before = controller.tcp_transform(SAMPLE_JOINT)
+    delta = [0.02, -0.03, 0.02, 0.04, 0.03, -0.05]
+    controller.execute("tcp_delta", delta)
+    after = controller.tcp_transform(controller._target_joint)
+    expected = before @ pose6_to_transform(np.asarray(delta, dtype=np.float64))
+    assert np.allclose(after[:3, 3], expected[:3, 3], atol=2e-4)
+    assert np.allclose(after[:3, :3], expected[:3, :3], atol=2e-3)
+
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    controller.execute("tcp_delta", [0.0, 0.0, 0.03, 0.0, 0.0, 0.0])
+    forward = controller.tcp_transform(controller._target_joint)
+    expected_forward = before.copy()
+    expected_forward[:3, 3] += before[:3, 2] * 0.03
+    assert np.allclose(forward[:3, 3], expected_forward[:3, 3], atol=2e-4)
+    assert not np.allclose(before[:3, 2], [0.0, 0.0, 1.0])
+
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(SAMPLE_JOINT))
+    controller.execute("tcp_delta", [0.0, 0.0, 0.0, 0.05, 0.0, 0.0])
+    rotated = controller.tcp_transform(controller._target_joint)
+    assert np.allclose(rotated[:3, 3], before[:3, 3], atol=2e-4)
+    assert not np.allclose(rotated[:3, :3], before[:3, :3])
+
+
 def test_rm_controller_flange_transform_matches_fk():
     controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream())
     joint = np.zeros(6)
@@ -138,6 +164,7 @@ def test_rm65_pose_round_trip_and_mobile_composition():
     assert {item["name"] for item in manifest["components"]["arm"]["operations"]} >= {
         "joint_target",
         "pose_target",
+        "tcp_delta",
     }
     assert {item["name"] for item in manifest["components"]["base"]["operations"]} == {
         "navigate_to_pose",

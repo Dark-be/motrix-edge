@@ -34,13 +34,7 @@ def rpy_to_matrix(rpy: np.ndarray) -> np.ndarray:
 
 def quat_xyzw_to_matrix(quaternion: np.ndarray) -> np.ndarray:
     """Quaternion ``[x, y, z, w]`` → 3×3 rotation matrix."""
-    values = np.asarray(quaternion, dtype=np.float64).reshape(-1)
-    if values.shape != (4,) or not np.all(np.isfinite(values)):
-        raise ValueError("quaternion must contain exactly four finite values")
-    norm = float(np.linalg.norm(values))
-    if not np.isclose(norm, 1.0, atol=1e-6, rtol=0.0):
-        raise ValueError("quaternion must be normalized")
-    x, y, z, w = values / norm
+    x, y, z, w = _quat_xyzw_values(quaternion)
     xx, yy, zz = x * x, y * y, z * z
     xy, xz, yz = x * y, x * z, y * z
     wx, wy, wz = w * x, w * y, w * z
@@ -52,6 +46,22 @@ def quat_xyzw_to_matrix(quaternion: np.ndarray) -> np.ndarray:
         ],
         dtype=np.float64,
     )
+
+
+def quat_xyzw_multiply(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Hamilton product of two ``[x, y, z, w]`` quaternions."""
+    x1, y1, z1, w1 = _quat_xyzw_values(left)
+    x2, y2, z2, w2 = _quat_xyzw_values(right)
+    result = np.array(
+        [
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        ],
+        dtype=np.float64,
+    )
+    return result / np.linalg.norm(result)
 
 
 def pose7_to_transform(pose: np.ndarray) -> np.ndarray:
@@ -114,6 +124,16 @@ def _pose7_values(pose: np.ndarray) -> np.ndarray:
     values = values.copy()
     values[3:] /= quaternion_norm
     return values
+
+
+def _quat_xyzw_values(quaternion: np.ndarray) -> np.ndarray:
+    values = np.asarray(quaternion, dtype=np.float64).reshape(-1)
+    if values.shape != (4,) or not np.all(np.isfinite(values)):
+        raise ValueError("quaternion must contain exactly four finite values")
+    norm = float(np.linalg.norm(values))
+    if not np.isclose(norm, 1.0, atol=1e-6, rtol=0.0):
+        raise ValueError("quaternion must be normalized")
+    return values / norm
 
 
 def rpy_to_quat_xyzw(rpy: np.ndarray) -> np.ndarray:

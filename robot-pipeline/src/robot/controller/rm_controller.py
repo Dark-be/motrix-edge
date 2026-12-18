@@ -31,7 +31,9 @@ from robot.kinematics.transforms import (
     pose6_to_pose7,
     pose7_to_pose6,
     pose7_to_transform,
+    quat_xyzw_multiply,
     quat_xyzw_to_matrix,
+    rpy_to_quat_xyzw,
     wrap_angles,
 )
 
@@ -42,7 +44,7 @@ from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, bui
 class RmController(Controller):
     KIND = "arm"
     REQUIRES_TICK = True
-    OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta")
+    OPERATIONS = ("joint_target", "joint_delta", "gripper_target", "pose_target", "pose_delta", "tcp_delta")
     OBSERVATIONS = ("joint", "gripper", "pose", "control")
     FRAMES = {"pose": "arm_base"}
 
@@ -197,15 +199,22 @@ class RmController(Controller):
         elif operation == "joint_delta":
             start = self._target_joint if self._target_joint is not None else self.read("joint")
             joint = start + self._vector(target, "joint_delta")
-        elif operation in {"pose_target", "pose_delta"}:
+        elif operation in {"pose_target", "pose_delta", "tcp_delta"}:
             target_vector = self._vector(target, operation)
             seed = self._target_joint if self._target_joint is not None else self.read("joint")
             if operation == "pose_target":
                 flange_target = self._flange_pose7_from_tcp(pose6_to_pose7(target_vector))
-            else:
+            elif operation == "pose_delta":
                 tcp_target6 = pose7_to_pose6(self._tcp_pose7(seed)) + target_vector
                 tcp_target6[3:] = wrap_angles(tcp_target6[3:])
                 flange_target = self._flange_pose7_from_tcp(pose6_to_pose7(tcp_target6))
+            else:
+                current_tcp = self._tcp_pose7(seed)
+                delta_quaternion = rpy_to_quat_xyzw(target_vector[3:])
+                tcp_target = current_tcp.copy()
+                tcp_target[:3] += quat_xyzw_to_matrix(current_tcp[3:]) @ target_vector[:3]
+                tcp_target[3:] = quat_xyzw_multiply(current_tcp[3:], delta_quaternion)
+                flange_target = self._flange_pose7_from_tcp(tcp_target)
             joint = self._solve_ik(flange_target, seed)
         else:
             raise ValueError(f"unknown operation {operation!r}")

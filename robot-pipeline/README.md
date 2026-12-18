@@ -60,6 +60,8 @@ curl 'http://127.0.0.1:8090/v2/observations?component=arm&name=pose'
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"arm","operation":"joint_target","target":[0,-1.5708,0,0,0,0]}'
 curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
+  -d '{"component":"arm","operation":"tcp_delta","target":[0,0,0.05,0,0,0]}'
+curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
   -d '{"component":"base","operation":"navigate_to_pose","target":{"map_id":"<current_map.map_name>","floor":1,"x":0.5,"y":0.5,"yaw":0,"timeout_s":30}}'
 curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_status'
 ```
@@ -74,7 +76,7 @@ curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_statu
 
 Edge 从 `/v2/discover` 获取组件名称和操作名，通过 `/v2/commands` 发送 `{component, operation, target}`，通过 `/v2/commands/batch` 依次发送多个目标。`/v2/observations` 返回 JSON 状态，`/v2/streams` 返回相机二进制帧。批量提交不是硬件原子事务；失败响应指出已接受项和失败项。
 
-Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose` 和 `stop`，导航状态通过 `navigation_status` 观测查询。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
+Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP；额外的 `tcp_delta` 在当前 TCP 系下合成六维增量，`+z` 为夹爪前进方向，`droll/dpitch/dyaw` 分别绕当前 TCP 的 `x/y/z` 轴旋转。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose` 和 `stop`，导航状态通过 `navigation_status` 观测查询。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
 
 ## 检查
 
