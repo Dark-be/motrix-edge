@@ -57,13 +57,26 @@ class AssemblyClient:
         response = self._client.post(
             PATH_ASSEMBLY_COMMANDS, json={"component": component, "operation": operation, "target": target}
         )
-        response.raise_for_status()
+        self._raise_command_error(response)
         return response.json()
 
     def execute_many(self, commands: list[dict[str, Any]]) -> dict:
         response = self._client.post(PATH_ASSEMBLY_COMMANDS_BATCH, json={"commands": commands}, timeout=65.0)
-        response.raise_for_status()
+        self._raise_command_error(response)
         return response.json()
+
+    @staticmethod
+    def _raise_command_error(response: httpx.Response) -> None:
+        if response.status_code in (409, 422):
+            try:
+                detail = response.json().get("detail")
+            except (ValueError, AttributeError):
+                detail = None
+            if isinstance(detail, str) and detail:
+                if response.status_code == 409:
+                    raise RuntimeError(detail)
+                raise ValueError(detail)
+        response.raise_for_status()
 
     def observe(self, component: str, name: str) -> Any:
         response = self._client.get(PATH_ASSEMBLY_OBSERVATIONS, params={"component": component, "name": name})

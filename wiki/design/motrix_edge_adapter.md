@@ -35,4 +35,6 @@ Edge 的 `robot reset` 通过装配式接口转发，初始目标只由机器人
 
 标量与结构化状态由 `/v2/observations` 按组件查询。图像与深度通过 `/v2/streams` 传输；传感器声明可用通道及采样参数。新机型不依赖关节向量共享内存布局，地图位姿和导航状态可与机械臂关节并列暴露。
 
+Console 周期读取组件观测或流时，机器人进程断连属于可预期的不可用状态。Edge 将连接异常返回为带 `unavailable` 错误码的 HTTP 503，上游 HTTP 错误返回 `upstream_error`；单次失败不产生服务端异常堆栈。节点心跳仍负责判定 ERROR，恢复后由 `node reset` 重新探测。
+
 具体装配规则见 [机器人控制器与传感器架构](./robot_assembly.md)，运行时见 [robot-pipeline 运行时](./robot_pipeline_runtime.md)。

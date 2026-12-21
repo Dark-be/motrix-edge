@@ -12,6 +12,7 @@
 
 """Read-only component discovery, observation and streams for Edge clients."""
 
+import httpx
 from fastapi import APIRouter, Response
 
 from motrix_edge.errors import ErrorCode, ServiceError
@@ -30,6 +31,12 @@ def build_router(services: Services) -> APIRouter:
             raise ServiceError("component discovery unsupported", code=ErrorCode.NOT_IMPLEMENTED)
         return adapter
 
+    def upstream_error(exc: httpx.HTTPError) -> ServiceError:
+        # Component reads are polled by Console. An offline robot is an expected
+        # availability failure, not an unhandled exception on every poll.
+        code = ErrorCode.UNAVAILABLE if isinstance(exc, httpx.RequestError) else ErrorCode.UPSTREAM_ERROR
+        return ServiceError(f"robot component read failed: {exc}", code=code)
+
     @router.get("/v1/components")
     def components() -> dict:
         return assembly_adapter().manifest
@@ -41,6 +48,8 @@ def build_router(services: Services) -> APIRouter:
             value = adapter.observe_component(component, name)
         except ValueError as exc:
             raise ServiceError(str(exc), code=ErrorCode.INVALID_ARGUMENT) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_error(exc) from exc
         return {"component": component, "name": name, "value": value}
 
     @router.get("/v1/components/streams")
@@ -50,6 +59,8 @@ def build_router(services: Services) -> APIRouter:
             content, media_type, headers = adapter.read_stream(component, name, channel)
         except ValueError as exc:
             raise ServiceError(str(exc), code=ErrorCode.INVALID_ARGUMENT) from exc
+        except httpx.HTTPError as exc:
+            raise upstream_error(exc) from exc
         return Response(content=content, media_type=media_type, headers=headers)
 
     return router
