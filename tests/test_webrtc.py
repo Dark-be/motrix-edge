@@ -27,11 +27,12 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from motrix_edge.adapter.assembly_client import AssemblyAdapter
 from motrix_edge.errors import ErrorCode
 from motrix_edge.frame import FrameManager
 from motrix_edge.lease import Lease, LeaseManager, LeaseState
 from motrix_edge.server import create_app
-from motrix_edge.server.webrtc import FrameStreamTrack, WebRTCError, WebRTCService
+from motrix_edge.server.webrtc import AssemblyStreamTrack, FrameStreamTrack, WebRTCError, WebRTCService
 
 BASE_CFG = {"identity": {"edge_id": "edge-test-001"}}
 
@@ -211,6 +212,57 @@ def test_negotiate_single_camera_fallback_gets_stream_id(mock_aiortc):
     stream_ids = [tr.sender._stream_id for tr in pc.getTransceivers() if tr.kind == "video"]
     assert len(stream_ids) == 1
     assert stream_ids[0]  # 非空（独立流 id 已覆盖）
+
+
+def test_assembly_offer_uses_declared_color_streams_and_reuses_last_frame(mock_aiortc):
+    import cv2
+
+    class Client:
+        def __init__(self):
+            self.fail = False
+            self.calls = []
+
+        def read_stream(self, component, name, channel):
+            self.calls.append((component, name, channel))
+            if self.fail:
+                raise RuntimeError("temporary camera failure")
+            ok, encoded = cv2.imencode(".jpg", np.full((8, 8, 3), 128, dtype=np.uint8))
+            assert ok
+            return encoded.tobytes(), "image/jpeg", {}
+
+    client = Client()
+    manifest = {
+        "name": "test",
+        "components": {
+            "camera/head": {
+                "kind": "camera",
+                "observations": [{"name": "frame", "transport": "stream", "channels": ["color"]}],
+            },
+            "camera/depth": {
+                "kind": "camera",
+                "observations": [{"name": "frame", "transport": "stream", "channels": ["depth"]}],
+            },
+            "camera/wrist": {
+                "kind": "camera",
+                "observations": [{"name": "frame", "transport": "stream", "channels": ["color", "depth"]}],
+            },
+        },
+    }
+    adapter = AssemblyAdapter("http://example.test", manifest, client=client)
+    node = SimpleNamespace(frame_manager=FrameManager(), adapter=adapter)
+    leases = LeaseManager()
+    service = WebRTCService(node, leases=leases)
+    service.offer(install_test_lease(leases), "offer-sdp")
+    assert [track._component for track in service._pc.tracks] == ["camera/head", "camera/wrist"]
+    assert len({tr.sender._stream_id for tr in service._pc.transceivers}) == 2
+    track = service._pc.tracks[0]
+    assert isinstance(track, AssemblyStreamTrack)
+    first = asyncio.run(track._latest_rgb_async())
+    assert first.any()
+    assert first.shape == (240, 320, 3)
+    assert client.calls == [("camera/head", "frame", "color")]
+    client.fail = True
+    assert np.array_equal(asyncio.run(track._latest_rgb_async()), first)
 
 
 def test_webrtc_offer_endpoint_501_when_not_enabled():
