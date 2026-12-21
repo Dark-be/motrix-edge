@@ -14,7 +14,7 @@ import {
     type Preview,
 } from "./api";
 import { ManualPage } from "./ManualPage";
-import { AssemblyCameras, AssemblyObservations, useAssemblyObservations } from "./SharedTelemetry";
+import { assemblyCameraNames, AssemblyObservations, useAssemblyObservations } from "./SharedTelemetry";
 import { formatDecimal } from "./format";
 
 const savedOperatorKey = "motrix-capture-operator";
@@ -623,24 +623,30 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
     const [streams, setStreams] = useState<(MediaStream | null)[]>([]);
     const [state, setState] = useState<"idle" | "connecting" | "live" | "error">("idle");
     const [error, setError] = useState("");
+    const [autoConnect, setAutoConnect] = useState(true);
 
     const disconnect = useCallback(() => {
         peer.current?.close();
         peer.current = null;
         setStreams([]);
         setState("idle");
+        setError("");
     }, []);
 
     useEffect(
         () => () => {
             peer.current?.close();
+            peer.current = null;
         },
         []
     );
     useEffect(() => {
         if (!enabled) disconnect();
     }, [enabled, disconnect]);
-    useEffect(() => disconnect(), [cameraKey, disconnect]);
+    useEffect(() => disconnect(), [cameraKey, leaseId, disconnect]);
+    useEffect(() => {
+        if (enabled && autoConnect && state === "idle" && names.length) void connect();
+    }, [enabled, autoConnect, state, cameraKey, leaseId]);
     useEffect(() => {
         streams.forEach((stream, index) => {
             if (videos.current[index]) videos.current[index]!.srcObject = stream;
@@ -655,6 +661,7 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
         names.forEach(() => pc.addTransceiver("video", { direction: "recvonly" }));
         let trackIndex = 0;
         pc.ontrack = (event) => {
+            if (peer.current !== pc) return;
             const index = trackIndex++;
             setStreams((current) => {
                 const next = [...current];
@@ -663,22 +670,42 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
             });
             setState("live");
         };
+        pc.onconnectionstatechange = () => {
+            if (peer.current === pc && pc.connectionState === "failed") {
+                pc.close();
+                peer.current = null;
+                setStreams([]);
+                setError("视频连接中断，请重试");
+                setState("error");
+            }
+        };
         try {
             await pc.setLocalDescription(await pc.createOffer());
-            await new Promise<void>((resolve) => {
+            await new Promise<void>((resolve, reject) => {
                 if (pc.iceGatheringState === "complete") return resolve();
-                pc.addEventListener("icegatheringstatechange", () => {
-                    if (pc.iceGatheringState === "complete") resolve();
-                });
+                const timeout = window.setTimeout(() => {
+                    pc.removeEventListener("icegatheringstatechange", gathered);
+                    reject(new Error("视频协商超时"));
+                }, 10000);
+                const gathered = () => {
+                    if (pc.iceGatheringState !== "complete") return;
+                    window.clearTimeout(timeout);
+                    pc.removeEventListener("icegatheringstatechange", gathered);
+                    resolve();
+                };
+                pc.addEventListener("icegatheringstatechange", gathered);
             });
+            if (peer.current !== pc) return;
             const answer = await api<RTCSessionDescriptionInit>(
                 "/v1/webrtc/offer",
                 { method: "POST", body: JSON.stringify({ sdp: pc.localDescription?.sdp, type: "offer" }) },
                 leaseId
             );
+            if (peer.current !== pc) return;
             await pc.setRemoteDescription(answer);
         } catch (cause) {
             pc.close();
+            if (peer.current !== pc) return;
             peer.current = null;
             setError(cause instanceof Error ? cause.message : String(cause));
             setState("error");
@@ -688,14 +715,28 @@ function Camera({ leaseId, names, enabled }: { leaseId: string; names: string[];
     return (
         <div className="camera-rail">
             <div className="camera-controls">
-                <Badge tone={state === "live" ? "good" : "neutral"}>{state === "live" ? "直播中" : "未连接"}</Badge>
+                <Badge tone={state === "live" ? "good" : state === "error" ? "bad" : "neutral"}>
+                    {state === "live" ? "直播中" : state === "connecting" ? "连接中" : "未连接"}
+                </Badge>
                 <button
                     type="button"
                     className="text-button"
-                    disabled={!enabled || state === "connecting"}
-                    onClick={state === "live" ? disconnect : connect}
+                    disabled={!enabled}
+                    onClick={() => {
+                        if (state === "live" || state === "connecting") {
+                            setAutoConnect(false);
+                            disconnect();
+                        } else {
+                            setAutoConnect(true);
+                            setState("idle");
+                        }
+                    }}
                 >
-                    {state === "live" ? "断开视频" : "开启视频"}
+                    {state === "live" || state === "connecting"
+                        ? "断开视频"
+                        : state === "error"
+                          ? "重试视频"
+                          : "开启视频"}
                 </button>
             </div>
             {(names.length ? names : ["暂无相机"]).map((name, index) => (
@@ -869,6 +910,7 @@ export default function App() {
         lease.expires_at &&
         new Date(lease.expires_at).getTime() > now
     );
+    const cameraNames = manifest ? assemblyCameraNames(manifest) : (preview?.observation.images ?? []);
     const inCapture = status?.session_type === "capture" && status.node_state === "active" && status.state === "ready";
     const recording = Boolean(status?.capture_status?.running);
     const meta = status?.capture_status?.meta ?? {};
@@ -1563,23 +1605,13 @@ export default function App() {
                                     <span className="eyebrow">CAMERA</span>
                                     <h2>实时相机</h2>
                                 </div>
-                                <span className="section-note">
-                                    {manifest
-                                        ? Object.values(manifest.components).filter((item) => item.kind === "camera")
-                                              .length
-                                        : (preview?.observation.images.length ?? 0)}{" "}
-                                    路
-                                </span>
+                                <span className="section-note">{cameraNames.length} 路</span>
                             </div>
-                            {manifest ? (
-                                <AssemblyCameras manifest={manifest} />
-                            ) : (
-                                <Camera
-                                    leaseId={localLease}
-                                    names={preview?.observation.images ?? []}
-                                    enabled={ownsLease && Boolean(preview?.observation.images.length)}
-                                />
-                            )}
+                            <Camera
+                                leaseId={localLease}
+                                names={cameraNames}
+                                enabled={ownsLease && cameraNames.length > 0}
+                            />
                         </section>
                     </aside>
                 </div>

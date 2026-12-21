@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, componentStream, type Manifest } from "./api";
+import { api, type Manifest } from "./api";
 import { formatDecimal } from "./format";
 
 function formatValue(value: unknown): string {
@@ -89,78 +89,12 @@ export function AssemblyObservations({
     );
 }
 
-function AssemblyCamera({ component, name }: { component: string; name: string }) {
-    const [open, setOpen] = useState(false);
-    const [image, setImage] = useState<string | null>(null);
-    const [error, setError] = useState("");
-    useEffect(() => {
-        if (!open) return;
-        let disposed = false;
-        let timer: number | undefined;
-        let url: string | null = null;
-        let controller: AbortController | null = null;
-        const read = async () => {
-            controller = new AbortController();
-            try {
-                const blob = await componentStream(component, name, "color", controller.signal);
-                if (!disposed) {
-                    const next = URL.createObjectURL(blob);
-                    setImage(next);
-                    if (url) URL.revokeObjectURL(url);
-                    url = next;
-                    setError("");
-                }
-            } catch (cause) {
-                if (!disposed) setError(String(cause));
-            }
-            if (!disposed) timer = window.setTimeout(() => void read(), 500);
-        };
-        void read();
-        return () => {
-            disposed = true;
-            if (timer) window.clearTimeout(timer);
-            controller?.abort();
-            if (url) URL.revokeObjectURL(url);
-            setImage(null);
-        };
-    }, [component, name, open]);
-
-    return (
-        <figure className="camera-item">
-            <div className="camera-box">
-                {image && <img src={image} alt={`${component} 实时画面`} />}
-                {!image && (
-                    <div className="camera-placeholder">
-                        <span className="camera-icon">▣</span>
-                        <small>{open ? "正在读取画面…" : "暂无画面"}</small>
-                    </div>
-                )}
-            </div>
-            <figcaption>
-                {component}
-                <button className="text-button" type="button" onClick={() => setOpen(!open)}>
-                    {open ? "停止" : "开启"}
-                </button>
-            </figcaption>
-            {error && <p className="inline-error">{error}</p>}
-        </figure>
-    );
-}
-
-export function AssemblyCameras({ manifest }: { manifest: Manifest }) {
-    const cameras = Object.entries(manifest.components).flatMap(([component, descriptor]) =>
+export function assemblyCameraNames(manifest: Manifest): string[] {
+    return Object.entries(manifest.components).flatMap(([component, descriptor]) =>
         descriptor.kind !== "camera"
             ? []
             : descriptor.observations
                   .filter(({ transport, channels }) => transport === "stream" && channels?.includes("color"))
-                  .map(({ name }) => ({ component, name }))
-    );
-    return (
-        <div className="camera-rail">
-            {cameras.map(({ component, name }) => (
-                <AssemblyCamera key={`${component}.${name}`} component={component} name={name} />
-            ))}
-            {!cameras.length && <p className="empty-value">暂无相机</p>}
-        </div>
+                  .map(({ name }) => `${component}.${name}`)
     );
 }

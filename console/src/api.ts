@@ -152,18 +152,3 @@ export function command(capability: string, leaseId: string, params: Record<stri
         body: JSON.stringify({ command_id: newId(), lease_id: leaseId, capability, params }),
     });
 }
-
-export async function componentStream(
-    component: string,
-    name: string,
-    channel: string,
-    signal: AbortSignal
-): Promise<Blob> {
-    const query = new URLSearchParams({ component, name, channel });
-    const response = await fetch(`/api/edge/v1/components/streams?${query}`, {
-        headers: { "X-Edge-Url": edgeUrl },
-        signal,
-    });
-    if (!response.ok) throw new Error(`相机流读取失败：${response.status}`);
-    return response.blob();
-}
