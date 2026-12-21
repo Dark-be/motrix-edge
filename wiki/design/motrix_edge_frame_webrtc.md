@@ -3,10 +3,10 @@
 ## 摘要
 
 `frame/` 的 **`FrameManager`** 统一管理 Edge 侧「最新观测帧缓存」（观测图像 + qpos，线程安全），
-作为预览（`GET /v1/preview`）与 **WebRTC 推流**（`server/webrtc.py`）的单一帧来源。WebRTC 用
+作为旧适配器预览（`GET /v1/preview`）与 **WebRTC 推流**（`server/webrtc.py`）的帧来源。WebRTC 用
 aiortc 标准信令（`POST /v1/webrtc/offer` 交换 SDP）：Edge 作为 Peer，**每路相机一个**
-`FrameStreamTrack` 从 `FrameManager` 取对应相机最新帧（内部解码 jpeg → RGB）编码推流，浏览器
-`<video>` 直接播放（无需网页解码 jpeg）。
+视频轨道。旧适配器的轨道从 `FrameManager` 取帧；装配式适配器的轨道按 manifest 声明读取
+`frame/color` 流。两者均在 Edge 解码并编码推流，由浏览器 `<video>` 直接播放。
 
 ## 目标
 
@@ -65,6 +65,7 @@ aiortc 标准信令（`POST /v1/webrtc/offer` 交换 SDP）：Edge 作为 Peer�
 
 -   **每路相机一个 track**：`FrameStreamTrack(frame_manager, camera_name)` 从 `FrameManager.latest()`
     取指定相机帧（观测图像 jpeg → 解码 RGB → `av.VideoFrame`）；无相机观测时兜底推一路空白帧。
+-   装配式机器人按 manifest 中 camera 组件声明的彩色流排序建立轨道；只在视频连接存活期间读取压缩帧，读取经工作线程执行，避免阻塞 WebRTC 事件循环。读流暂时失败时重发该路最近一帧；不把图像注入装配式适配器的 JSON 观测。
 -   **每路相机独立 msid**：aiortc 把同一 PC 的所有 track 归入**同一个 MediaStream**（PC 级
     `__stream_id`），answer 各 m= 段 msid 流 id 相同 → 浏览器把多路视频轨并入同一 stream，前端
     所有 `<video>` 显示同一路。修复：`setRemoteDescription` 后、`createAnswer` 前，为每路 video
