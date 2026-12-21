@@ -32,7 +32,6 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
               enabled?: boolean;
               converged?: boolean;
               reason?: string | null;
-              aim_frame?: "tool" | "camera";
               pointing_error_rad?: number | null;
               orientation_error_rad?: number | null;
               horizon_error_rad?: number | null;
@@ -156,11 +155,8 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                 <>
                     <h3>指向机械臂基座坐标点</h3>
                     <p className="manual-state">
-                        手动输入 arm_base 坐标点，
-                        {tracking?.aim_frame === "camera"
-                            ? "相机光轴将朝向该点，并尽量保持画面水平"
-                            : "工具轴将朝向该点"}
-                        ；若要继续指向原物理点，底盘移动后需更新坐标。
+                        手动输入 arm_base 坐标点，工具 +z
+                        轴将朝向该点；若有腕部相机标定，画面会同时调平。若要继续指向原物理点，底盘移动后需更新坐标。
                     </p>
                     <p className="manual-state" role="status">
                         当前：
@@ -176,8 +172,8 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                                     ? "已对准"
                                     : typeof tracking.pointing_error_rad === "number" &&
                                         tracking.pointing_error_rad <= 0.02
-                                      ? tracking.aim_frame === "camera"
-                                          ? "相机已对准，画面调平中"
+                                      ? typeof tracking.horizon_error_rad === "number"
+                                          ? "工具轴已对准，画面调平中"
                                           : "工具轴已对准，姿态调整中"
                                       : "调整中"}
                         {tracking?.enabled && typeof tracking.pointing_error_rad === "number"
@@ -238,7 +234,6 @@ function MapTrackingPanel({
     const [frame, setFrame] = useState<"arm_base" | "map">("arm_base");
     const [point, setPoint] = useState(["", "", ""]);
     const status = observations["map_tracking.status"] as { enabled?: boolean; reason?: string | null } | undefined;
-    const armTracking = observations["arm.tracking"] as { aim_frame?: "tool" | "camera" } | undefined;
     const mapPose = observations["base.map_pose"] as MapPose | undefined;
     const validPoint = point.every((value) => value.trim() && Number.isFinite(Number(value)));
     return (
@@ -249,10 +244,7 @@ function MapTrackingPanel({
                     <h2>指向地图固定点</h2>
                 </div>
             </div>
-            <p className="manual-state">
-                将目标固定在地图坐标中，底盘移动时
-                {armTracking?.aim_frame === "camera" ? "相机光轴" : "工具轴"}持续朝向该点。
-            </p>
+            <p className="manual-state">将目标固定在地图坐标中，底盘移动时工具 +z 轴持续朝向该点。</p>
             <p className="manual-state">
                 当前：{status?.enabled ? (status.reason ? `暂停 · ${status.reason}` : "指向中") : "未指向"}
             </p>
