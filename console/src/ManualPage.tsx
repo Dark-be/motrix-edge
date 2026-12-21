@@ -35,6 +35,7 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
               pointing_error_rad?: number | null;
               orientation_error_rad?: number | null;
               horizon_error_rad?: number | null;
+              camera_distance_m?: number | null;
           }
         | undefined;
 
@@ -184,6 +185,9 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                             : tracking?.enabled && typeof tracking.orientation_error_rad === "number"
                               ? ` · 姿态误差 ${formatDecimal((tracking.orientation_error_rad * 180) / Math.PI)}°`
                               : ""}
+                        {tracking?.enabled && typeof tracking.camera_distance_m === "number"
+                            ? ` · 相机距目标 ${formatDecimal(tracking.camera_distance_m)} m`
+                            : ""}
                     </p>
                     <div className="manual-grid joints">
                         {trackPoint.map((value, index) => (
@@ -246,7 +250,14 @@ function MapTrackingPanel({
             </div>
             <p className="manual-state">将目标固定在地图坐标中，底盘移动时工具 +z 轴持续朝向该点。</p>
             <p className="manual-state">
-                当前：{status?.enabled ? (status.reason ? `暂停 · ${status.reason}` : "指向中") : "未指向"}
+                当前：
+                {status?.reason === "mount_transform_unconfigured"
+                    ? "未配置底盘到机械臂的安装变换"
+                    : status?.enabled
+                      ? status.reason
+                          ? `暂停 · ${status.reason}`
+                          : "指向中"
+                      : "未指向"}
             </p>
             <label className="field">
                 <span>目标坐标系</span>
@@ -275,7 +286,9 @@ function MapTrackingPanel({
             <div className="manual-actions">
                 <button
                     className="button secondary"
-                    disabled={!enabled || !mapPose?.valid || !validPoint}
+                    disabled={
+                        !enabled || !mapPose?.valid || !validPoint || status?.reason === "mount_transform_unconfigured"
+                    }
                     onClick={() => execute("robot", "track_map_target", { frame, point: point.map(Number) })}
                 >
                     指向地图点
