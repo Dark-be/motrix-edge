@@ -167,6 +167,33 @@ def test_component_command_and_read_routes():
     node._release_adapter()
 
 
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/v1/components/observations", {"component": "base", "name": "map_pose"}),
+        ("/v1/components/streams", {"component": "camera/head", "name": "frame", "channel": "color"}),
+    ],
+)
+def test_component_reads_return_unavailable_when_robot_disconnects(path, params):
+    def disconnected(request):
+        raise httpx.ConnectError("[Errno 111] Connection refused", request=request)
+
+    http = httpx.Client(base_url="http://pipeline", transport=httpx.MockTransport(disconnected))
+    adapter = AssemblyAdapter("http://pipeline", MANIFEST, client=AssemblyClient("http://pipeline", client=http))
+    node = EdgeNode({}, command_source=lambda: None)
+    node.initialize()
+    node.adapter = adapter
+    node.lifecycle.transition(NodeState.READY)
+    app = create_app({"identity": {"edge_id": "test", "edge_name": "test", "edge_version": "1"}}, node=node)
+
+    with TestClient(app) as edge:
+        response = edge.get(path, params=params)
+    assert response.status_code == 503
+    assert response.json()["code"] == ErrorCode.UNAVAILABLE
+    assert "Connection refused" in response.json()["detail"]
+    node._release_adapter()
+
+
 def test_capture_capability_uses_existing_edge_capture_methods():
     paths = []
 
@@ -222,3 +249,47 @@ def test_component_commands_allow_vendor_round_trip_time():
         (CMD_COMPONENT_EXECUTE_MANY, 60.0),
         ("robot execute", 5.0),
     ]
+
+
+def test_component_command_preserves_assembly_rejection_detail():
+    def respond(request):
+        if request.url.path == "/v2/commands":
+            return httpx.Response(409, json={"detail": "map tracking requires calibrated T_base_arm"})
+        if request.url.path == "/v2/commands/batch":
+            return httpx.Response(422, json={"detail": "invalid map point"})
+        raise AssertionError(request.url.path)
+
+    http = httpx.Client(base_url="http://pipeline", transport=httpx.MockTransport(respond))
+    manifest = {**MANIFEST, "compositions": [{"name": "track_map_target"}]}
+    adapter = AssemblyAdapter("http://pipeline", manifest, client=AssemblyClient("http://pipeline", client=http))
+    node = EdgeNode({}, command_source=lambda: None)
+    node.initialize()
+    node.adapter = adapter
+    node.lifecycle.transition(NodeState.READY)
+    replies = []
+    node._dispatch(
+        Command(
+            CMD_COMPONENT_EXECUTE,
+            params={
+                "component": "robot",
+                "operation": "track_map_target",
+                "target": {"frame": "map", "point": [1, 2, 3]},
+            },
+            reply_to=replies.append,
+        )
+    )
+    reply = replies.pop()
+    assert reply.code == ErrorCode.CONFLICT
+    assert reply.error == "map tracking requires calibrated T_base_arm"
+
+    node._dispatch(
+        Command(
+            CMD_COMPONENT_EXECUTE_MANY,
+            params={"commands": [{"component": "robot", "operation": "track_map_target", "target": None}]},
+            reply_to=replies.append,
+        )
+    )
+    reply = replies.pop()
+    assert reply.code == ErrorCode.INVALID_ARGUMENT
+    assert reply.error == "invalid map point"
+    node._release_adapter()
