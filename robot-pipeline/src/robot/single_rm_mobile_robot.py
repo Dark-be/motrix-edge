@@ -44,9 +44,13 @@ class SingleRmMobileRobot(BaseRobot):
         base = WaterBaseController("base", devices["base"])
         cameras = {name: RealsenseCameraSensor(name, settings) for name, settings in config.get("sensors", {}).items()}
         sensors: dict[str, Any] = dict(cameras)
+        map_tracking = config.get("map_tracking", {})
+        if not isinstance(map_tracking, dict) or set(map_tracking) - {"T_base_arm"}:
+            raise ValueError("robot.map_tracking only accepts T_base_arm")
         self._map_tracker = MapTargetTracker(
             read_map_pose=self._read_map_pose,
             set_arm_target=self._set_arm_target,
+            base_arm_transform=map_tracking.get("T_base_arm"),
         )
         sensors["map_tracking"] = MapTrackingSensor("map_tracking", self._map_tracker)
 
@@ -70,6 +74,11 @@ class SingleRmMobileRobot(BaseRobot):
                 calibration=calibration,
                 camera_name=camera_name,
             )
+            if calibration.world == "arm_base" and np.allclose(calibration.arm_transform("arm"), np.eye(4)):
+                # This RM arm is mounted sideways: arm-base -X points with gravity.
+                arm.set_tracking_camera_transform(
+                    calibration.flange_camera(camera_name), gravity_down_arm=np.array([-1.0, 0.0, 0.0])
+                )
 
         super().__init__(
             config["name"],
