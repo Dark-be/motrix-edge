@@ -23,7 +23,7 @@
 -   [配置与命令行（config / CLI）](./motrix_edge_config.md)
 -   [HTTP 控制面（server）](./motrix_edge_server.md)
 -   [Edge 级租约（lease）](./motrix_edge_lease.md)
--   [Edge Web Console（前端）](./motrix_edge_web_console.md)
+-   [Edge Console（采集与手动控制）](./motrix_edge_web_console.md)
 -   [robot-pipeline 装配运行时](./robot_pipeline_runtime.md)
 -   [机器人控制器与传感器架构](./robot_assembly.md)
 -   [睿尔曼单臂移动机器人](./single_rm_mobile.md)

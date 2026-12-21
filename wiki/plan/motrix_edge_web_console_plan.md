@@ -1,44 +1,34 @@
-# Edge Web Console（前端）实施计划
-
-> **状态**：**前端源码不在本仓库**（`frontend/` 未入库）——master 已提供本计划依赖的只读契约
-> （health / leases / captures / preview / webrtc，以及 `capture_status`、`POST /v1/uploads/pack`）；
-> TODO 里未勾的实现项属控制台仓库，不代表后端缺接口。
+# Edge Console 0.1 实施计划
 
 ## 摘要
 
-基于 [Edge Web Console（前端）](../design/motrix_edge_web_console.md)：Vite + React + TS +
-Tailwind 的浏览器测试控制台，消费现有 Edge HTTP API（health / leases / captures / preview /
-webrtc）。纯前端、零后端改动。功能完整落地后删除本文档并更新本索引。
-
-> **范围说明**：本计划交付**设计文档与索引登记**（已完成）；前端实现由**控制台仓库**承担——本仓库的
-> `frontend/edge-console/` 只是本机工作副本（未入库），下文 TODO 的路径按该目录书写。所以 TODO 里
-> 未勾的项**不代表后端缺接口**，只表示控制台实现状态不随本仓库跟踪。
+按 [Edge Console 设计](../design/motrix_edge_web_console.md) 实现本仓库 `console/` 的采集与手动操作界面。采集链路尚需真实机器人完成端到端验证。
 
 ## TODO
 
--   [x] `wiki/design/motrix_edge_web_console.md`：设计文档（拓扑 / 布局 / 契约要点）
--   [ ] `frontend/edge-console/`：Vite + React + TS + Tailwind(v4) 工程骨架（package.json /
-        vite.config / tsconfig / index.html / main.tsx / index.css）
--   [ ] `frontend/edge-console/src/api.ts` + `.../types.ts`：API client（`X-Lease-Id` 注入、错误 `{status, detail}` 解析）
-    -   契约类型（health / adapters / leases / captures / preview / webrtc）
--   [ ] Lease 管理：`useLease`（激活 / 续租 / 释放 / 自动续租定时器 / 到期倒计时）
--   [ ] Adapter 信息：`GET /v1/components` 展示当前机器人组件，`GET /v1/health` 展示节点当前绑定的
-        单一 adapter；进入会话不提交 adapter id
--   [ ] 会话控制 + 信号按钮（采集：进入 / 退出 / 采集开始 / 采集结束；推理：进入 / 连接 /
-        推理一步 / 持续推理 / 停止推理 / 录制开始 / 录制结束 / 退出）+ 顶部全局急停，
-        按钮标注底层命令；状态轮询 `GET /v1/captures` + `GET /v1/health`
--   [ ] [#131 控制台适配](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：采集面板先同步非空采集人和任务名，再允许开始录制；推理面板录制前显式同步任务信息。
--   [ ] [#131 控制台适配](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：上传面板按 episode JSON v1 的结构化 `meta` 展示，旧扁平侧车缺失的结构化字段显示为空。
--   [ ] [#131 发布顺序](http://gitlab.mp/motphys-robotics/motrix-loop/motrix-edge/-/issues/131)：控制台适配先于或同步于新版 Edge 服务端发布。
--   [ ] WebRTC 视频：`POST /v1/webrtc/offer` 协商 + `<video>` 播放 + 连接状态
--   [ ] 预览面板：`GET /v1/preview` 的数值字段（qpos / gripper / action / EEF 实测与目标）+ **WebRTC 视频**（图像不内联）——形态见 [Edge Web Console](../design/motrix_edge_web_console.md) 第 1 条
--   [ ] `npm install` + `npm run build`（tsc + vite build）通过
--   [ ] 与运行中的 Edge（`edge.yml` 默认配置，:8000）联调：租约自动续租 + 进入/退出会话 + 视频流
--   [x] 更新 `wiki/design/index.md` / `wiki/plan/index.md` 登记文档
-
-## 后续重构（对齐 edge 接口 + 可用性）
-
--   [x] API/类型对齐：`infer connect`（`POST /v1/infers/connect`，`InferStatus.connected`）、
-        `capture sync`（`POST /v1/captures/sync`，`CapturesStatus.capture_status`）
--   [x] 会话卡片折叠（采集 / 推理可收起；当前会话切换时自动收起另一张）
--   [x] 按钮 / 输入框最小长度（`whitespace-nowrap`），状态值小屏纵向堆叠防覆盖输入框
+-   [x] 从当前 master 创建独立前端分支与工作树。
+-   [x] 建立 Vite + React + TypeScript 页面，沿用 Loop 视觉规格。
+-   [x] 对接身份、租约、采集会话、预检、元信息同步与 episode 控制。
+-   [x] 展示设备、磁盘、观测、视频入口及录制详情。
+-   [x] 构建通过，并连接运行中的 Edge 检查页面只读状态。
+-   [x] 对齐 dev console 的左操作、中观测、右相机布局和按臂观测行。
+-   [x] 将 `capture.yml` 的元信息选项改为可见下拉选择，保留手填并支持刷新。
+-   [x] 将界面收敛为仅采集的 Edge Console，复用 dev 的租约、会话、录制和三栏交互思路，不接入 BFF 或飞书登录。
+-   [x] 支持最多四位手工采集人，以及 `operator` / `task_name` 选项编辑弹窗。
+-   [x] 压缩采集操作布局，将观测、设备和磁盘状态改为列表式展示。
+-   [x] 对齐 Loop 顶栏品牌并保留单标签导航，将租约移到导航下，准备区可折叠，状态紧随录制区。
+-   [x] 将操作结果和连接错误改为自动消失的状态色提示卡，录制区增加遥操作、机器人复位及急停控制。
+-   [x] 准备区仅用三角标折叠；将采集人、任务、选项管理及确认同步放进统一弹窗，主页面仅展示已同步元信息。
+-   [x] 精简本轮详情的逐流计数与上轮结果，并在控制权栏加入实时运行频率浮层；EEF 实测以 `xyzrpy` 标明格式并直接显示分量。
+-   [x] 通过操作电脑托管 Console，并按页面所选地址代理远端 Edge；租约按地址保存。
+-   [x] 手动页按装配式组件清单提供关节、夹爪、相对移动、地图导航和底盘停止操作。
+-   [x] 将租约/频率、实时观测及相机栏提为两页共享布局，切换标签只改变左栏。
+-   [x] 机械臂依据声明的动作操作提供关节、位姿及增量目标输入；装配式观测与相机流在共享栏展示。
+-   [x] 顶栏 Edge 状态打开地址编辑弹窗。
+-   [x] 修复局域网 HTTP 访问时浏览器缺少 `crypto.randomUUID` 导致无法获取控制权与下发命令。
+-   [x] 装配式机器人跳过旧 `/v1/preview` 轮询；关节与位姿读数统一保留三位小数并消除负零跳变。
+-   [x] 其他操作员占用租约时允许从 Console 抢占，撤销旧租约后签发新租约。
+-   [x] Console 页面在后台继续自动续约，并在重新显示时续回仍属本页的过期租约。
+-   [x] 将手动页短距离底盘操作切换到 `move_delta`，并根据最新装配清单显示 RM TCP 增量与目标跟踪。
+-   [x] 在在线单臂移动机器人上验证组件与观测展示、租约状态；动作执行需现场操作员验收。
+-   [ ] 有机器人在线时，验证签发租约、进入/退出会话、同步信息、录制开始/结束/取消与 WebRTC 视频。
