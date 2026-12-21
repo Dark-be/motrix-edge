@@ -14,7 +14,7 @@
 ## 索引
 
 -   [Edge 采集文件上传实施计划](./edge_capture_upload_plan.md)
--   [Edge Web Console（前端）实施计划](./motrix_edge_web_console_plan.md)
+-   [Edge 采集工作台 0.1 实施计划](./motrix_edge_web_console_plan.md)
 -   [ACT 走 Lerobot gRPC AsyncInference + transport 通用化实施计划](./motrix_edge_policy_act_grpc_plan.md)
 -   [robot-pipeline 控制 / 观测双线程实施计划](./robot_pipeline_control_thread_plan.md)
 -   [RTC 过渡策略（权重过渡 / 连续过渡）实施计划](./motrix_edge_rtc_transition_plan.md)
