@@ -16,11 +16,11 @@ RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给
 
 `track_target` 接收 `arm_base` 下的三维目标点 `[x, y, z]`（米），进入持续跟踪模式；再次提交会更新目标，`target: null` 取消跟踪并清空待执行机械臂目标。该操作只读取 `arm_base` 下的目标，不查询底盘 `map_pose`，也不依赖预建地图；目标在世界中固定时，由视觉或上层按基座运动持续更新该相对坐标。跟踪期间收到 `joint_target`、`joint_delta`、`pose_target`、`pose_delta` 或 `tcp_delta` 后，新命令成功后自动退出跟踪；`gripper_target` 不影响跟踪。
 
-跟踪只约束末端工具轴方向和滚转：工具 `+z` 轴指向目标，期望姿态按 `R = Rz(yaw) · Ry(pitch)` 给出（`roll = 0`），`yaw` 和 `pitch` 随目标方向变化；向下目标对应 `pitch > π/2`，主值 RPY 提取可能显示等价分支，`tracking` 状态中的 `desired_rpy` 基于当前实测位姿给出无滚转的 `[0, pitch, yaw]`，用于确认 `roll=0` 与 `yaw/pitch` 方向。工具轴射线以腕心（关节 4/5 交点）为起点，法兰与 TCP 沿该轴伸出，TCP 的 `xyz` 不约束；目标可以超出机械臂的触及范围，只要方向可达。
+跟踪首先让工具 `+z` 轴从腕心（关节 4/5 交点）指向目标，法兰与 TCP 沿该轴伸出，TCP 的 `xyz` 不约束。单 RM 机型有腕部相机标定时，以图像横轴相对重力方向计算画面倾斜，并在保持工具轴指向的前提下调平；相机光轴不作为指向轴。无相机标定时沿用无滚转姿态目标，`desired_rpy` 才有值。目标可以超出机械臂的触及范围，只要方向可达。
 
-控制器使用角速度雅可比做有阻尼最小二乘求解，只约束三轴姿态，保留 3 个自由度用于腕心位置正则、关节限位和连续路径；不以完整 6D 位姿 IK 为目标。每拍对姿态误差和关节目标变化分别限速，沿用 `max_joint_speed_rad_s` 的关节限速，并用活动集处理关节限位；目标过近（小于 5 cm）时保持当前姿态并在状态中报告 `target_too_close`。目标方向接近 TCP `+z` 的正上方或正下方时保持上一拍 `yaw`，避免方位角突变。
+控制器使用角速度雅可比和阻尼最小二乘求解，不以完整 6D 位姿 IK 为目标。有相机标定时，指向是高优先级的两个角度约束，画面水平是其次级约束；关节限位使用活动集处理，关节目标逐拍限速。收敛后保持固定关节目标，不持续执行关节居中或腕心位置正则。目标过近（小于 5 cm）时报告 `target_too_close`；画面竖直导致水平线不可定义时报告 `horizon_undefined` 并仍允许指向；无法继续改善时报告 `tracking_stalled` 并保持当前目标。无相机标定时使用原有无滚转求解，目标方向接近正上或正下时保持上一拍 `yaw`。
 
-`tracking` 观测返回 `enabled`、`frame`、`target`、`desired_rpy`、`target_distance_m`、`pointing_error_rad`、`orientation_error_rad`、`converged` 和 `reason`。`target_distance_m` 是腕心到目标的距离，用于判断方向是否稳定，不是 TCP 到目标的距离；`pointing_error_rad` 是实测工具 `+z` 与腕心到目标方向的夹角，`orientation_error_rad` 是实测姿态到无滚转目标姿态的完整转角；`converged` 在完整误差不超过 0.02 rad 时为真。
+`tracking` 观测返回 `enabled`、`frame`、`aim_frame: "tool"`、`target`、`desired_rpy`、`target_distance_m`、`pointing_error_rad`、`horizon_error_rad`、`orientation_error_rad`、`converged` 和 `reason`。`target_distance_m` 是腕心到目标的距离；`pointing_error_rad` 是实测工具 `+z` 与目标方向的夹角。有相机标定时 `horizon_error_rad` 是画面倾斜角，`orientation_error_rad` 是它与指向误差的合成值，两者均不超过 0.02 rad 才算收敛；无相机标定时 `horizon_error_rad` 为 `null`，`orientation_error_rad` 是到无滚转姿态的完整转角。
 
 ### 地图目标跟踪
 
@@ -35,7 +35,7 @@ p_arm = Rz(-theta) @ (p_map - [x, y, 0])
 
 机器人进程用后台线程按 10 Hz 读取并缓存 `base.map_pose`，避免在 30 Hz 控制拍里同步调用厂家接口。缓存的 `map_pose` 超过 1 s 未更新、定位无效、或 `current_floor` 与锚定时不一致时，不更新机械臂目标；`map_tracking.status` 分别报告 `map_pose_stale`、`map_pose_unavailable`、`map_pose_invalid` 或 `floor_changed`。地图目标只对当前地图有效，切换地图后需要重新锚定。
 
-`robot.track_map_target` 与 `base.navigate_to_pose` 并行运行。跟踪期间收到 `arm` 的 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`tcp_delta` 或 `track_target` 时，先取消地图跟踪再执行新的机械臂命令；`gripper_target` 不影响地图跟踪；`robot reset` 和机器人软停会取消地图跟踪。机械臂侧仍通过 `arm.tracking` 报告无滚转指向状态；`map_tracking.status` 报告地图锚点、最近换算的 `arm_base` 目标、缓存的 `map_pose`、缓存年龄和转换原因。
+`robot.track_map_target` 与 `base.navigate_to_pose` 并行运行。跟踪期间收到 `arm` 的 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`tcp_delta` 或 `track_target` 时，先取消地图跟踪再执行新的机械臂命令；`gripper_target` 不影响地图跟踪；`robot reset` 和机器人软停会取消地图跟踪。机械臂侧仍通过 `arm.tracking` 报告工具轴指向与画面水平状态；`map_tracking.status` 报告地图锚点、最近换算的 `arm_base` 目标、缓存的 `map_pose`、缓存年龄和转换原因。
 
 ## Piper 机械臂
 

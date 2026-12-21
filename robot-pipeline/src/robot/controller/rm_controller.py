@@ -39,6 +39,7 @@ from robot.kinematics.transforms import (
 
 from .controller import Controller
 from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
+from .rm_tool_camera_tracking import camera_tracking_metrics, camera_tracking_step
 from .rm_tracking import TRACK_CONVERGED_RAD, tracking_metrics, tracking_step, wrist_center
 
 
@@ -109,6 +110,32 @@ class RmController(Controller):
         self._tracking_target: np.ndarray | None = None
         self._tracking_ref_wrist: np.ndarray | None = None
         self._tracking_yaw: float | None = None
+        self._tracking_camera_transform: np.ndarray | None = None
+        self._tracking_gravity_down_arm = np.array([0.0, 0.0, -1.0])
+        self._tracking_reason: str | None = None
+
+    def set_tracking_camera_transform(
+        self, transform: np.ndarray, *, gravity_down_arm: np.ndarray | None = None
+    ) -> None:
+        """Use wrist-camera calibration for image leveling while aiming the tool shaft."""
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+            raise ValueError("tracking camera transform must be a finite 4x4 matrix")
+        rotation = matrix[:3, :3]
+        if (
+            not np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6)
+            or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-3)
+            or not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-3)
+        ):
+            raise ValueError("tracking camera transform has an invalid rotation")
+        gravity = None
+        if gravity_down_arm is not None:
+            gravity = np.asarray(gravity_down_arm, dtype=np.float64).reshape(-1)
+            if gravity.shape != (3,) or not np.all(np.isfinite(gravity)) or np.linalg.norm(gravity) < 1e-9:
+                raise ValueError("tracking gravity_down_arm must contain three finite nonzero values")
+        self._tracking_camera_transform = matrix.copy()
+        if gravity is not None:
+            self._tracking_gravity_down_arm = gravity / np.linalg.norm(gravity)
 
     @staticmethod
     def _vector(value: Any, label: str) -> np.ndarray:
@@ -138,6 +165,7 @@ class RmController(Controller):
         self._tracking_target = None
         self._tracking_ref_wrist = None
         self._tracking_yaw = None
+        self._tracking_reason = None
 
     def connect(self) -> None:
         self.arm.connect()
@@ -188,31 +216,57 @@ class RmController(Controller):
                 return {
                     "enabled": False,
                     "frame": "arm_base",
+                    "aim_frame": "tool",
                     "target": None,
                     "desired_rpy": None,
                     "target_distance_m": None,
+                    "camera_distance_m": None,
                     "pointing_error_rad": None,
+                    "horizon_error_rad": None,
                     "orientation_error_rad": None,
                     "converged": False,
                     "reason": None,
                 }
-            metrics = tracking_metrics(
-                self.kinematics,
-                self.read("joint"),
-                self._tracking_target,
-                previous_yaw=self._tracking_yaw,
-            )
-            orientation_error = metrics.orientation_error_rad
+            if self._tracking_camera_transform is None:
+                metrics = tracking_metrics(
+                    self.kinematics, self.read("joint"), self._tracking_target, previous_yaw=self._tracking_yaw
+                )
+                horizon_error = None
+                camera_distance = None
+                desired_rpy = None if metrics.desired_rpy is None else metrics.desired_rpy.tolist()
+                orientation_error = metrics.orientation_error_rad
+                converged = orientation_error is not None and orientation_error <= TRACK_CONVERGED_RAD
+            else:
+                metrics = camera_tracking_metrics(
+                    self.kinematics,
+                    self.read("joint"),
+                    self._tracking_target,
+                    self._tracking_camera_transform,
+                    gravity_down_arm=self._tracking_gravity_down_arm,
+                )
+                horizon_error = metrics.horizon_error_rad
+                camera_distance = metrics.camera_distance_m
+                desired_rpy = None
+                orientation_error = metrics.orientation_error_rad
+                converged = (
+                    metrics.pointing_error_rad is not None
+                    and metrics.pointing_error_rad <= TRACK_CONVERGED_RAD
+                    and horizon_error is not None
+                    and abs(horizon_error) <= TRACK_CONVERGED_RAD
+                )
             return {
                 "enabled": True,
                 "frame": "arm_base",
+                "aim_frame": "tool",
                 "target": self._tracking_target.tolist(),
-                "desired_rpy": None if metrics.desired_rpy is None else metrics.desired_rpy.tolist(),
+                "desired_rpy": desired_rpy,
                 "target_distance_m": metrics.target_distance_m,
+                "camera_distance_m": camera_distance,
                 "pointing_error_rad": metrics.pointing_error_rad,
+                "horizon_error_rad": horizon_error,
                 "orientation_error_rad": orientation_error,
-                "converged": bool(orientation_error is not None and orientation_error <= TRACK_CONVERGED_RAD),
-                "reason": metrics.reason,
+                "converged": bool(converged),
+                "reason": metrics.reason or self._tracking_reason,
             }
         raise ValueError(f"unknown observation {observation!r}")
 
@@ -268,6 +322,7 @@ class RmController(Controller):
                     self._tracking_ref_wrist = None
                     self._tracking_yaw = None
             self._tracking_target = point
+            self._tracking_reason = None
             return {"state": "accepted"}
         if operation == "gripper_target":
             if type(target) not in (int, float) or not math.isfinite(target) or not 0 <= target <= 1:
@@ -313,16 +368,29 @@ class RmController(Controller):
             seed = self._commanded_joint
         else:
             seed = self.read("joint")
-        step = tracking_step(
-            self.kinematics,
-            seed,
-            self._tracking_target,
-            wrist_ref=self._tracking_ref_wrist,
-            previous_yaw=self._tracking_yaw,
-            max_joint_speed_rad_s=self.max_joint_speed_rad_s,
-            dt=dt,
-        )
-        self._tracking_yaw = step.yaw
+        if self._tracking_camera_transform is None:
+            step = tracking_step(
+                self.kinematics,
+                seed,
+                self._tracking_target,
+                wrist_ref=self._tracking_ref_wrist,
+                previous_yaw=self._tracking_yaw,
+                max_joint_speed_rad_s=self.max_joint_speed_rad_s,
+                dt=dt,
+            )
+            self._tracking_yaw = step.yaw
+        else:
+            step = camera_tracking_step(
+                self.kinematics,
+                seed,
+                self._tracking_target,
+                self._tracking_camera_transform,
+                wrist_ref=self._tracking_ref_wrist,
+                max_joint_speed_rad_s=self.max_joint_speed_rad_s,
+                dt=dt,
+                gravity_down_arm=self._tracking_gravity_down_arm,
+            )
+        self._tracking_reason = step.reason
         if step.wrist_ref is not None:
             self._tracking_ref_wrist = step.wrist_ref
         if step.reason is None:
@@ -338,7 +406,8 @@ class RmController(Controller):
                 -self.max_joint_speed_rad_s * dt,
                 self.max_joint_speed_rad_s * dt,
             )
-            self.arm.send_json(build_movej_canfd(candidate))
+            if self._commanded_joint is None or not np.allclose(candidate, self._commanded_joint, atol=1e-6, rtol=0):
+                self.arm.send_json(build_movej_canfd(candidate))
             self._commanded_joint = candidate
         if self._target_gripper is not None:
             frame = build_gripper_position(self._target_gripper)

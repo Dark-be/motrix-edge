@@ -15,9 +15,8 @@
 """Map-anchored target tracking for the single RM mobile robot.
 
 The target is stored in the WATER map frame. The arm consumes an ``arm_base`` point; this layer
-converts between the two with the base map pose ``(x, y, theta)`` and the first-version mounting
-assumption ``T_base_arm = I``. The map z origin coincides with the arm-base z origin and is
-preserved by the conversion.
+converts between the two with the base map pose ``(x, y, theta)`` and a calibrated
+``T_base_arm`` mounting transform.
 
 The map pose is read by a background poller so the 30 Hz arm control loop never performs a
 synchronous chassis API call. The tracker is intended for the current map; it checks the current
@@ -69,24 +68,43 @@ def map_pose_floor(state: Mapping[str, Any] | None) -> str | None:
     return str(floor).strip()
 
 
-def arm_point_to_map(point_arm: Any, map_pose: Mapping[str, Any]) -> np.ndarray:
-    """Convert an ``arm_base`` point to the map frame with ``T_base_arm = I``."""
-    point = _point3(point_arm, "arm_base point")
+def _base_arm_transform(value: Any) -> np.ndarray:
+    matrix = np.asarray(value, dtype=np.float64)
+    if matrix.shape == (16,):
+        matrix = matrix.reshape(4, 4)
+    if (
+        matrix.shape != (4, 4)
+        or not np.all(np.isfinite(matrix))
+        or not np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6)
+        or not np.allclose(matrix[:3, :3].T @ matrix[:3, :3], np.eye(3), atol=1e-3)
+        or not np.isclose(np.linalg.det(matrix[:3, :3]), 1.0, atol=1e-3)
+    ):
+        raise ValueError("T_base_arm must be a finite rigid 4x4 transform")
+    return matrix.copy()
+
+
+def _map_arm_transform(map_pose: Mapping[str, Any], base_arm_transform: np.ndarray) -> np.ndarray:
     x, y, theta = map_pose_xytheta(map_pose)
     c, s = math.cos(theta), math.sin(theta)
-    return np.array(
-        [x + c * point[0] - s * point[1], y + s * point[0] + c * point[1], point[2]],
+    map_base = np.array(
+        [[c, -s, 0.0, x], [s, c, 0.0, y], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
         dtype=np.float64,
     )
+    return map_base @ base_arm_transform
 
 
-def map_point_to_arm(point_map: Any, map_pose: Mapping[str, Any]) -> np.ndarray:
-    """Convert a map point to ``arm_base`` with ``T_base_arm = I``."""
+def arm_point_to_map(point_arm: Any, map_pose: Mapping[str, Any], base_arm_transform: Any) -> np.ndarray:
+    """Convert an ``arm_base`` point to the map frame using the arm mounting transform."""
+    point = _point3(point_arm, "arm_base point")
+    transform = _map_arm_transform(map_pose, _base_arm_transform(base_arm_transform))
+    return transform[:3, :3] @ point + transform[:3, 3]
+
+
+def map_point_to_arm(point_map: Any, map_pose: Mapping[str, Any], base_arm_transform: Any) -> np.ndarray:
+    """Convert a map point to ``arm_base`` using the arm mounting transform."""
     point = _point3(point_map, "map point")
-    x, y, theta = map_pose_xytheta(map_pose)
-    c, s = math.cos(theta), math.sin(theta)
-    dx, dy = point[0] - x, point[1] - y
-    return np.array([c * dx + s * dy, -s * dx + c * dy, point[2]], dtype=np.float64)
+    transform = _map_arm_transform(map_pose, _base_arm_transform(base_arm_transform))
+    return transform[:3, :3].T @ (point - transform[:3, 3])
 
 
 class MapTargetTracker:
@@ -97,6 +115,7 @@ class MapTargetTracker:
         *,
         read_map_pose: Callable[[], dict[str, Any]],
         set_arm_target: Callable[[np.ndarray | None], None],
+        base_arm_transform: Any = None,
         poll_hz: float | None = MAP_POSE_POLL_HZ,
         max_age_s: float = MAP_POSE_MAX_AGE_S,
         clock: Callable[[], float] = time.monotonic,
@@ -109,6 +128,7 @@ class MapTargetTracker:
             raise ValueError("max_age_s must be positive and finite")
         self._read_map_pose = read_map_pose
         self._set_arm_target = set_arm_target
+        self._base_arm_transform = None if base_arm_transform is None else _base_arm_transform(base_arm_transform)
         self._poll_interval = None if poll_hz is None else 1.0 / float(poll_hz)
         self._max_age_s = float(max_age_s)
         self._clock = clock
@@ -139,17 +159,19 @@ class MapTargetTracker:
         if target is None:
             self.cancel(clear_arm=True)
             return {"state": "accepted"}
+        if self._base_arm_transform is None:
+            raise RuntimeError("map tracking requires calibrated T_base_arm")
         frame, point = _parse_target(target)
         try:
             state = self.refresh_pose()
         except Exception as exc:  # noqa: BLE001 - report the chassis failure as an actionable rejection
             raise RuntimeError(f"map pose unavailable: {exc}") from exc
         if frame == "arm_base":
-            point_map = arm_point_to_map(point, state)
+            point_map = arm_point_to_map(point, state, self._base_arm_transform)
             point_arm = point.copy()
         else:
             point_map = point.copy()
-            point_arm = map_point_to_arm(point_map, state)
+            point_arm = map_point_to_arm(point_map, state, self._base_arm_transform)
         with self._lock:
             self._target_map = point_map
             self._last_target_arm = point_arm
@@ -179,7 +201,7 @@ class MapTargetTracker:
                 self._last_reason = reason
                 return
             target_map = self._target_map.copy()
-        point_arm = map_point_to_arm(target_map, state)
+        point_arm = map_point_to_arm(target_map, state, self._base_arm_transform)
         self._set_arm_target(point_arm)
         with self._lock:
             self._last_target_arm = point_arm
@@ -197,7 +219,7 @@ class MapTargetTracker:
                     "map_pose": None,
                     "map_pose_age_s": None,
                     "map_pose_valid": False,
-                    "reason": None,
+                    "reason": "mount_transform_unconfigured" if self._base_arm_transform is None else None,
                     "map_pose_error": None,
                 }
             now = self._clock()

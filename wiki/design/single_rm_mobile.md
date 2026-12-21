@@ -8,7 +8,7 @@
 
 -   机械臂可读取 UDP 实测关节、下发限速关节目标及夹爪目标；以 TCP 为默认位姿点，在臂基座系把 TCP 目标还原为法兰目标并求解 IK。
 -   底盘可读取 WATER 地图位姿、地图信息、导航状态，并提交地图目标、短距离相对移动或取消运动。
--   两者可以分别操作，也可以通过批量命令依次提交；机型不添加尚未实现的臂底盘协调算法。
+-   两者可以分别操作；地图目标跟踪按底盘实时位姿和安装外参更新机械臂指向。
 -   现场只需在机型配置或机器档案中填写连接值，不把现场地址写入源码。
 
 ## 装配与契约
@@ -17,7 +17,7 @@
 
 `arm` 接收 `joint_target`、`joint_delta`、`gripper_target`、`pose_target`、`pose_delta`、`tcp_delta`、`track_target`；读取 `joint`、`gripper`、`pose`、`control`、`tracking`。关节目标以弧度为单位，速度限制属于机械臂控制器。`pose` 观测、`pose_target` 绝对目标和 `pose_delta` 的位姿点均为 TCP，TCP 与法兰之间是 `controllers.arm.tcp_offset_m` 给出的纯平移；`tcp_delta` 在当前 TCP 系下合成刚体增量，用于前进、平移和转向。`track_target` 持续把工具轴对准 `arm_base` 下的给定坐标，底盘导航与相对移动仍在独立控制器上并行运行。语义见 [robot-pipeline 动作空间](./robot_pipeline_action_spaces.md)。`base` 接收 `navigate_to_pose`、`move_delta` 和 `stop`，读取 `map_pose`、`maps`、`current_map`、`navigation_status`、`move_delta_status`。长距离地图导航使用 `navigate_to_pose`，短距离搜索和对准使用 `move_delta`，后者不调用 `/api/move` 并依赖当前 `map_pose` 做闭环反馈。`navigation_status` 和 `move_delta_status` 分别报告两类运动的状态；`stop` 统一取消并发送零速。导航目标按地图的 `map_id`、`floor`、`x`、`y`、`yaw`、`timeout_s` 传入，相对移动目标按 `forward_m`、`left_m`、`turn_rad` 传入。
 
-机型级 `robot.track_map_target` 把目标锚定在 map 坐标系，并按最新 `base.map_pose` 在每个控制拍换算为 `arm_base` 点后更新 `arm.track_target`。输入支持 `{"frame": "arm_base", "point": [...]}`（先由深度相机相对点锚定到 map）和 `{"frame": "map", "point": [...]}`（直接使用地图点）；`target: null` 取消。第一版约定 `T_base_arm = I`、平面底盘 `x/y/theta`，map 与 `arm_base` 的 z 重合。机器人进程用 10 Hz 后台缓存读取 `map_pose`，缓存过期、定位无效或楼层变化时保持机械臂目标并记录原因；`map_tracking.status` 提供地图位姿、当前相对目标、缓存年龄和原因。手动机械臂目标命令会先退出地图跟踪，底盘导航与夹爪命令不影响地图跟踪。
+机型级 `robot.track_map_target` 把目标锚定在 map 坐标系，并按最新 `base.map_pose` 和机型配置的 `robot.map_tracking.T_base_arm` 在每个控制拍换算为 `arm_base` 点后更新 `arm.track_target`。输入支持 `{"frame": "arm_base", "point": [...]}`（先锚定到 map）和 `{"frame": "map", "point": [...]}`（直接使用地图点）；`target: null` 取消。`T_base_arm` 是由底盘坐标系到臂基座坐标系的 4×4 刚体变换，可用 16 个行优先数或 4×4 数组填写；侧装机械臂必须标定完整的旋转与原点偏移，不能使用单位阵。未配置外参时拒绝地图跟踪，并在 `map_tracking.status` 报告 `mount_transform_unconfigured`。机器人进程用 10 Hz 后台缓存读取 `map_pose`，缓存过期、定位无效或楼层变化时保持机械臂目标并记录原因；`map_tracking.status` 提供地图位姿、当前相对目标、缓存年龄和原因。手动机械臂目标命令会先退出地图跟踪，底盘导航与夹爪命令不影响地图跟踪。
 
 相机通过 `frame/color`、`frame/depth` 流提供，深度配置可选择对齐彩色图。无相机时仍能启动臂和底盘。机器人不定义录制映射，导航不生成 episode。
 
@@ -39,10 +39,10 @@ T_arm_cam = T_arm_flange(q) @ T_flange_cam
 
 `track_target` 的目标始终是 `arm_base` 下的相对坐标，不读取 `map_pose`，也不要求地图或 `T_map_arm_base`。跟踪模式与底盘导航、底盘相对移动互不阻塞：机械臂在控制拍中持续根据目标方向调整工具姿态，底盘可以同时执行地图导航或 `move_delta`；目标在世界中固定时，由视觉、上层或 `robot.track_map_target` 按底盘运动更新 `arm_base` 下的目标点。再次提交 `track_target` 会更新目标，`target: null` 取消跟踪并清空待执行机械臂目标；其他机械臂运动命令成功后自动退出跟踪，夹爪命令不影响跟踪。
 
-跟踪只约束工具 `+z` 轴指向目标以及 `roll = 0`，TCP 的 `xyz` 不约束。控制器在角速度雅可比上做姿态求解，并用腕心位置正则、关节限位和逐拍限速保证运动连续；目标可以超出臂展，只要方向可达。`tracking` 观测返回目标、`desired_rpy`、指向误差、完整姿态误差和收敛状态，详细契约见 [动作空间](./robot_pipeline_action_spaces.md)。
+跟踪以工具 `+z` 轴从腕心指向目标为首要约束，TCP 的 `xyz` 不约束。机型配置了 `scene` 和腕部相机外参时，在指向任务的零空间中调平相机画面；没有相机标定时使用无滚转姿态目标。控制器遵守关节限位和逐拍限速，误差收敛后保持目标而不持续优化其他姿态；目标可以超出臂展，只要方向可达。`tracking` 观测返回目标、指向误差、画面倾斜误差和收敛状态，详细契约见 [动作空间](./robot_pipeline_action_spaces.md)。
 
 ## 控制与现场验收
 
 RM TCP 下发 `movej_canfd` 逐拍关节目标，UDP 接收实测状态；夹爪走 `set_gripper_position`。机械臂配置的 `tcp_offset_m` 必须给出三个有限数，缺省或非法值在启动时报错；控制器连接时等待 TCP 心跳和 UDP 新鲜关节帧，不把仅端口可达当作就绪。软停清除待发送机械臂目标，停止底盘相对移动并请求取消底盘导航；已发出的机械臂透传帧不能撤回。
 
-启动前确认 RM 控制器的 UDP 推送地址为 Edge 主机，且没有另一控制栈同时下发运动指令。随包模型是标准 RM65 的 144 mm 腕部版本，位姿 IK 使用前需核对真机型号。先分别验证机械臂观测、地图位姿和导航状态，再用小幅关节目标及已知空旷地图点测试运动。`move_delta` 的现场验收应先使用 0.05 至 0.1 m 的小步长确认方向、停止距离和车轮死区，再用于搜索与抓取对准。地图坐标与机械臂基座坐标尚未标定，不应跨坐标系生成抓取目标。实际导航、停车、夹爪和位姿精度须在真机确认。
+启动前确认 RM 控制器的 UDP 推送地址为 Edge 主机，且没有另一控制栈同时下发运动指令。随包模型是标准 RM65 的 144 mm 腕部版本，位姿 IK 使用前需核对真机型号。先分别验证机械臂观测、地图位姿和导航状态，再用小幅关节目标及已知空旷地图点测试运动。`move_delta` 的现场验收应先使用 0.05 至 0.1 m 的小步长确认方向、停止距离和车轮死区，再用于搜索与抓取对准。须实测 `T_base_arm` 后才能启用地图目标跟踪；实际导航、停车、夹爪和位姿精度仍须在真机确认。

@@ -146,6 +146,8 @@ def tracking_step(
     rpy, yaw = roll_free_rpy(unit, previous_yaw)
     orientation_vector = _orientation_error_vector(pose, rpy)
     orientation_error = float(np.linalg.norm(orientation_vector))
+    if orientation_error <= TRACK_CONVERGED_RAD:
+        return TrackingStep(q, yaw, center.copy(), None, orientation_error)
 
     z_angle = math.acos(float(np.clip(np.dot(tool_axis, unit), -1.0, 1.0)))
     if z_angle > TRACK_Z_ALIGN_PRIORITY_RAD:

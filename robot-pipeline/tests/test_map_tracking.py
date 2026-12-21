@@ -90,10 +90,44 @@ INITIAL_JOINT = np.array([0.0, -1.5708, 0.0, 0.0, 0.0, 0.0])
 def test_map_point_conversion_round_trip_preserves_z_and_floor_label():
     state = _map_pose(1.0, 2.0, math.pi / 2, floor=1)
     point_arm = np.array([0.5, 0.2, 0.3])
-    point_map = arm_point_to_map(point_arm, state)
+    point_map = arm_point_to_map(point_arm, state, np.eye(4))
     assert np.allclose(point_map, [0.8, 2.5, 0.3])
-    assert np.allclose(map_point_to_arm(point_map, state), point_arm)
+    assert np.allclose(map_point_to_arm(point_map, state, np.eye(4)), point_arm)
     assert map_pose_floor(state) == "1"
+
+
+def test_side_mount_conversion_uses_rotation_and_offset_when_base_turns():
+    base_arm = np.array([[0.0, 1.0, 0.0, 0.25], [0.0, 0.0, 1.0, -0.1], [1.0, 0.0, 0.0, 0.7], [0.0, 0.0, 0.0, 1.0]])
+    # Arm -X is gravity down, but the full mounting rotation and offset still matter.
+    arm_point = np.array([1.0, 0.0, 0.0])
+    turned = _map_pose(0.0, 0.0, math.pi / 2)
+    map_point = arm_point_to_map(arm_point, turned, base_arm)
+    assert np.allclose(map_point, [0.1, 0.25, 1.7])
+    assert np.allclose(map_point_to_arm(map_point, turned, base_arm), arm_point)
+    assert not np.allclose(map_point_to_arm(map_point, _map_pose(0.0, 0.0, 0.0), base_arm), arm_point)
+    pose = {"value": _map_pose(0.0, 0.0, 0.0)}
+    targets = []
+    tracker = MapTargetTracker(
+        read_map_pose=lambda: pose["value"],
+        set_arm_target=lambda point: targets.append(point.copy()),
+        base_arm_transform=base_arm,
+        poll_hz=None,
+    )
+    tracker.execute({"frame": "arm_base", "point": arm_point.tolist()})
+    pose["value"] = turned
+    tracker.refresh_pose()
+    tracker.tick()
+    assert not np.allclose(targets[-1], arm_point)
+    assert np.allclose(
+        targets[-1], map_point_to_arm(arm_point_to_map(arm_point, _map_pose(0, 0, 0), base_arm), turned, base_arm)
+    )
+
+
+def test_map_tracking_requires_mount_calibration():
+    tracker = MapTargetTracker(read_map_pose=lambda: _map_pose(), set_arm_target=lambda point: None, poll_hz=None)
+    assert tracker.status()["reason"] == "mount_transform_unconfigured"
+    with pytest.raises(RuntimeError, match="calibrated T_base_arm"):
+        tracker.execute({"frame": "map", "point": [1.0, 2.0, 0.3]})
 
 
 @pytest.mark.parametrize(
@@ -117,6 +151,7 @@ def test_tracker_anchors_updates_and_cancels():
     tracker = MapTargetTracker(
         read_map_pose=lambda: pose["value"],
         set_arm_target=lambda point: targets.append(None if point is None else point.copy()),
+        base_arm_transform=np.eye(4),
         poll_hz=None,
         max_age_s=1.0,
         clock=lambda: now[0],
@@ -152,6 +187,7 @@ def test_tracker_holds_on_floor_change_and_stale_pose():
     tracker = MapTargetTracker(
         read_map_pose=lambda: pose["value"],
         set_arm_target=lambda point: targets.append(point),
+        base_arm_transform=np.eye(4),
         poll_hz=None,
         max_age_s=1.0,
         clock=lambda: now[0],
@@ -182,6 +218,7 @@ def test_tracker_rejects_bad_payload_and_invalid_pose():
     tracker = MapTargetTracker(
         read_map_pose=lambda: _map_pose(valid=False),
         set_arm_target=lambda point: None,
+        base_arm_transform=np.eye(4),
         poll_hz=None,
     )
     with pytest.raises(RuntimeError, match="map pose unavailable"):
@@ -201,6 +238,7 @@ def test_tracker_background_poller_refreshes_cached_pose():
     tracker = MapTargetTracker(
         read_map_pose=lambda: pose["value"],
         set_arm_target=lambda point: None,
+        base_arm_transform=np.eye(4),
         poll_hz=100.0,
         max_age_s=1.0,
     )
@@ -225,6 +263,7 @@ def test_single_rm_mobile_track_map_target_updates_arm_and_yields_to_manual_cont
             "arm": RM_CONFIG,
             "base": {"driver": "water", "host": "192.0.2.11", "port": 31001},
         },
+        "map_tracking": {"T_base_arm": np.eye(4).tolist()},
     }
     robot = SingleRmMobileRobot(config)
     arm = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(INITIAL_JOINT))
