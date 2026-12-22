@@ -1142,6 +1142,19 @@ export default function App() {
         void act(label, async () => verifyCommand(await command(capability, localLease, params)), `${label}命令已发送`);
     }
 
+    function resetNode() {
+        void act(
+            "Edge 节点复位",
+            async () => {
+                const result = await command("node/reset", localLease);
+                if (result.status !== "accepted" && result.status !== "ok") {
+                    throw new Error(result.error || `命令状态：${result.status}`);
+                }
+            },
+            "节点复位已受理，等待重新连接机器人"
+        );
+    }
+
     function emergencyStop() {
         if (!ownsLease) return;
         void command("robot/estop", localLease)
@@ -1253,6 +1266,17 @@ export default function App() {
                     </div>
                     <div className="lease-actions">
                         <RatesMenu adapter={online ? (status?.adapter ?? null) : null} />
+                        {status?.node_state === "error" && (
+                            <button
+                                className="button secondary"
+                                type="button"
+                                disabled={!ownsLease || Boolean(busy)}
+                                onClick={resetNode}
+                                title={!ownsLease ? "须先获取控制权" : "恢复 Edge 节点并重新探测机器人"}
+                            >
+                                节点复位
+                            </button>
+                        )}
                         {ownsLease ? (
                             <button
                                 className="button subtle"
