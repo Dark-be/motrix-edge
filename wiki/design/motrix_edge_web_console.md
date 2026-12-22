@@ -19,6 +19,7 @@ Edge Console 是 Motrix Edge 的浏览器工作台。源码位于本仓库 `cons
 3. 节点 `node_state=active`、采集会话 `state=ready`，且 `GET /v1/captures/precheck` 报告就绪、元信息已同步后，向 `POST /v1/commands` 提交 `capture/episode/start`。`end` 保存，`cancel` 丢弃当前轮。按钮按 `capture_status.running` 互锁，回执不当作运行位；同一时间只允许一个操作提交。
 4. 停止录制后可退出会话；退出后可撤销租约。页面不在卸载时自动撤销控制权，以免刷新页面中断操作。
 5. 持有有效租约时，可在录制区通过 `robot/teleop` 的 `enabled` 参数切换遥操作；可使用 `robot/reset` 复位机器人；急停使用 `robot/estop`，即使其他普通操作正在进行也保持可点，接受 `accepted` 回执。开关状态来自适配器快照，不把命令回执当作当前状态。
+6. Edge 节点进入 ERROR 后，控制权栏显示“节点复位”。持有有效租约时发送 `node/reset`，接受 `accepted` 回执并等待节点重新探测机器人；此操作与录制区的机器人复位不同。
 
 ## 状态与显示
 
