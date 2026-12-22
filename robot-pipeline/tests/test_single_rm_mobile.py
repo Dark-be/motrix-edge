@@ -161,6 +161,7 @@ def test_rm65_pose_round_trip_and_mobile_composition():
     )
     manifest = robot.manifest()
     assert set(manifest["components"]) == {"arm", "base", "map_tracking"}
+    assert {operation["name"] for operation in manifest["components"]["arm"]["operations"]} >= {"plan_grasp"}
     assert manifest["compositions"] == [{"name": "track_map_target"}]
     assert manifest["components"]["map_tracking"]["observations"] == [{"name": "status"}]
     assert {item["name"] for item in manifest["components"]["arm"]["operations"]} >= {
