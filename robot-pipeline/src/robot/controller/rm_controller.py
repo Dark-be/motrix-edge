@@ -38,6 +38,7 @@ from robot.kinematics.transforms import (
 )
 
 from .controller import Controller
+from .rm_grasp_planning import plan_rm_grasp
 from .rm_protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
 from .rm_tool_camera_tracking import camera_tracking_metrics, camera_tracking_step
 from .rm_tracking import TRACK_CONVERGED_RAD, tracking_metrics, tracking_step, wrist_center
@@ -54,6 +55,7 @@ class RmController(Controller):
         "pose_delta",
         "tcp_delta",
         "track_target",
+        "plan_grasp",
     )
     OBSERVATIONS = ("joint", "gripper", "pose", "control", "tracking")
     FRAMES = {"pose": "arm_base", "tracking": "arm_base"}
@@ -295,12 +297,30 @@ class RmController(Controller):
         return flange_pose7
 
     def _solve_ik(self, target_pose7: np.ndarray, seed: np.ndarray) -> np.ndarray:
-        result = solve_ik(self.kinematics, target_pose7, seed, **self.ik_config)
+        fallback_seeds = tuple(
+            candidate
+            for candidate in (self.init_joint, self.kinematics.joint_limits.mean(axis=1))
+            if candidate is not None and not np.allclose(candidate, seed, atol=1e-6)
+        )
+        result = solve_ik(self.kinematics, target_pose7, seed, fallback_seeds=fallback_seeds, **self.ik_config)
         if not result.ok or result.q is None:
             raise ValueError(f"RM IK failed: {result.describe()}")
         return self._vector(result.q, "IK result")
 
-    def execute(self, operation: str, target: Any) -> dict[str, str]:
+    def execute(self, operation: str, target: Any) -> dict[str, Any]:
+        if operation == "plan_grasp":
+            if self._tracking_camera_transform is None:
+                raise ValueError("plan_grasp requires calibrated wrist camera")
+            return plan_rm_grasp(
+                self.kinematics,
+                target,
+                self.read("joint"),
+                self._tcp_offset,
+                self._tracking_camera_transform,
+                self._tracking_gravity_down_arm,
+                ik_config=self.ik_config,
+                initial_joint=self.init_joint,
+            )
         if operation == "track_target":
             if target is None:
                 self.stop()

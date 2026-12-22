@@ -16,6 +16,8 @@ RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给
 
 `track_target` 接收 `arm_base` 下的三维目标点 `[x, y, z]`（米），进入持续跟踪模式；再次提交会更新目标，`target: null` 取消跟踪并清空待执行机械臂目标。该操作只读取 `arm_base` 下的目标，不查询底盘 `map_pose`，也不依赖预建地图；目标在世界中固定时，由视觉或上层按基座运动持续更新该相对坐标。跟踪期间收到 `joint_target`、`joint_delta`、`pose_target`、`pose_delta` 或 `tcp_delta` 后，新命令成功后自动退出跟踪；`gripper_target` 不影响跟踪。
 
+`plan_grasp` 是不下发运动的抓取姿态规划操作，输入 `{"point": [x,y,z], "approach": [x,y,z], "cone_angle_rad": 0.25, "pregrasp_offset_m": 0.08}`。`point` 是 `arm_base` 中的 TCP 抓取位置，`approach` 是工具 `+z` 轴朝物体的期望方向；后两个字段可省略。规划器固定抓取 XYZ，在接近锥内搜索工具方向，用标定相机的图像轴和重力方向约束画面水平，再对抓取及预抓取位姿做多起点 IK，并按关节行程、限位余量和奇异性排序。返回 `state: feasible/unreachable`、最多三个候选的 `joint`、`pregrasp_joint`、TCP 位姿、误差及分数。无相机标定时拒绝规划；规划不改变当前机械臂目标和地图跟踪。候选仅验证端点 IK 和关节限位，`collision_checked`、`path_checked` 均为 `false`；执行前仍须检验环境碰撞和完整路径，不能将候选关节角直接视为安全抓取轨迹。
+
 跟踪首先让工具 `+z` 轴从腕心（关节 4/5 交点）指向目标，法兰与 TCP 沿该轴伸出，TCP 的 `xyz` 不约束。单 RM 机型有腕部相机标定时，以图像横轴相对重力方向计算画面倾斜，并在保持工具轴指向的前提下调平；相机光轴不作为指向轴。无相机标定时沿用无滚转姿态目标，`desired_rpy` 才有值。目标可以超出机械臂的触及范围，只要方向可达。
 
 控制器使用角速度雅可比和阻尼最小二乘求解，不以完整 6D 位姿 IK 为目标。有相机标定时，指向是高优先级的两个角度约束，画面水平是其次级约束；关节限位使用活动集处理，关节目标逐拍限速。收敛后保持固定关节目标，不持续执行关节居中或腕心位置正则。目标过近（小于 5 cm）时报告 `target_too_close`；画面竖直导致水平线不可定义时报告 `horizon_undefined` 并仍允许指向；无法继续改善时报告 `tracking_stalled` 并保持当前目标。无相机标定时使用原有无滚转求解，目标方向接近正上或正下时保持上一拍 `yaw`。
