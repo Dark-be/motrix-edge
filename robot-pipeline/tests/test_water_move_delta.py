@@ -4,8 +4,8 @@ import math
 import threading
 
 import pytest
+from robot.controller.water.delta import WaterJoyChannel, WaterMoveDelta
 from robot.controller.water_base_controller import WaterBaseController
-from robot.navigation.water_delta import WaterJoyChannel, WaterMoveDelta
 
 
 def _wrap(angle: float) -> float:
@@ -306,7 +306,7 @@ def test_water_joy_channel_builds_bounded_legacy_payload(monkeypatch):
         def close(self):
             closed.append(True)
 
-    monkeypatch.setattr("robot.navigation.water_delta.socket.create_connection", lambda *_args, **_kwargs: Socket())
+    monkeypatch.setattr("robot.controller.water.delta.socket.create_connection", lambda *_args, **_kwargs: Socket())
     channel = WaterJoyChannel("192.0.2.1", 31001)
     channel.send(linear_velocity=0.6, angular_velocity=-2.0)
     channel.close()
@@ -347,7 +347,7 @@ def test_water_joy_channel_reconnects_after_send_failure(monkeypatch):
         created += 1
         return sock
 
-    monkeypatch.setattr("robot.navigation.water_delta.socket.create_connection", connect)
+    monkeypatch.setattr("robot.controller.water.delta.socket.create_connection", connect)
     channel = WaterJoyChannel("192.0.2.1", 31001)
     channel.send(linear_velocity=0.1, angular_velocity=0.0)
     assert attempts == [0, 1]

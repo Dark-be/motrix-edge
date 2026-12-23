@@ -15,9 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from robot.composition.teleop_capture import TeleopMcapCapture
 from robot.controller.piper_controller import PiperController
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
-from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
 
 

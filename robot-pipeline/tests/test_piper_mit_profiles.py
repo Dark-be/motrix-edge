@@ -19,7 +19,7 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from robot.controller.piper_mit_profiles import DEFAULT_MIT_PROFILE, resolve_mit_profiles
+from robot.controller.piper.mit_profiles import DEFAULT_MIT_PROFILE, resolve_mit_profiles
 
 
 def _profile(*, kp: float = 1.0, kd: float = 0.5) -> list[dict]:

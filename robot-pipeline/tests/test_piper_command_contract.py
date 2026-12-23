@@ -52,9 +52,9 @@ def dual_alicia_module(piper_modules):
     """替代 DualAlicia 导入所需的现场硬件模块；测试只验证数据路由。"""
     module_names = (
         "robot.controller.alicia_teach_controller",
-        "robot.sensor.cv2_sensor",
-        "robot.sensor.realsense_sensor",
-        "robot.sensor.v4l2_sensor",
+        "robot.sensor.drivers.cv2",
+        "robot.sensor.drivers.realsense",
+        "robot.sensor.drivers.v4l2",
     )
     previous = {name: sys.modules.get(name) for name in module_names}
 
@@ -396,7 +396,7 @@ def test_control_detail_reuses_resolved_mit_profile_snapshot(piper_modules):
 
 def test_piper_connect_uses_resolved_mit_profile(piper_modules, monkeypatch):
     controller_module, _ = piper_modules
-    profile_module = importlib.import_module("robot.controller.piper_mit_profiles")
+    profile_module = importlib.import_module("robot.controller.piper.mit_profiles")
     selected = profile_module.resolve_mit_profiles(
         {
             "mit": {

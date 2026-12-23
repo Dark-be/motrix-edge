@@ -12,28 +12,46 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""Synchronized RGB-D, arm FK, hand-eye, and base-pose scene snapshot."""
+"""Robot-level RGB-D, arm FK, hand-eye, and base-pose snapshot composition."""
 
 from __future__ import annotations
 
 import base64
 import threading
 import time
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
 from robot.calibration.frames import FrameCalibration
-from robot.controller.rm_controller import RmController
-from robot.controller.water_base_controller import WaterBaseController
-from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 from robot.sensor.sensor import Sensor
 
 ARM_MOVING_TOL_RAD = 0.01
 
 
-class SceneSensor(Sensor):
-    """Computed sensor returning one coherent RGB-D observation and its coordinate chain."""
+class SnapshotArm(Protocol):
+    """Only arm state and local FK are needed to compose a snapshot."""
+
+    def read(self, observation: str) -> Any: ...
+    def flange_transform(self, joint: np.ndarray) -> np.ndarray: ...
+    def tcp_offset_transform(self) -> np.ndarray: ...
+
+
+class SnapshotBase(Protocol):
+    def read(self, observation: str) -> Any: ...
+
+
+class SnapshotCamera(Protocol):
+    @property
+    def name(self) -> str: ...
+    @property
+    def depth_alignment(self) -> str: ...
+    def read(self, observation: str) -> Any: ...
+    def encode_frame(self, frame: dict[str, Any], channel: str) -> tuple[bytes, str, dict[str, str]]: ...
+
+
+class SceneSnapshot(Sensor):
+    """Computed observation with acquisition timestamps; devices are not hardware-synchronized."""
 
     KIND = "scene"
     OBSERVATIONS = ("snapshot",)
@@ -42,9 +60,9 @@ class SceneSensor(Sensor):
         self,
         name: str,
         *,
-        arm: RmController,
-        base: WaterBaseController,
-        camera: RealsenseCameraSensor,
+        arm: SnapshotArm,
+        base: SnapshotBase,
+        camera: SnapshotCamera,
         calibration: FrameCalibration,
         camera_name: str,
     ):
@@ -186,4 +204,4 @@ class SceneSensor(Sensor):
         return int(value) if value is not None else None
 
 
-__all__ = ["SceneSensor"]
+__all__ = ["SceneSnapshot"]

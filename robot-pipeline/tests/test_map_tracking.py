@@ -5,9 +5,7 @@ import time
 
 import numpy as np
 import pytest
-from robot.controller.controller import Controller
-from robot.controller.rm_controller import RmController
-from robot.map_tracking import (
+from robot.composition.map_tracking import (
     MapTargetTracker,
     MapTrackingSensor,
     arm_point_to_map,
@@ -15,6 +13,8 @@ from robot.map_tracking import (
     map_pose_floor,
     map_pose_xytheta,
 )
+from robot.controller.controller import Controller
+from robot.controller.rm_controller import RmController
 from robot.single_rm_mobile_robot import SingleRmMobileRobot
 
 

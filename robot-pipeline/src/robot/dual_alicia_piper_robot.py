@@ -15,11 +15,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from robot.composition.teleop_capture import TeleopMcapCapture
 from robot.controller.alicia_teach_controller import AliciaTeachController
 from robot.controller.piper_controller import PiperController
 from robot.sensor.cv2_camera_sensor import Cv2CameraSensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
-from robot.teleop_capture import TeleopMcapCapture
 from robot.teleop_robot import TeleopRobot
 
 

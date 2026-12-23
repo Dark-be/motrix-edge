@@ -2,12 +2,12 @@
 
 import numpy as np
 from robot.calibration.frames import load_frames
-from robot.controller.rm_controller import RmController
-from robot.controller.rm_tool_camera_tracking import (
+from robot.controller.rm.tool_camera_tracking import (
     _camera_distance_goals,
     camera_tracking_metrics,
     camera_tracking_step,
 )
+from robot.controller.rm_controller import RmController
 from robot.kinematics.rm65 import Rm65Kinematics
 from robot.kinematics.transforms import quat_xyzw_to_matrix
 from test_rm_tracking import RM_CONFIG, ArmChannel, JointStream
@@ -47,7 +47,7 @@ def test_controller_stops_sending_motion_after_convergence():
     start = np.array([0.0, -1.5708, 0.0, 0.0, 0.0, 0.0])
     stream = JointStream(start)
     controller = RmController("arm", RM_CONFIG, arm=arm, udp=stream)
-    controller.set_tracking_camera_transform(_calibration())
+    controller.set_tool_camera_calibration(_calibration())
     controller.execute("track_target", [1.0, 0.0, 0.6])
     for _ in range(200):
         controller.tick(1 / 30)
@@ -127,7 +127,7 @@ def test_side_mounted_camera_levels_and_can_approach_near_target():
 def test_controller_reports_level_error_in_configured_gravity_frame():
     start = np.array([0.4, -1.1, 0.4, 0.0, 0.0, -0.6])
     controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(start))
-    controller.set_tracking_camera_transform(_calibration(), gravity_down_arm=np.array([-1.0, 0.0, 0.0]))
+    controller.set_tool_camera_calibration(_calibration(), gravity_down_arm=np.array([-1.0, 0.0, 0.0]))
     target = np.array([1.0, 0.0, 0.6])
     controller.execute("track_target", target.tolist())
     status = controller.read("tracking")

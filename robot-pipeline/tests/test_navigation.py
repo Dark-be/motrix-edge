@@ -19,8 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from robot.base_robot import BaseRobot
+from robot.controller.water.navigation import WaterApi, WaterNavigation, WaterProtocolError
 from robot.controller.water_base_controller import WaterBaseController
-from robot.navigation.water import WaterApi, WaterNavigation, WaterProtocolError
 
 
 class FakeWater:
@@ -105,7 +105,9 @@ def test_water_api_ignores_unrelated_packets(monkeypatch):
         def recv(self, _):
             return self.chunks.pop(0) if self.chunks else b""
 
-    monkeypatch.setattr("robot.navigation.water.socket.create_connection", lambda *_args, **_kwargs: Socket())
+    monkeypatch.setattr(
+        "robot.controller.water.navigation.socket.create_connection", lambda *_args, **_kwargs: Socket()
+    )
     assert WaterApi("fake", 31001).request("/api/map/list")["results"] == {"shelf": [1]}
 
 
@@ -135,7 +137,9 @@ def test_water_api_preserves_move_location_commas(monkeypatch):
         def recv(self, _):
             return self.chunks.pop(0) if self.chunks else b""
 
-    monkeypatch.setattr("robot.navigation.water.socket.create_connection", lambda *_args, **_kwargs: Socket())
+    monkeypatch.setattr(
+        "robot.controller.water.navigation.socket.create_connection", lambda *_args, **_kwargs: Socket()
+    )
     WaterApi("fake", 31001).request("/api/move", location="4.520227,0.626882,-0.707601")
     assert len(payloads) == 1
     assert "location=4.520227,0.626882,-0.707601" in payloads[0]

@@ -77,7 +77,7 @@ class RealsenseCameraSensor(Sensor):
 
     def connect(self) -> None:
         if self.driver is None:
-            from robot.sensor.realsense_sensor import RealsenseSensor
+            from robot.sensor.drivers.realsense import RealsenseSensor
 
             self.driver = RealsenseSensor(self.name)
         self.driver.connect(

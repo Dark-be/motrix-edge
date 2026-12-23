@@ -5,14 +5,14 @@ import math
 import numpy as np
 import pytest
 from robot import build_robot
-from robot.controller.rm_controller import RmController
-from robot.controller.rm_tracking import (
+from robot.controller.rm.tracking import (
     TRACK_CONVERGED_RAD,
     roll_free_rpy,
     tracking_metrics,
     tracking_step,
     wrist_center,
 )
+from robot.controller.rm_controller import RmController
 from robot.kinematics.rm65 import RM65_WRIST_TO_FLANGE_M, Rm65Kinematics
 from robot.kinematics.transforms import (
     quat_xyzw_conjugate,

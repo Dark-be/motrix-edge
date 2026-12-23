@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from robot.navigation.water import WaterProtocolError, chassis_estopped
+from robot.controller.water.navigation import WaterProtocolError, chassis_estopped
 
 _DEFAULT_CONFIG: dict[str, float] = {
     "max_linear_speed_mps": 0.12,
