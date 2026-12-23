@@ -28,7 +28,7 @@ RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给
 
 单 RM 机型在 `robot` 级提供 `track_map_target`，把目标锚定在 `map` 坐标系，并在导航期间持续换算回 `arm_base` 后驱动上面的姿态内环。目标有两种输入形式：`{"frame": "map", "point": [x, y, z]}` 直接给出地图坐标；`{"frame": "arm_base", "point": [x, y, z]}` 使用当前地图定位把来自深度相机/手眼的相对点转换为地图点后再开始跟踪。`target: null` 取消跟踪并清空待执行机械臂目标。
 
-`T_base_arm` 取单位阵，底盘的 `map_pose` 按平面位姿 `(x, y, theta)` 解释，map 的 z 原点与 `arm_base` 重合；因此 z 在两种坐标之间保持不变。初始锚定与导航中的换算为：
+`T_base_arm` 必须使用现场标定的安装外参，包含臂基座相对底盘的完整旋转与平移；底盘的 `map_pose` 按平面位姿 `(x, y, theta)` 解释。侧装机械臂不能省略安装旋转，z 也不保证在两种坐标间保持不变。初始锚定与导航中的换算为：
 
 ```text
 p_map = Rz(theta) @ p_arm + [x, y, 0]

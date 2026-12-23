@@ -54,18 +54,46 @@ class SingleRmMobileRobot(BaseRobot):
         )
         sensors["map_tracking"] = MapTrackingSensor("map_tracking", self._map_tracker)
 
+        calibration_config = config.get("calibration")
+        calibration = None
+        camera_name = None
+        if calibration_config is not None:
+            if not isinstance(calibration_config, dict) or set(calibration_config) != {
+                "frames",
+                "camera_name",
+                "gravity_down_arm",
+            }:
+                raise ValueError("robot.calibration requires frames, camera_name and gravity_down_arm")
+            frames_name = calibration_config["frames"]
+            camera_name = calibration_config["camera_name"]
+            if not all(isinstance(value, str) and value.strip() for value in (frames_name, camera_name)):
+                raise ValueError("robot.calibration requires nonempty frames and camera_name")
+            calibration = load_frames(resolve_config_file(frames_name))
+            if calibration.camera_metadata(camera_name).get("arm") != "arm":
+                raise ValueError("robot.calibration camera must be mounted on arm")
+            if calibration_config["gravity_down_arm"] is None:
+                raise ValueError("robot.calibration requires an explicit gravity_down_arm vector")
+            arm.set_tool_camera_calibration(
+                calibration.flange_camera(camera_name),
+                gravity_down_arm=calibration_config["gravity_down_arm"],
+            )
+
         scene = config.get("scene")
         if scene is not None:
             if not isinstance(scene, dict) or set(scene) - {"camera", "camera_name", "frames"}:
                 raise ValueError("robot.scene has invalid config")
+            if calibration is None:
+                raise ValueError("robot.scene requires robot.calibration for the wrist camera")
+            # Existing scene profiles remain valid when they name the shared calibration.
+            # Reject conflicting sources instead of silently leveling with another camera.
+            for key in ("frames", "camera_name"):
+                if key in scene and scene[key] != calibration_config[key]:
+                    raise ValueError(f"move scene.{key} to robot.calibration.{key}; calibration sources disagree")
             camera_key = scene.get("camera", "camera/wrist")
-            camera_name = scene.get("camera_name", "cam_wrist")
-            frames_name = scene.get("frames", "calibration/single_rm_mobile_frames.json")
-            if not all(isinstance(value, str) and value.strip() for value in (camera_key, camera_name, frames_name)):
-                raise ValueError("robot.scene requires nonempty camera, camera_name and frames")
+            if not isinstance(camera_key, str) or not camera_key.strip():
+                raise ValueError("robot.scene requires a nonempty camera")
             if camera_key not in cameras:
                 raise ValueError(f"scene camera {camera_key!r} is not configured in robot.sensors")
-            calibration = load_frames(resolve_config_file(frames_name))
             sensors["scene"] = SceneSnapshot(
                 "scene",
                 arm=arm,
@@ -74,11 +102,6 @@ class SingleRmMobileRobot(BaseRobot):
                 calibration=calibration,
                 camera_name=camera_name,
             )
-            if calibration.world == "arm_base" and np.allclose(calibration.arm_transform("arm"), np.eye(4)):
-                # This RM arm is mounted sideways: arm-base -X points with gravity.
-                arm.set_tool_camera_calibration(
-                    calibration.flange_camera(camera_name), gravity_down_arm=np.array([-1.0, 0.0, 0.0])
-                )
 
         super().__init__(
             config["name"],
