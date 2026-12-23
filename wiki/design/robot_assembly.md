@@ -55,7 +55,7 @@ Piper 控制器直接保存目标并执行限速控制拍，同时保留 CAN SDK
 -   `robot/composition/` 保存跨组件协作：地图目标换算、场景快照和遥操作录制映射。机型负责构造、连接与取消；协作逻辑通过回调或最小读接口访问组件，不依赖厂商实现。
 -   `robot/controller/` 保留控制器入口；`rm/`、`water/`、`piper/`、`alicia/` 收纳各自的算法、协议和 SDK 通信。臂基座系指向、IK、关节限位与局部抓取候选求解仍属于机械臂，地图跟踪属于机器人。
 -   `robot/sensor/` 保留设备组件；`drivers/` 收纳底层图像采样。计算型场景观测属于组合层，通过同一 Sensor 观测契约对外提供，不新增设备包装层。
--   通用运动学、动力学、标定继续独立。
+-   通用运动学、动力学、标定继续独立。静态工具相机标定不依赖在线图像；场景快照额外要求相机组件。
 
 ## 命令与观测
 
@@ -71,7 +71,7 @@ JSON 观测按名称读取，图像通过独立二进制流读取。发现结果
 
 机型配置在 `robot.controllers` 和 `robot.sensors` 中按名称列出连接、控制或流参数。机器档案按原有合并规则填充现场端口和序列号。每个设备只解释自己的配置。录制机型把从臂关节、夹爪、实际下发动作和相机映射到既有 `observations/qpos`、`action` 和图像话题；通用底座不定义录制布局。服务器只有装配式契约入口，不再分流到旧 `ArmRobot`/`BaseEnv` 运行模式。
 
-现有外参数据按机型分别保存在 `robot-pipeline/src/config/calibration/dual_piper_frames.json` 与 `robot-pipeline/src/config/calibration/single_rm_mobile_frames.json`。前者的 `world` 是左臂基座，后者的 `world` 是 RM65 臂基座，都不能作为其他机型的默认坐标系。单 RM 机型通过 `scene.snapshot` 显式读取后者的 `T_flange_cam` 并组合当前关节 FK；其他机型不会自动使用该文件。地图到臂基座的变换仍需独立标定。
+现有外参数据按机型分别保存在 `robot-pipeline/src/config/calibration/dual_piper_frames.json` 与 `robot-pipeline/src/config/calibration/single_rm_mobile_frames.json`。前者的 `world` 是左臂基座，后者的 `world` 是 RM65 臂基座，都不能作为其他机型的默认坐标系。单 RM 机型通过 `robot.calibration` 选择后者的 `T_flange_cam`，供相机调平、局部抓取 IK 和 `scene.snapshot` 共用；快照组合当前关节 FK，其他机型不会自动使用该文件。地图到臂基座的变换仍需独立标定。
 
 ## 验收边界
 

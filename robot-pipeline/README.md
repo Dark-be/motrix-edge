@@ -43,13 +43,15 @@ robot:
             stream:
                 color: { width: 640, height: 480, fps: 30 }
                 depth: { width: 640, height: 480, fps: 30, alignment: aligned_to_color }
+    calibration:
+        frames: calibration/single_rm_mobile_frames.json
+        camera_name: cam_wrist
+        gravity_down_arm: [-1, 0, 0] # 此侧装机型；其他安装方向必须修改
     scene:
         camera: camera/wrist
-        camera_name: cam_wrist
-        frames: calibration/single_rm_mobile_frames.json
 ```
 
-上述地址仅示意。`tcp_offset_m` 是 TCP 在法兰系中的位置，单位为米，必须为三个有限数；RM65 与闭合 EG2 夹爪当前取 `[0.0, 0.0, 0.20]`，即沿法兰 `+z` 伸出 20 cm。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors`，机型示例默认不装相机。启用腕部相机时，`camera/wrist` 提供 `intrinsics` 观测和 color/depth 流，`scene` 提供同一帧组的 `snapshot`；`scene.snapshot` 以 base64 返回 color/depth，并附带内参、机械臂关节与法兰/TCP FK、手眼变换和底盘 `map_pose`，适合停稳后的低频观察，不替代高频流。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint`、`/v2/observations?component=arm&name=pose` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
+上述地址仅示意。`tcp_offset_m` 是 TCP 在法兰系中的位置，单位为米，必须为三个有限数；RM65 与闭合 EG2 夹爪当前取 `[0.0, 0.0, 0.20]`，即沿法兰 `+z` 伸出 20 cm。先确保 RM 控制器将 UDP 关节状态推送至 Edge 主机的 `udp_port`，然后运行 `bash scripts/start.sh single_rm_mobile --machine rm01`。不接相机时删去档案中的 `sensors` 和 `scene`；静态 `calibration` 可独立保留，用于调平和局部抓取 IK（设为 `null` 则禁用），机型示例默认不装相机。启用腕部相机时，`camera/wrist` 提供 `intrinsics` 观测和 color/depth 流，`scene` 提供同一帧组的 `snapshot`；`scene.snapshot` 以 base64 返回 color/depth，并附带内参、机械臂关节与法兰/TCP FK、手眼变换和底盘 `map_pose`，适合停稳后的低频观察，不替代高频流。真机控制指令需要经 Edge 租约入口提交；本地调试可直接调用机器人进程 `/v2/commands`。先查询 `/v2/observations?component=arm&name=joint`、`/v2/observations?component=arm&name=pose` 与 `/v2/observations?component=base&name=map_pose`，再提交小幅臂目标或地图内导航目标。
 
 机器人进程本地调试示例（用 `current_map` 和 `map_pose` 的实测值替换导航目标）：
 
@@ -92,7 +94,7 @@ curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/j
 curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_status'
 ```
 
-关节和跟踪示例只说明报文形式，执行前应使用当前关节读数及现场安全空间确认目标；导航坐标和楼层必须取现场地图中的有效值。`robot.track_map_target` 的第一版固定 `T_base_arm = I`，使用当前 `map_pose` 的平面 `x/y/theta`；后台按 10 Hz 缓存地图位姿，超过 1 s 未更新会保持机械臂目标并在 `map_tracking.status` 报告原因。
+关节和跟踪示例只说明报文形式，执行前应使用当前关节读数及现场安全空间确认目标；导航坐标和楼层必须取现场地图中的有效值。`robot.track_map_target` 必须配置现场标定的 `robot.map_tracking.T_base_arm`，结合当前 `map_pose` 的平面 `x/y/theta` 换算目标；后台按 10 Hz 缓存地图位姿，超过 1 s 未更新会保持机械臂目标并在 `map_tracking.status` 报告原因。
 
 必须显式选择机型；交互终端可直接运行 `bash scripts/start.sh` 从菜单选择。服务器和 Edge 使用相同主机与端口配置。`MOTRIX_ROBOT_PIPELINE_CFG` 可设置默认机型，`MOTRIX_ROBOT_PIPELINE_MACHINE` 可设置机器档案。
 
@@ -102,7 +104,7 @@ curl 'http://127.0.0.1:8090/v2/observations?component=base&name=navigation_statu
 
 Edge 从 `/v2/discover` 获取组件名称和操作名，通过 `/v2/commands` 发送 `{component, operation, target}`，通过 `/v2/commands/batch` 依次发送多个目标。`/v2/observations` 返回 JSON 状态，`/v2/streams` 返回相机二进制帧。批量提交不是硬件原子事务；失败响应指出已接受项和失败项。
 
-Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP；额外的 `tcp_delta` 在当前 TCP 系下合成六维增量，`+z` 为夹爪前进方向，`droll/dpitch/dyaw` 分别绕当前 TCP 的 `x/y/z` 轴旋转。`track_target` 接收 `arm_base` 下的三维相对目标，持续把工具 `+z` 轴对准目标并保持 `roll=0`；它只约束姿态，TCP 的 `xyz` 自由，并可通过 `tracking` 观测查看 `desired_rpy`、误差和收敛状态。单 RM 机型的机器人级 `track_map_target` 可把 map 点或当前 `arm_base` 点锚定到地图，导航期间自动换算回 `arm_base` 并更新 `track_target`；`map_tracking.status` 报告缓存的 `map_pose`、换算目标、缓存年龄和失效原因。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose`、`move_delta` 和 `stop`：长距离地图导航使用厂家 `/api/move`，短距离搜索和对准使用 `move_delta` 以 10 Hz 通过 `/api/joy_control` 闭环执行并在结束时发送零速，避免全局规划器对微小目标的绕行。`navigation_status` 和 `move_delta_status` 分别报告两类运动的状态。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
+Piper 臂支持 `joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`gripper_target`，位姿以法兰为点。RM65 臂支持同一组操作，并把 `pose`、`pose_target`、`pose_delta` 的位姿点改为 `tcp_offset_m` 定义的 TCP；额外的 `tcp_delta` 在当前 TCP 系下合成六维增量，`+z` 为夹爪前进方向，`droll/dpitch/dyaw` 分别绕当前 TCP 的 `x/y/z` 轴旋转。`track_target` 接收 `arm_base` 下的三维相对目标，持续把工具 `+z` 轴对准目标，并在配置工具相机标定后按重力方向调平画面；TCP 的 `xyz` 自由，可通过 `tracking` 观测查看指向误差、画面倾斜误差和收敛状态。单 RM 机型的机器人级 `track_map_target` 可把 map 点或当前 `arm_base` 点锚定到地图，导航期间自动换算回 `arm_base` 并更新 `track_target`；`map_tracking.status` 报告缓存的 `map_pose`、换算目标、缓存年龄和失效原因。姿态目标在控制器内做 IK 后逐拍限速下发。WATER 底盘支持 `navigate_to_pose`、`move_delta` 和 `stop`：长距离地图导航使用厂家 `/api/move`，短距离搜索和对准使用 `move_delta` 以 10 Hz 通过 `/api/joy_control` 闭环执行并在结束时发送零速，避免全局规划器对微小目标的绕行。`navigation_status` 和 `move_delta_status` 分别报告两类运动的状态。机器人级 `teleop` 操作处理主从臂映射。采集机型使用 `/v1/capture/*` 控制 episode，并继续写 `observations/qpos`、`action` 和相机图像 MCAP 话题。
 
 ## 检查
 

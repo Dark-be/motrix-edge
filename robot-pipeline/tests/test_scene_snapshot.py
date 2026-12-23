@@ -263,3 +263,80 @@ def test_single_rm_mobile_wires_scene_sensor_from_config():
     assert manifest["components"]["camera/wrist"]["observations"][0]["name"] == "intrinsics"
     assert manifest["components"]["camera/wrist"]["observations"][1]["channels"] == ["color", "depth"]
     assert robot.sensors["scene"].calibration.world == "arm_base"
+
+
+def _model_with_calibration():
+    model = yaml.safe_load((ROOT / "src" / "config" / "single_rm_mobile.yml").read_text())["robot"]
+    model["controllers"]["arm"]["host"] = "192.0.2.10"
+    model["controllers"]["base"]["host"] = "192.0.2.11"
+    return model
+
+
+def test_static_tool_camera_calibration_does_not_require_live_camera_or_scene():
+    model = _model_with_calibration()
+    robot = build_robot(model)
+    arm = robot.controllers["arm"]
+    assert set(robot.sensors) == {"map_tracking"}
+    assert np.allclose(arm._tool_camera_transform, load_frames(CALIBRATION).flange_camera("cam_wrist"))
+    assert np.allclose(arm._gravity_down_arm, [-1, 0, 0])
+    assert arm._target_joint is None  # Loading static geometry never starts motion.
+
+
+def test_tool_camera_calibration_uses_local_flange_transform_in_any_world(tmp_path, monkeypatch):
+    payload = json.loads(CALIBRATION.read_text())
+    payload["world"] = "base"
+    transform = np.eye(4)
+    transform[:3, :3] = rpy_to_matrix([0.3, 0.5, -0.2])
+    transform[:3, 3] = [0.1, 0.2, 0.3]
+    payload["arms"]["arm"]["T_world_base"] = transform.tolist()
+    path = tmp_path / "frames.json"
+    path.write_text(json.dumps(payload))
+    model = _model_with_calibration()
+    (tmp_path / "config").mkdir()
+    path.rename(tmp_path / "config" / path.name)
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
+    model["calibration"]["frames"] = path.name
+    model["calibration"]["gravity_down_arm"] = [0, 0, -2]
+    arm = build_robot(model).controllers["arm"]
+    assert np.allclose(arm._tool_camera_transform, load_frames(CALIBRATION).flange_camera("cam_wrist"))
+    assert np.allclose(arm._gravity_down_arm, [0, 0, -1])
+
+
+def test_tool_camera_calibration_rejects_another_arm(tmp_path, monkeypatch):
+    payload = json.loads(CALIBRATION.read_text())
+    payload["arms"]["other"] = payload["arms"]["arm"]
+    payload["cameras"]["cam_wrist"]["arm"] = "other"
+    path = tmp_path / "frames.json"
+    path.write_text(json.dumps(payload))
+    model = _model_with_calibration()
+    (tmp_path / "config").mkdir()
+    path.rename(tmp_path / "config" / path.name)
+    monkeypatch.setenv("MOTRIX_ROBOT_PIPELINE_DIR", str(tmp_path))
+    model["calibration"]["frames"] = path.name
+    with pytest.raises(ValueError, match="mounted on arm"):
+        build_robot(model)
+
+
+@pytest.mark.parametrize("gravity", [None, [0, 0, 0], [0, 1], [float("nan"), 0, 1]])
+def test_static_calibration_rejects_missing_or_invalid_gravity(gravity):
+    model = _model_with_calibration()
+    model["calibration"]["gravity_down_arm"] = gravity
+    with pytest.raises(ValueError, match="gravity_down_arm"):
+        build_robot(model)
+
+
+def test_scene_and_arm_reject_conflicting_calibration_sources():
+    model = _model_with_calibration()
+    model["scene"] = {"frames": "another_camera.json"}
+    with pytest.raises(ValueError, match="calibration sources disagree"):
+        build_robot(model)
+
+
+def test_static_calibration_can_be_disabled_but_scene_needs_it():
+    model = _model_with_calibration()
+    model["calibration"] = None
+    robot = build_robot(model)
+    assert robot.controllers["arm"]._tool_camera_transform is None
+    model["scene"] = {"camera": "camera/wrist"}
+    with pytest.raises(ValueError, match="requires robot.calibration"):
+        build_robot(model)
