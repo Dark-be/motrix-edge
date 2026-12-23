@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 from robot.base_robot import BaseRobot
-from robot.sensor.cv2_sensor import Cv2Sensor
+from robot.sensor.drivers.cv2 import Cv2Sensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 
 

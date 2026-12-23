@@ -23,11 +23,11 @@ from config import resolve_config_file
 
 from robot.base_robot import BaseRobot
 from robot.calibration.frames import load_frames
+from robot.composition.map_tracking import MapTargetTracker, MapTrackingSensor
+from robot.composition.scene_snapshot import SceneSnapshot
 from robot.controller.rm_controller import RmController
 from robot.controller.water_base_controller import WaterBaseController
-from robot.map_tracking import MapTargetTracker, MapTrackingSensor
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
-from robot.sensor.scene_sensor import SceneSensor
 
 
 class SingleRmMobileRobot(BaseRobot):
@@ -66,7 +66,7 @@ class SingleRmMobileRobot(BaseRobot):
             if camera_key not in cameras:
                 raise ValueError(f"scene camera {camera_key!r} is not configured in robot.sensors")
             calibration = load_frames(resolve_config_file(frames_name))
-            sensors["scene"] = SceneSensor(
+            sensors["scene"] = SceneSnapshot(
                 "scene",
                 arm=arm,
                 base=base,
@@ -76,7 +76,7 @@ class SingleRmMobileRobot(BaseRobot):
             )
             if calibration.world == "arm_base" and np.allclose(calibration.arm_transform("arm"), np.eye(4)):
                 # This RM arm is mounted sideways: arm-base -X points with gravity.
-                arm.set_tracking_camera_transform(
+                arm.set_tool_camera_calibration(
                     calibration.flange_camera(camera_name), gravity_down_arm=np.array([-1.0, 0.0, 0.0])
                 )
 

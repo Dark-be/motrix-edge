@@ -27,7 +27,7 @@ from utils.observation_time import (
     MAX_TIMESTAMP_SKEW_NS,
 )
 
-from .sensor import Sensor
+from robot.sensor.sensor import Sensor
 
 
 def find_device_by_serial(devices, serial):

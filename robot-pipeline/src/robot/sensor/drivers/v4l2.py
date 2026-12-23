@@ -22,7 +22,7 @@ import numpy as np
 import v4l2
 from utils.data_handler import debug_print
 
-from .sensor import Sensor
+from robot.sensor.sensor import Sensor
 
 
 class V4l2Sensor(Sensor):

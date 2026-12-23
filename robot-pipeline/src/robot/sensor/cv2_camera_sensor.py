@@ -48,7 +48,7 @@ class Cv2CameraSensor(Sensor):
 
     def connect(self) -> None:
         if self.driver is None:
-            from robot.sensor.cv2_sensor import Cv2Sensor
+            from robot.sensor.drivers.cv2 import Cv2Sensor
 
             self.driver = Cv2Sensor(self.name)
         self.driver.connect(device=self.device, pixel_format="raw", width=self.width, height=self.height, fps=self.fps)

@@ -5,8 +5,8 @@ import math
 import numpy as np
 import pytest
 from robot import build_robot
+from robot.controller.rm.protocol import build_gripper_position, build_movej_canfd
 from robot.controller.rm_controller import RmController
-from robot.controller.rm_protocol import build_gripper_position, build_movej_canfd
 from robot.kinematics.rm65 import Rm65Kinematics
 from robot.kinematics.transforms import pose6_to_transform, pose7_to_transform
 

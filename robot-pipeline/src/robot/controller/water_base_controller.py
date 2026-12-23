@@ -19,8 +19,8 @@ from __future__ import annotations
 import math
 
 from robot.controller.controller import Controller
-from robot.navigation.water import WaterApi, WaterNavigation
-from robot.navigation.water_delta import WaterJoyChannel, WaterMoveDelta
+from robot.controller.water.delta import WaterJoyChannel, WaterMoveDelta
+from robot.controller.water.navigation import WaterApi, WaterNavigation
 
 
 class WaterBaseController(Controller):

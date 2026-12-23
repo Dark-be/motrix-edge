@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 from robot.calibration.frames import load_frames
+from robot.controller.rm.grasp_planning import parse_grasp_target, plan_rm_grasp
 from robot.controller.rm_controller import RmController
-from robot.controller.rm_grasp_planning import parse_grasp_target, plan_rm_grasp
 from robot.kinematics.rm65 import Rm65Kinematics
 from robot.kinematics.transforms import quat_xyzw_to_matrix
 from test_rm_tracking import RM_CONFIG, ArmChannel, JointStream
@@ -53,7 +53,7 @@ def test_grasp_plan_operation_does_not_submit_motion_and_reports_unreachable():
     current = np.array([0.4, -1.1, 0.4, 0.0, 0.0, -0.6])
     channel = ArmChannel()
     controller = RmController("arm", RM_CONFIG, arm=channel, udp=JointStream(current))
-    controller.set_tracking_camera_transform(_calibration(), gravity_down_arm=np.array([-1.0, 0.0, 0.0]))
+    controller.set_tool_camera_calibration(_calibration(), gravity_down_arm=np.array([-1.0, 0.0, 0.0]))
     target = _reachable_target(controller.kinematics, current)
     controller.execute("track_target", target["point"])
     assert controller.execute("plan_grasp", target)["state"] == "feasible"

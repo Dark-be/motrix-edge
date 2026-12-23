@@ -11,6 +11,7 @@ import yaml
 from config import deep_merge
 from robot import build_robot
 from robot.calibration.frames import load_frames
+from robot.composition.scene_snapshot import SceneSnapshot
 from robot.kinematics.transforms import (
     back_project_pixel,
     pose7_to_transform,
@@ -18,7 +19,6 @@ from robot.kinematics.transforms import (
     transform_point,
 )
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
-from robot.sensor.scene_sensor import SceneSensor
 
 ROOT = Path(__file__).resolve().parents[1]
 CALIBRATION = ROOT / "src" / "config" / "calibration" / "single_rm_mobile_frames.json"
@@ -196,7 +196,7 @@ def test_scene_snapshot_contains_one_frame_handeye_and_base_pose():
     calibration = load_frames(CALIBRATION)
     T_arm_flange = np.eye(4)
     T_arm_flange[:3, 3] = [0.2, 0.3, 0.4]
-    scene = SceneSensor(
+    scene = SceneSnapshot(
         "scene",
         arm=FakeArm(T_arm_flange),
         base=FakeBase(),

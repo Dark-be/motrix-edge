@@ -33,7 +33,7 @@ from robot.dynamics.gravity import (
 from robot.kinematics import IkResult, PiperKinematics, pose6_to_pose7, pose7_to_pose6, solve_ik
 
 from .controller import Controller
-from .piper_mit_profiles import DEFAULT_MIT_PROFILE, MitProfile, resolve_mit_profiles
+from .piper.mit_profiles import DEFAULT_MIT_PROFILE, MitProfile, resolve_mit_profiles
 
 # The hardware SDK is optional for configuration, discovery and offline control tests.
 AgxArmFactory = None

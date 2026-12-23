@@ -24,7 +24,7 @@ import numpy as np
 from robot.kinematics.rm65 import RM65_WRIST_TO_FLANGE_M
 from robot.kinematics.transforms import quat_xyzw_to_matrix
 
-from .rm_tracking import TRACK_CONVERGED_RAD, TRACK_MAX_DT_S, TRACK_MIN_TARGET_DISTANCE_M
+from .tracking import TRACK_CONVERGED_RAD, TRACK_MAX_DT_S, TRACK_MIN_TARGET_DISTANCE_M
 
 DEFAULT_GRAVITY_DOWN_ARM = np.array([0.0, 0.0, -1.0])
 _MIN_LEVEL_PROJECTION = 0.05
