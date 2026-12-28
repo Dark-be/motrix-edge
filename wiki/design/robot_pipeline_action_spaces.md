@@ -18,11 +18,11 @@ RM65 控制器把 TCP 作为默认位姿点。`controllers.arm.tcp_offset_m` 给
 
 `plan_grasp` 是不下发运动的抓取姿态规划操作，输入 `{"point": [x,y,z], "approach": [x,y,z], "cone_angle_rad": 0.25, "pregrasp_offset_m": 0.08}`。`point` 是 `arm_base` 中的 TCP 抓取位置，`approach` 是工具 `+z` 轴朝物体的期望方向；后两个字段可省略。规划器固定抓取 XYZ，在接近锥内搜索工具方向，用标定相机的图像轴和重力方向约束画面水平，再对抓取及预抓取位姿做多起点 IK，并按关节行程、限位余量和奇异性排序。返回 `state: feasible/unreachable`、最多三个候选的 `joint`、`pregrasp_joint`、TCP 位姿、误差及分数。无相机标定时拒绝规划；规划不改变当前机械臂目标和地图跟踪。候选仅验证端点 IK 和关节限位，`collision_checked`、`path_checked` 均为 `false`；执行前仍须检验环境碰撞和完整路径，不能将候选关节角直接视为安全抓取轨迹。
 
-跟踪首先让工具 `+z` 轴从腕心（关节 4/5 交点）指向目标，法兰与 TCP 沿该轴伸出，TCP 的 `xyz` 不约束。单 RM 机型有腕部相机标定时，以图像横轴相对重力方向计算画面倾斜，并在保持工具轴指向的前提下调平；相机光轴不作为指向轴。无相机标定时沿用无滚转姿态目标，`desired_rpy` 才有值。目标可以超出机械臂的触及范围，只要方向可达。
+跟踪不约束 TCP 的 `xyz`。单 RM 机型有腕部相机标定时，先使工具 `+z` 轴从腕心（关节 4/5 交点）指向目标，让相机光轴尽量看到目标；视线进入 35° 视锥后，沿重力水平投影把期望工具偏离水平角限制为 25°。该投影和水平抓取共用几何定义；若再倾斜会使目标离开相机视锥，则保持当前姿态，报告尚未收敛。图像横轴相对重力方向计算画面倾斜，并在指向的零空间中调平。无相机标定时沿用无滚转姿态目标，`desired_rpy` 才有值。目标可以超出机械臂的触及范围，只要方向可达。
 
-控制器使用角速度雅可比和阻尼最小二乘求解，不以完整 6D 位姿 IK 为目标。有相机标定时，指向是高优先级的两个角度约束，画面水平是其次级约束；关节限位使用活动集处理，关节目标逐拍限速。收敛后保持固定关节目标，不持续执行关节居中或腕心位置正则。目标过近（小于 5 cm）时报告 `target_too_close`；画面竖直导致水平线不可定义时报告 `horizon_undefined` 并仍允许指向；无法继续改善时报告 `tracking_stalled` 并保持当前目标。无相机标定时使用原有无滚转求解，目标方向接近正上或正下时保持上一拍 `yaw`。
+控制器使用角速度雅可比和阻尼最小二乘求解，不以完整 6D 位姿 IK 为目标。有相机标定时，指向是高优先级的两个角度约束，画面水平是其次级约束；关节限位使用活动集处理，关节目标逐拍限速。相机距目标不足 5 cm 时禁止进一步靠近；理想观察距离只增加靠近阻力，不单独驱动后退。收敛后保持固定关节目标，不持续执行关节居中或腕心位置正则。目标过近（小于 5 cm）时报告 `target_too_close`；水平投影退化时报告 `horizontal_target_too_close`；画面竖直导致水平线不可定义时报告 `horizon_undefined` 并仍允许指向；无法继续改善时报告 `tracking_stalled` 并保持当前目标。无相机标定时使用原有无滚转求解，目标方向接近正上或正下时保持上一拍 `yaw`。
 
-`tracking` 观测返回 `enabled`、`frame`、`aim_frame: "tool"`、`target`、`desired_rpy`、`target_distance_m`、`pointing_error_rad`、`horizon_error_rad`、`orientation_error_rad`、`converged` 和 `reason`。`target_distance_m` 是腕心到目标的距离；`pointing_error_rad` 是实测工具 `+z` 与目标方向的夹角。有相机标定时 `horizon_error_rad` 是画面倾斜角，`orientation_error_rad` 是它与指向误差的合成值，两者均不超过 0.02 rad 才算收敛；无相机标定时 `horizon_error_rad` 为 `null`，`orientation_error_rad` 是到无滚转姿态的完整转角。
+`tracking` 观测返回 `enabled`、`frame`、`aim_frame: "tool"`、`target`、`desired_rpy`、`target_distance_m`、`camera_distance_m`、`pointing_error_rad`、`target_pointing_error_rad`、`tool_vertical_deviation_rad`、`optical_error_rad`、`horizon_error_rad`、`orientation_error_rad`、`converged` 和 `reason`。`target_distance_m` 是腕心到目标的距离；`pointing_error_rad` 是实测工具 `+z` 与受水平约束的期望方向的夹角，`target_pointing_error_rad` 是它与腕心到目标的真实方向的夹角，`optical_error_rad` 是相机光轴与相机到目标方向的夹角。无相机标定时新增三个角度字段为 `null`。有相机标定时 `horizon_error_rad` 是画面倾斜角，`orientation_error_rad` 是它与期望方向误差的合成值，两者均不超过 0.02 rad 才算收敛；无相机标定时 `horizon_error_rad` 为 `null`，`orientation_error_rad` 是到无滚转姿态的完整转角。
 
 ### 地图目标跟踪
 

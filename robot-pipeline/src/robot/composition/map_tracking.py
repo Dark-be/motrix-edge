@@ -108,7 +108,7 @@ def map_point_to_arm(point_map: Any, map_pose: Mapping[str, Any], base_arm_trans
 
 
 class MapTargetTracker:
-    """Store a map target and feed its live ``arm_base`` conversion to the arm tracker."""
+    """Feed a map target to the arm; the mount may be a matrix or a live-transform callback."""
 
     def __init__(
         self,
@@ -128,7 +128,10 @@ class MapTargetTracker:
             raise ValueError("max_age_s must be positive and finite")
         self._read_map_pose = read_map_pose
         self._set_arm_target = set_arm_target
-        self._base_arm_transform = None if base_arm_transform is None else _base_arm_transform(base_arm_transform)
+        self._read_mount = base_arm_transform if callable(base_arm_transform) else None
+        self._base_arm_transform = (
+            None if base_arm_transform is None or self._read_mount else _base_arm_transform(base_arm_transform)
+        )
         self._poll_interval = None if poll_hz is None else 1.0 / float(poll_hz)
         self._max_age_s = float(max_age_s)
         self._clock = clock
@@ -143,6 +146,11 @@ class MapTargetTracker:
         self._thread: threading.Thread | None = None
         self._stop_event: threading.Event | None = None
         self._wake_event: threading.Event | None = None
+
+    def _mount_transform(self) -> np.ndarray:
+        if self._read_mount is not None:
+            return _base_arm_transform(self._read_mount())
+        return self._base_arm_transform
 
     def refresh_pose(self) -> dict[str, Any]:
         """Read and validate one map pose synchronously, updating the cache."""
@@ -159,7 +167,7 @@ class MapTargetTracker:
         if target is None:
             self.cancel(clear_arm=True)
             return {"state": "accepted"}
-        if self._base_arm_transform is None:
+        if self._base_arm_transform is None and self._read_mount is None:
             raise RuntimeError("map tracking requires calibrated T_base_arm")
         frame, point = _parse_target(target)
         try:
@@ -167,11 +175,11 @@ class MapTargetTracker:
         except Exception as exc:  # noqa: BLE001 - report the chassis failure as an actionable rejection
             raise RuntimeError(f"map pose unavailable: {exc}") from exc
         if frame == "arm_base":
-            point_map = arm_point_to_map(point, state, self._base_arm_transform)
+            point_map = arm_point_to_map(point, state, self._mount_transform())
             point_arm = point.copy()
         else:
             point_map = point.copy()
-            point_arm = map_point_to_arm(point_map, state, self._base_arm_transform)
+            point_arm = map_point_to_arm(point_map, state, self._mount_transform())
         with self._lock:
             self._target_map = point_map
             self._last_target_arm = point_arm
@@ -201,7 +209,7 @@ class MapTargetTracker:
                 self._last_reason = reason
                 return
             target_map = self._target_map.copy()
-        point_arm = map_point_to_arm(target_map, state, self._base_arm_transform)
+        point_arm = map_point_to_arm(target_map, state, self._mount_transform())
         self._set_arm_target(point_arm)
         with self._lock:
             self._last_target_arm = point_arm
@@ -219,7 +227,9 @@ class MapTargetTracker:
                     "map_pose": None,
                     "map_pose_age_s": None,
                     "map_pose_valid": False,
-                    "reason": "mount_transform_unconfigured" if self._base_arm_transform is None else None,
+                    "reason": "mount_transform_unconfigured"
+                    if self._base_arm_transform is None and self._read_mount is None
+                    else None,
                     "map_pose_error": None,
                 }
             now = self._clock()

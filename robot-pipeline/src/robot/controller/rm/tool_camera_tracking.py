@@ -12,7 +12,7 @@
 # the terms and conditions in the license file accompanying. You may not use this software except
 # in compliance with the license file.
 
-"""Point the tool +z shaft at a target and level the calibrated camera image."""
+"""Aim the tool horizontally toward a target and level the calibrated camera image."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ import numpy as np
 from robot.kinematics.rm65 import RM65_WRIST_TO_FLANGE_M
 from robot.kinematics.transforms import quat_xyzw_to_matrix
 
+from .horizontal_geometry import horizontal_direction
 from .tracking import TRACK_CONVERGED_RAD, TRACK_MAX_DT_S, TRACK_MIN_TARGET_DISTANCE_M
 
 DEFAULT_GRAVITY_DOWN_ARM = np.array([0.0, 0.0, -1.0])
@@ -37,6 +38,8 @@ TRACK_CAMERA_NEAR_STANDOFF_M = 0.1
 TRACK_CAMERA_FAR_STANDOFF_M = 0.5
 TRACK_CAMERA_NEAR_CLEARANCE_M = 0.05
 TRACK_CAMERA_FAR_CLEARANCE_M = 0.25
+TRACK_MAX_TOOL_VERTICAL_RAD = math.radians(25)
+TRACK_MAX_OPTICAL_ERROR_RAD = math.radians(35)
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,9 @@ class CameraTrackingMetrics:
     target_distance_m: float
     camera_distance_m: float
     pointing_error_rad: float | None
+    target_pointing_error_rad: float | None
+    tool_vertical_deviation_rad: float | None
+    optical_error_rad: float | None
     horizon_error_rad: float | None
     orientation_error_rad: float | None
     reason: str | None
@@ -87,6 +93,31 @@ def _camera_distance_goals(target: np.ndarray) -> tuple[float, float]:
     return standoff, clearance
 
 
+def _preferred_direction(delta: np.ndarray, down: np.ndarray):
+    """Aim at the point where possible, limiting excessive tool pitch for grasp handoff."""
+    horizontal, horizontal_length = horizontal_direction(delta, down)
+    if horizontal is None:
+        return None, None
+    vertical = float(np.dot(delta, down))
+    distance = float(np.linalg.norm(delta))
+    tilt = math.atan2(vertical, horizontal_length)
+    if abs(tilt) <= TRACK_MAX_TOOL_VERTICAL_RAD:
+        direction = delta / distance
+        derivative = (np.eye(3) - np.outer(direction, direction)) / distance
+    else:
+        direction = (
+            math.cos(TRACK_MAX_TOOL_VERTICAL_RAD) * horizontal
+            + math.copysign(math.sin(TRACK_MAX_TOOL_VERTICAL_RAD), tilt) * down
+        )
+        derivative = (
+            math.cos(TRACK_MAX_TOOL_VERTICAL_RAD)
+            * (np.eye(3) - np.outer(horizontal, horizontal))
+            @ (np.eye(3) - np.outer(down, down))
+            / horizontal_length
+        )
+    return direction, derivative
+
+
 def camera_tracking_metrics(
     kinematics,
     joint: np.ndarray,
@@ -104,16 +135,56 @@ def camera_tracking_metrics(
     distance = float(np.linalg.norm(delta))
     camera_distance = float(np.linalg.norm(point - camera_position))
     if distance < TRACK_MIN_TARGET_DISTANCE_M:
-        return CameraTrackingMetrics(distance, camera_distance, None, None, None, "target_too_close")
-    direction = delta / distance
+        return CameraTrackingMetrics(distance, camera_distance, None, None, None, None, None, None, "target_too_close")
+    direction, _ = _preferred_direction(delta, down)
     axis = flange_rotation[:, 2]
+    vertical_deviation = math.asin(float(np.clip(abs(np.dot(axis, down)), 0.0, 1.0)))
+    target_pointing = math.acos(float(np.clip(np.dot(axis, delta / distance), -1.0, 1.0)))
+    optical_direction = (point - camera_position) / camera_distance if camera_distance > 1e-9 else None
+    optical_error = (
+        math.acos(float(np.clip(np.dot(rotation[:, 2], optical_direction), -1.0, 1.0)))
+        if optical_direction is not None
+        else None
+    )
+    if direction is None:
+        return CameraTrackingMetrics(
+            distance,
+            camera_distance,
+            None,
+            target_pointing,
+            vertical_deviation,
+            optical_error,
+            None,
+            None,
+            "horizontal_target_too_close",
+        )
     pointing = math.acos(float(np.clip(np.dot(axis, direction), -1.0, 1.0)))
     optical_axis = rotation[:, 2]
     down_projection = down - np.dot(down, optical_axis) * optical_axis
     if float(np.linalg.norm(down_projection)) < _MIN_LEVEL_PROJECTION:
-        return CameraTrackingMetrics(distance, camera_distance, pointing, None, pointing, "horizon_undefined")
+        return CameraTrackingMetrics(
+            distance,
+            camera_distance,
+            pointing,
+            target_pointing,
+            vertical_deviation,
+            optical_error,
+            None,
+            pointing,
+            "horizon_undefined",
+        )
     horizon = math.atan2(float(np.dot(down, rotation[:, 0])), float(np.dot(down, rotation[:, 1])))
-    return CameraTrackingMetrics(distance, camera_distance, pointing, horizon, math.hypot(pointing, horizon), None)
+    return CameraTrackingMetrics(
+        distance,
+        camera_distance,
+        pointing,
+        target_pointing,
+        vertical_deviation,
+        optical_error,
+        horizon,
+        math.hypot(pointing, horizon),
+        None,
+    )
 
 
 def _pseudoinverse(matrix: np.ndarray, damping: float = 0.0) -> np.ndarray:
@@ -154,32 +225,37 @@ def camera_tracking_step(
     if not math.isfinite(dt) or dt <= 0:
         return CameraTrackingStep(q.copy(), wrist_ref, None)
 
-    center, flange_rotation, rotation, camera_position = _camera_state(kinematics, q, flange_camera)
+    center, flange_rotation, rotation, _ = _camera_state(kinematics, q, flange_camera)
     delta = point - center
     distance = float(np.linalg.norm(delta))
     if distance < TRACK_MIN_TARGET_DISTANCE_M:
         return CameraTrackingStep(q.copy(), wrist_ref, "target_too_close")
-    direction = delta / distance
+    direction, direction_derivative = _preferred_direction(delta, down)
+    if direction is None:
+        return CameraTrackingStep(q.copy(), wrist_ref, "horizontal_target_too_close")
     axis = flange_rotation[:, 2]
     before = camera_tracking_metrics(kinematics, q, point, flange_camera, gravity_down_arm=down)
+    seeking_view = before.optical_error_rad is not None and before.optical_error_rad > TRACK_MAX_OPTICAL_ERROR_RAD
+    if seeking_view:
+        direction = delta / distance
+        direction_derivative = (np.eye(3) - np.outer(direction, direction)) / distance
     if (
-        before.pointing_error_rad <= TRACK_CONVERGED_RAD
+        not seeking_view
+        and before.pointing_error_rad <= TRACK_CONVERGED_RAD
         and (before.horizon_error_rad is None or abs(before.horizon_error_rad) <= TRACK_CONVERGED_RAD)
-        and before.camera_distance_m >= standoff
     ):
         return CameraTrackingStep(q.copy(), wrist_ref, before.reason)
     max_step = speed * min(dt, TRACK_MAX_DT_S)
     jacobian = np.asarray(kinematics.jacobian(q), dtype=np.float64)
     angular_jacobian = jacobian[:3]
     wrist_jacobian = jacobian[3:] + RM65_WRIST_TO_FLANGE_M * (_skew(axis) @ angular_jacobian)
-    direction_projector = np.eye(3) - np.outer(direction, direction)
     cross = np.cross(axis, direction)
     cross_norm = float(np.linalg.norm(cross))
     angle = math.atan2(cross_norm, float(np.dot(axis, direction)))
     rotation_error = flange_rotation[:, 0] * angle if cross_norm < 1e-8 else cross * (angle / cross_norm)
     pointing_error = flange_rotation[:, :2].T @ rotation_error
     pointing_jacobian = flange_rotation[:, :2].T @ (
-        angular_jacobian + _skew(axis) @ direction_projector @ wrist_jacobian / distance
+        angular_jacobian + _skew(axis) @ direction_derivative @ wrist_jacobian
     )
     error_norm = float(np.linalg.norm(pointing_error))
     if error_norm > max_step:
@@ -225,20 +301,7 @@ def camera_tracking_step(
             level_error = float(np.clip(-horizon, -max_step, max_step))
             level_inverse = _pseudoinverse(level_row.reshape(1, -1))[:, 0]
             correction += available @ (level_inverse * (level_error - level_jacobian @ correction))
-            available = available @ (np.eye(6) - np.outer(level_inverse, level_row))
 
-    if before.camera_distance_m < standoff and before.camera_distance_m > 1e-8:
-        camera_offset = flange_rotation @ flange_camera[:3, 3]
-        camera_jacobian = jacobian[3:] - _skew(camera_offset) @ angular_jacobian
-        away = (camera_position - point) / before.camera_distance_m
-        distance_jacobian = away @ camera_jacobian
-        distance_row = distance_jacobian @ available
-        if float(np.linalg.norm(distance_row)) > 1e-8:
-            distance_step = min(standoff - before.camera_distance_m, 0.02)
-            correction += available @ (
-                _pseudoinverse(distance_row.reshape(1, -1), 0.01)[:, 0]
-                * (distance_step - distance_jacobian @ correction)
-            )
     max_joint_step = float(np.max(np.abs(correction)))
     if max_joint_step > max_step:
         correction *= max_step / max_joint_step
@@ -251,27 +314,34 @@ def camera_tracking_step(
             before.camera_distance_m >= clearance or after.camera_distance_m < before.camera_distance_m - 1e-5
         ):
             continue
-        pointing_improved = after.pointing_error_rad < before.pointing_error_rad - _MIN_IMPROVEMENT_RAD
-        pointing_held = (
-            before.pointing_error_rad <= TRACK_CONVERGED_RAD and after.pointing_error_rad <= TRACK_CONVERGED_RAD
-        )
+        if (
+            not seeking_view
+            and after.optical_error_rad is not None
+            and after.optical_error_rad > TRACK_MAX_OPTICAL_ERROR_RAD
+        ):
+            continue
+        if (
+            seeking_view
+            and before.optical_error_rad is not None
+            and after.optical_error_rad is not None
+            and after.optical_error_rad > before.optical_error_rad + 1e-5
+        ):
+            continue
+        before_pointing = before.target_pointing_error_rad if seeking_view else before.pointing_error_rad
+        after_pointing = after.target_pointing_error_rad if seeking_view else after.pointing_error_rad
+        pointing_improved = after_pointing < before_pointing - _MIN_IMPROVEMENT_RAD
+        pointing_held = before_pointing <= TRACK_CONVERGED_RAD and after_pointing <= TRACK_CONVERGED_RAD
         leveling_improved = (
             before.horizon_error_rad is not None
             and after.horizon_error_rad is not None
             and abs(after.horizon_error_rad) < abs(before.horizon_error_rad) - _MIN_IMPROVEMENT_RAD
         )
-        level_held = (
-            before.horizon_error_rad is not None
-            and after.horizon_error_rad is not None
-            and abs(before.horizon_error_rad) <= TRACK_CONVERGED_RAD
-            and abs(after.horizon_error_rad) <= TRACK_CONVERGED_RAD
-        )
-        distance_improved = after.camera_distance_m > before.camera_distance_m + 1e-5
-        if (
-            pointing_improved
-            or (pointing_held and leveling_improved)
-            or (pointing_held and level_held and distance_improved)
-        ):
+        # Standoff is a soft resistance to approaching, never a goal that drives retreat.
+        closing_penalty = max(0.0, min(standoff, before.camera_distance_m) - after.camera_distance_m)
+        useful_gain = before_pointing - after_pointing
+        if before.horizon_error_rad is not None and after.horizon_error_rad is not None:
+            useful_gain += max(0.0, abs(before.horizon_error_rad) - abs(after.horizon_error_rad))
+        if (pointing_improved or (pointing_held and leveling_improved)) and useful_gain > 0.5 * closing_penalty:
             return CameraTrackingStep(next_joint, wrist_ref, None)
     return CameraTrackingStep(q.copy(), wrist_ref, "tracking_stalled")
 

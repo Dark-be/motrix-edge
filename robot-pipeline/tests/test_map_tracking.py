@@ -322,3 +322,20 @@ def test_map_tracking_sensor_reads_tracker_status():
     assert sensor.read("status")["enabled"] is False
     with pytest.raises(ValueError, match="unknown tracking observation"):
         sensor.read("map_pose")
+
+
+def test_map_tracking_updates_target_when_arm_mount_moves():
+    mount = np.eye(4)
+    targets = []
+    tracker = MapTargetTracker(
+        read_map_pose=lambda: _map_pose(0, 0, 0),
+        set_arm_target=lambda point: targets.append(point.copy()),
+        base_arm_transform=lambda: mount.copy(),
+        poll_hz=None,
+    )
+    tracker.execute({"frame": "arm_base", "point": [0.4, 0, 0.3]})
+    mount[2, 3] = 0.2
+    tracker.refresh_pose()
+    tracker.tick()
+    assert np.allclose(targets[-1], [0.4, 0, 0.1])
+    assert tracker.status()["reason"] is None

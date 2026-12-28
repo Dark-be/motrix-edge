@@ -1,9 +1,13 @@
-"""Offline regression checks for calibrated image leveling with tool-axis pointing."""
+"""Offline regression checks for calibrated image leveling and horizontal tool preference."""
 
 import numpy as np
+import pytest
 from robot.calibration.frames import load_frames
 from robot.controller.rm.tool_camera_tracking import (
+    TRACK_MAX_OPTICAL_ERROR_RAD,
+    TRACK_MAX_TOOL_VERTICAL_RAD,
     _camera_distance_goals,
+    _preferred_direction,
     camera_tracking_metrics,
     camera_tracking_step,
 )
@@ -107,7 +111,9 @@ def test_side_mounted_camera_levels_and_can_approach_near_target():
         joint = step.joint
     metrics = camera_tracking_metrics(kinematics, joint, target, transform, gravity_down_arm=down_arm)
     assert 0.05 < metrics.camera_distance_m < initial.camera_distance_m
-    assert metrics.pointing_error_rad < 0.02
+    assert metrics.optical_error_rad <= TRACK_MAX_OPTICAL_ERROR_RAD
+    assert metrics.tool_vertical_deviation_rad < 0.9
+    assert metrics.target_pointing_error_rad > 0.3
     assert abs(metrics.horizon_error_rad) < 0.02
     assert np.array_equal(
         camera_tracking_step(
@@ -124,6 +130,13 @@ def test_side_mounted_camera_levels_and_can_approach_near_target():
     )
 
 
+def test_camera_aim_limits_pitch_without_discarding_actual_target_direction():
+    down = np.array([-1.0, 0.0, 0.0])
+    direction, derivative = _preferred_direction(np.array([0.4, 0.0, 0.1]), down)
+    assert np.arcsin(abs(direction @ down)) == pytest.approx(TRACK_MAX_TOOL_VERTICAL_RAD)
+    assert derivative.shape == (3, 3)
+
+
 def test_controller_reports_level_error_in_configured_gravity_frame():
     start = np.array([0.4, -1.1, 0.4, 0.0, 0.0, -0.6])
     controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(start))
@@ -136,3 +149,24 @@ def test_controller_reports_level_error_in_configured_gravity_frame():
     )
     assert status["horizon_error_rad"] == expected.horizon_error_rad
     assert status["camera_distance_m"] == expected.camera_distance_m
+
+
+def test_controller_does_not_report_converged_when_target_is_outside_camera_view():
+    kinematics = Rm65Kinematics()
+    transform = _calibration()
+    q = np.array([0.0, -1.5708, 0.0, 0.0, 0.0, 0.0])
+    distant = np.array([1.0, 0.0, 0.6])
+    for _ in range(200):
+        q = camera_tracking_step(
+            kinematics, q, distant, transform, wrist_ref=None, max_joint_speed_rad_s=1.5, dt=1 / 30
+        ).joint
+    flange = quat_xyzw_to_matrix(kinematics.pose(q)[3:])
+    wrist = kinematics.pose(q)[:3] - 0.144 * flange[:, 2]
+    close_target = wrist + 0.1 * flange[:, 2]
+    controller = RmController("arm", RM_CONFIG, arm=ArmChannel(), udp=JointStream(q))
+    controller.set_tool_camera_calibration(transform)
+    controller.execute("track_target", close_target.tolist())
+    status = controller.read("tracking")
+    assert status["pointing_error_rad"] < 0.01
+    assert status["optical_error_rad"] > TRACK_MAX_OPTICAL_ERROR_RAD
+    assert status["converged"] is False

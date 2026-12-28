@@ -41,7 +41,7 @@ from .controller import Controller
 from .rm.grasp_planning import plan_rm_grasp
 from .rm.move_feedback import JointMoveFeedback
 from .rm.protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
-from .rm.tool_camera_tracking import camera_tracking_metrics, camera_tracking_step
+from .rm.tool_camera_tracking import TRACK_MAX_OPTICAL_ERROR_RAD, camera_tracking_metrics, camera_tracking_step
 from .rm.tracking import TRACK_CONVERGED_RAD, tracking_metrics, tracking_step, wrist_center
 
 
@@ -255,6 +255,9 @@ class RmController(Controller):
                     "target_distance_m": None,
                     "camera_distance_m": None,
                     "pointing_error_rad": None,
+                    "target_pointing_error_rad": None,
+                    "tool_vertical_deviation_rad": None,
+                    "optical_error_rad": None,
                     "horizon_error_rad": None,
                     "orientation_error_rad": None,
                     "converged": False,
@@ -268,6 +271,9 @@ class RmController(Controller):
                 camera_distance = None
                 desired_rpy = None if metrics.desired_rpy is None else metrics.desired_rpy.tolist()
                 orientation_error = metrics.orientation_error_rad
+                target_pointing_error = None
+                tool_vertical_deviation = None
+                optical_error = None
                 converged = orientation_error is not None and orientation_error <= TRACK_CONVERGED_RAD
             else:
                 metrics = camera_tracking_metrics(
@@ -281,9 +287,14 @@ class RmController(Controller):
                 camera_distance = metrics.camera_distance_m
                 desired_rpy = None
                 orientation_error = metrics.orientation_error_rad
+                target_pointing_error = metrics.target_pointing_error_rad
+                tool_vertical_deviation = metrics.tool_vertical_deviation_rad
+                optical_error = metrics.optical_error_rad
                 converged = (
                     metrics.pointing_error_rad is not None
                     and metrics.pointing_error_rad <= TRACK_CONVERGED_RAD
+                    and metrics.optical_error_rad is not None
+                    and metrics.optical_error_rad <= TRACK_MAX_OPTICAL_ERROR_RAD
                     and horizon_error is not None
                     and abs(horizon_error) <= TRACK_CONVERGED_RAD
                 )
@@ -296,6 +307,9 @@ class RmController(Controller):
                 "target_distance_m": metrics.target_distance_m,
                 "camera_distance_m": camera_distance,
                 "pointing_error_rad": metrics.pointing_error_rad,
+                "target_pointing_error_rad": target_pointing_error,
+                "tool_vertical_deviation_rad": tool_vertical_deviation,
+                "optical_error_rad": optical_error,
                 "horizon_error_rad": horizon_error,
                 "orientation_error_rad": orientation_error,
                 "converged": bool(converged),
