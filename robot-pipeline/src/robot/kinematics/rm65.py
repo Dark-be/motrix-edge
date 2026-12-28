@@ -21,7 +21,7 @@ import numpy as np
 
 from .motrix import MotrixKinematics
 
-_RELATIVE_PATH = Path("assets/robots/rm65/rm65.xml")
+_RELATIVE_PATH = Path("assets/robots/rm65/mjcf/arm/rm65.xml")
 _SOURCE_PATH = Path(__file__).resolve().parents[3] / _RELATIVE_PATH
 _INSTALLED_PATH = Path(sysconfig.get_path("data")) / "share/robot-pipeline" / _RELATIVE_PATH
 RM65_MODEL_PATH = _SOURCE_PATH if _SOURCE_PATH.is_file() else _INSTALLED_PATH

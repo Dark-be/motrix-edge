@@ -18,9 +18,7 @@ import hashlib
 import threading
 from pathlib import Path
 
-import motrixsim
 import numpy as np
-from motrixsim import ik
 
 
 class MotrixKinematics:
@@ -38,14 +36,35 @@ class MotrixKinematics:
             raise ValueError("joint limits must satisfy min <= max")
         self.joint_limits = limits.copy()
         self.joint_limits.setflags(write=False)
-        self._model = motrixsim.load_model(str(model_path))
+        self._model_path = model_path
         self.model_sha256 = hashlib.sha256(model_path.read_bytes()).hexdigest()
-        self._chain = ik.IkChain(self._model, end_link=end_link)
-        if self._chain.num_dof_pos != self.DOF:
-            raise RuntimeError(f"MJCF must expose {self.DOF} DoF, got {self._chain.num_dof_pos}")
+        self._end_link = end_link
+        self._model = None
+        self._chain_value = None
+        self._load_lock = threading.Lock()
         self._thread_state = threading.local()
 
+    @property
+    def _chain(self):
+        with self._load_lock:
+            if self._chain_value is None:
+                try:
+                    import motrixsim
+                    from motrixsim import ik
+                except ImportError as exc:
+                    raise RuntimeError("FK/IK requires robot-pipeline[kinematics]") from exc
+                model = motrixsim.load_model(str(self._model_path))
+                chain = ik.IkChain(model, end_link=self._end_link)
+                if chain.num_dof_pos != self.DOF:
+                    raise RuntimeError(f"MJCF must expose {self.DOF} DoF, got {chain.num_dof_pos}")
+                self._model = model
+                self._chain_value = chain
+        return self._chain_value
+
     def _data(self):
+        self._chain  # Initialize the model before allocating per-thread state.
+        import motrixsim
+
         data = getattr(self._thread_state, "data", None)
         if data is None:
             data = motrixsim.SceneData(self._model)
@@ -82,6 +101,8 @@ class MotrixKinematics:
         damping: float,
     ) -> np.ndarray:
         data = self._set_state(seed)
+        from motrixsim import ik
+
         solver = ik.DlsSolver(
             max_iter=max_iters,
             step_size=step_size,

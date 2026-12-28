@@ -1,0 +1,5 @@
+Standard RM65 kinematics derivative. See ../../README.md.
+Source https://github.com/RealManRobot/ros2_rm_robot
+Commit 5f6c295d4f181c8428302e211e9cb53a4c3983bf
+Path rm_description/urdf/rm_65.urdf
+Apache-2.0 license retained as LICENSE.

@@ -23,7 +23,6 @@ dependencies = [
   # 契约单点：robot server 复用 motrix_edge.adapter.{base,http_contract,shm_contract}
   # （同仓 path 依赖；uv sync 自动以 editable 方式装入本子项目环境）
   "motrix-edge",
-  "motrixsim==0.10.1",
 ]
 
 [dependency-groups]
@@ -34,6 +33,7 @@ dev = ["pytest"]
 motrix-edge = { path = "../", editable = true }
 
 [project.optional-dependencies]
+kinematics = ["motrixsim==0.10.1"]
 # ===== 硬件相关（按需安装）=====
 # 相机设备
 realsense = ["pyrealsense2"]
@@ -63,11 +63,14 @@ exclude = ["tests*", "third_party*", "docs*", "assets*", "packages*", "build*"]
 
 # MJCF 位于源码树的 assets 下；构建 wheel 时复制到标准 share 目录，运行时同时支持源码与安装布局。
 [tool.setuptools.data-files]
-"share/robot-pipeline/assets/robots/rm65" = [
-  "assets/robots/rm65/LICENSE",
-  "assets/robots/rm65/README.md",
-  "assets/robots/rm65/rm_65.urdf",
-  "assets/robots/rm65/rm65.xml",
+"share/robot-pipeline/assets/robots/rm65" = ["assets/robots/rm65/README.md"]
+"share/robot-pipeline/assets/robots/rm65/mjcf/arm" = [
+  "assets/robots/rm65/mjcf/arm/LICENSE",
+  "assets/robots/rm65/mjcf/arm/NOTICES",
+  "assets/robots/rm65/mjcf/arm/rm65.xml",
+]
+"share/robot-pipeline/assets/robots/rm65/mjcf/arm/resources/src/rm_description/urdf" = [
+  "assets/robots/rm65/mjcf/arm/resources/src/rm_description/urdf/*.urdf",
 ]
 "share/robot-pipeline/assets/robots/piper" = ["assets/robots/piper/README.md"]
 "share/robot-pipeline/assets/robots/piper/mjcf/arm" = [
