@@ -178,6 +178,10 @@ class RealsenseSensor(Sensor):
         color = _intrinsics_payload(profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics())
         result = {"color": color, "depth_alignment": self.depth_alignment}
         if self.enable_depth:
+            scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
+            if not math.isfinite(scale) or scale <= 0:
+                raise RuntimeError("camera depth scale must be finite and positive")
+            result["depth_scale_m"] = scale
             raw_depth = _intrinsics_payload(
                 profile.get_stream(rs.stream.depth).as_video_stream_profile().get_intrinsics()
             )
@@ -242,6 +246,7 @@ class RealsenseSensor(Sensor):
         if self.enable_depth:
             depth_frame = source_frames["depth"]
             image["depth"] = np.asanyarray(depth_frame.get_data()).copy()
+            image["depth_scale_m"] = self.intrinsics["depth_scale_m"]
 
         return image
 

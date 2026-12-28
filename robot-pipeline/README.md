@@ -114,3 +114,28 @@ uv run pytest
 ```
 
 硬件连接、导航到位和真实采集吞吐需要在对应设备上验证。
+
+## 真机与仿真共用的像素定位
+
+先读取 `GET /v2/observations?component=scene&name=snapshot`，从返回的 `value` 获取 `snapshot_id`、彩色图及深度查询元数据。在该彩色图的原始分辨率下选择整数像素，再提交：
+
+```json
+{
+    "component": "robot",
+    "operation": "pixel_to_point",
+    "target": {
+        "snapshot_id": "从快照返回值获取",
+        "u": 160,
+        "v": 120,
+        "frame": "arm_base"
+    }
+}
+```
+
+机器人服务入口为 `POST /v2/commands`；通过 Edge 时沿用现有具名命令路由和租约。`frame` 支持 `camera`（光学坐标：右、下、前）和 `arm_base`（机械臂基座系）。返回 `point`、`depth_m`、`length_unit: "m"`、像素、快照 ID 和深度时间戳；不执行运动，也不提供仿真物体真值。物体表面点不是完整抓取位姿，后续仍需抓取规划。
+
+快照最多缓存 8 帧、保留 30 秒，断开后清空；查询只使用该快照的深度和标定，不重新取图或读取当前机械臂位姿。无效深度、越界、未知/过期 ID、未对齐深度、缺少深度比例、超过 50 ms 的 RGB/深度时间差、采集期间机械臂运动都会明确报错。图像缩放后需要先把像素换算回原分辨率。支持无畸变和 Brown-Conrady，其他畸变模型明确拒绝；运动检查并不等于硬件时间同步，真机请停稳后取图。
+
+真机需启用深度并设置 `alignment: aligned_to_color`，`depth_scale_m` 从设备读取；仿真默认开启对齐深度。深度流同为 PNG/`16UC1`，头字段包含 `X-Depth-Scale-M`、`X-Depth-Invalid-Value: 0`、`X-Depth-Alignment`、`X-Timestamp-Ns`；Edge 保留这些字段。解码后 `depth_m = raw_depth * depth_scale_m`，不能默认所有设备单位都是毫米。真机的 `scene.snapshot.images.depth` 也包含比例与无效值定义；仿真快照按所选像素查询深度。
+
+多个像素可通过 `pixels_to_points` 一次查询：target 为 `snapshot_id`、`pixels: [[u, v], ...]`（1–64 点）和 `frame`，返回 `samples`。无效深度只在对应 sample 返回 `error`；其余快照或参数错误使整个请求失败。真机从缓存深度图采样，仿真对截图时刻冻结的完整场景计算射线；两者坐标与单位契约一致。

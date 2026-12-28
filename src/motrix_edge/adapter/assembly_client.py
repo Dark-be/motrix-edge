@@ -94,7 +94,14 @@ class AssemblyClient:
             {
                 key: value
                 for key, value in response.headers.items()
-                if key.lower() in {"x-timestamp-ns", "x-depth-alignment", "x-depth-encoding"}
+                if key.lower()
+                in {
+                    "x-timestamp-ns",
+                    "x-depth-alignment",
+                    "x-depth-encoding",
+                    "x-depth-scale-m",
+                    "x-depth-invalid-value",
+                }
             },
         )
 

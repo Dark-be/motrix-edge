@@ -126,6 +126,9 @@ class RealsenseCameraSensor(Sensor):
         if channel == "depth":
             headers["X-Depth-Alignment"] = self.depth_alignment
             headers["X-Depth-Encoding"] = "16UC1"
+            if "depth_scale_m" in frame:
+                headers["X-Depth-Scale-M"] = str(frame["depth_scale_m"])
+            headers["X-Depth-Invalid-Value"] = "0"
         return encoded.tobytes(), mime, headers
 
     def read_stream(self, observation: str, channel: str) -> tuple[bytes, str, dict[str, str]]:

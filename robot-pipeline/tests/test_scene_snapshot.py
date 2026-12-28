@@ -48,6 +48,7 @@ def _intrinsics():
         },
         "depth_alignment": "aligned_to_color",
         "depth_intrinsics_source": "color",
+        "depth_scale_m": 0.001,
     }
 
 
@@ -340,3 +341,203 @@ def test_static_calibration_can_be_disabled_but_scene_needs_it():
     model["scene"] = {"camera": "camera/wrist"}
     with pytest.raises(ValueError, match="requires robot.calibration"):
         build_robot(model)
+
+
+def _scene_for_pixels():
+    camera, driver = _camera()
+    scene = SceneSnapshot(
+        "scene",
+        arm=FakeArm(),
+        base=FakeBase(),
+        camera=camera,
+        calibration=load_frames(CALIBRATION),
+        camera_name="cam_wrist",
+    )
+    scene.connect()
+    return scene, driver
+
+
+def test_pixel_query_uses_cached_depth_scale_and_pose():
+    scene, driver = _scene_for_pixels()
+    snapshot = scene.read("snapshot")
+    request = {"snapshot_id": snapshot["snapshot_id"], "u": 3, "v": 2, "frame": "camera"}
+    result = scene.pixel_to_point(request)
+    np.testing.assert_allclose(result["point"], [0.25, 0, 1])
+    expected = transform_point(np.array(snapshot["calibration"]["T_arm_cam"]), result["point"])
+    scene.arm.transform[:3, 3] = [10, 20, 30]
+    # Mutating the public result cannot alter the stored frame calibration.
+    snapshot["calibration"]["T_arm_cam"][0][3] = -999
+    snapshot["camera"]["intrinsics"]["depth_scale_m"] = 10
+    np.testing.assert_allclose(scene.pixel_to_point({**request, "frame": "arm_base"})["point"], expected)
+    assert driver.information_calls == 1
+    scene.disconnect()
+    scene.connect()
+    with pytest.raises(ValueError, match="expired"):
+        scene.pixel_to_point(request)
+
+
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ({"u": -1}, "outside"),
+        ({"v": 4}, "outside"),
+        ({"u": True}, "integer"),
+        ({"frame": "map"}, "frame"),
+        ({"snapshot_id": "missing"}, "expired"),
+    ],
+)
+def test_pixel_query_rejects_bad_requests(change, error):
+    scene, _ = _scene_for_pixels()
+    snapshot = scene.read("snapshot")
+    with pytest.raises(ValueError, match=error):
+        scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera", **change})
+
+
+def test_pixel_query_invalid_depth_alignment_expiry_and_eviction(monkeypatch):
+    scene, driver = _scene_for_pixels()
+    original = driver.get_information
+
+    def invalid():
+        frame = original()
+        frame["depth"][2, 2] = 0
+        return frame
+
+    monkeypatch.setattr(driver, "get_information", invalid)
+    snapshot = scene.read("snapshot")
+    request = {"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"}
+    with pytest.raises(ValueError, match="invalid depth"):
+        scene.pixel_to_point(request)
+    scene.camera.depth_alignment = "raw"
+    raw = scene.read("snapshot")
+    with pytest.raises(ValueError, match="aligned_to_color"):
+        scene.pixel_to_point({**request, "snapshot_id": raw["snapshot_id"]})
+    for _ in range(scene.CACHE_SIZE):
+        scene.read("snapshot")
+    with pytest.raises(ValueError, match="expired"):
+        scene.pixel_to_point(request)
+    latest = scene.read("snapshot")
+    monkeypatch.setattr("robot.composition.scene_snapshot.time.monotonic", lambda: 1e30)
+    with pytest.raises(ValueError, match="expired"):
+        scene.pixel_to_point({**request, "snapshot_id": latest["snapshot_id"]})
+
+
+@pytest.mark.parametrize(
+    "field,value,error",
+    [
+        ("depth_scale_m", None, "depth_scale"),
+        ("depth_scale_m", float("nan"), "depth_scale"),
+        ("model", "inverse_brown_conrady", "unsupported distortion"),
+    ],
+)
+def test_pixel_query_rejects_unusable_calibration(monkeypatch, field, value, error):
+    scene, driver = _scene_for_pixels()
+    intrinsics = _intrinsics()
+    if field == "model":
+        intrinsics["color"][field] = value
+    else:
+        intrinsics[field] = value
+    monkeypatch.setattr(driver, "get_intrinsics", lambda: intrinsics)
+    snapshot = scene.read("snapshot")
+    with pytest.raises(ValueError, match=error):
+        scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"})
+
+
+def test_hardware_assembly_exposes_same_pixel_command_over_http(monkeypatch):
+    from fastapi.testclient import TestClient
+    from server.assembly_server import create_assembly_app
+
+    from motrix_edge.adapter.assembly_client import AssemblyClient
+
+    model = _model_with_calibration()
+    model["sensors"] = {
+        "camera/wrist": {
+            "serial": "fake-camera",
+            "stream": {
+                "color": {"width": 4, "height": 4, "fps": 30},
+                "depth": {"width": 4, "height": 4, "fps": 30, "alignment": "aligned_to_color"},
+            },
+        }
+    }
+    model["scene"] = {"camera": "camera/wrist"}
+    robot = build_robot(model)
+    scene, _ = _scene_for_pixels()
+    robot.sensors["scene"] = scene
+    robot.ready = True
+    monkeypatch.setattr(robot, "tick", lambda dt: None)
+    monkeypatch.setattr(robot, "disconnect", lambda: scene.disconnect())
+    with TestClient(create_assembly_app(robot, control_hz=50)) as http:
+        edge = AssemblyClient("http://testserver", client=http)
+        snapshot = edge.observe("scene", "snapshot")
+        point = edge.execute(
+            "robot", "pixel_to_point", {"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"}
+        )
+        assert point["point"] == [0, 0, 1]
+        assert {"name": "pixel_to_point"} in robot.manifest()["compositions"]
+
+
+def test_pixel_query_rejects_arm_motion_and_timestamp_skew(monkeypatch):
+    scene, driver = _scene_for_pixels()
+    read_frame = driver.get_information
+
+    def moving_frame():
+        scene.arm.joint += 0.1
+        return read_frame()
+
+    monkeypatch.setattr(driver, "get_information", moving_frame)
+    snapshot = scene.read("snapshot")
+    request = {"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"}
+    with pytest.raises(ValueError, match="arm moved"):
+        scene.pixel_to_point(request)
+
+    def skewed_frame():
+        frame = read_frame()
+        frame["timestamps_ns"]["depth"] += 100_000_000
+        return frame
+
+    monkeypatch.setattr(driver, "get_information", skewed_frame)
+    snapshot = scene.read("snapshot")
+    with pytest.raises(ValueError, match="timestamps"):
+        scene.pixel_to_point({**request, "snapshot_id": snapshot["snapshot_id"]})
+
+
+def test_pixel_query_uses_nonmillimetre_device_scale(monkeypatch):
+    scene, driver = _scene_for_pixels()
+    intrinsics = _intrinsics()
+    intrinsics["depth_scale_m"] = 0.0001
+    monkeypatch.setattr(driver, "get_intrinsics", lambda: intrinsics)
+    snapshot = scene.read("snapshot")
+    result = scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"})
+    assert result["point"] == [0, 0, 0.1]
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_batch_pixels_share_snapshot_and_invalid_depth_is_local(sparse):
+    from robot.sensor.depth_samples import DepthSamples
+
+    scene, driver = _scene_for_pixels()
+    frame = driver.get_information()
+    frame["depth"][1, 1] = 0
+    queries = []
+    if sparse:
+        depth = frame["depth"].copy()
+
+        def sample(u, v):
+            queries.append((u, v))
+            return depth[v, u]
+
+        frame["depth"] = DepthSamples((4, 4), sample)
+        scene.camera.read_snapshot = lambda: frame
+    else:
+        driver.get_information = lambda: frame
+    snapshot = scene.read("snapshot")
+    assert queries == []
+    assert ("depth" in snapshot["images"]) is not sparse
+    result = scene.pixels_to_points(
+        {"snapshot_id": snapshot["snapshot_id"], "pixels": [[2, 2], [1, 1]], "frame": "camera"}
+    )
+    assert result["samples"][0]["point"] == [0, 0, 1]
+    assert result["samples"][1]["error"] == "pixel has invalid depth"
+    if sparse:
+        assert queries == [(2, 2), (1, 1)]
+    scene.disconnect()
+    assert not scene._snapshots

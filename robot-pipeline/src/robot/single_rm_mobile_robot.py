@@ -39,10 +39,7 @@ class SingleRmMobileRobot(BaseRobot):
     def __init__(self, config: dict[str, Any], *, collector: dict | None = None, control_hz: float = 100.0):
         if collector is not None:
             raise ValueError("single RM mobile has no capture mapping")
-        devices = config["controllers"]
-        arm = RmController("arm", devices["arm"])
-        base = WaterBaseController("base", devices["base"])
-        cameras = {name: RealsenseCameraSensor(name, settings) for name, settings in config.get("sensors", {}).items()}
+        arm, base, cameras = self._assemble_devices(config)
         sensors: dict[str, Any] = dict(cameras)
         map_tracking = config.get("map_tracking", {})
         if not isinstance(map_tracking, dict) or set(map_tracking) - {"T_base_arm"}:
@@ -102,11 +99,20 @@ class SingleRmMobileRobot(BaseRobot):
                 calibration=calibration,
                 camera_name=camera_name,
             )
+            self.OPERATIONS = (*self.OPERATIONS, "pixel_to_point", "pixels_to_points")
 
         super().__init__(
             config["name"],
             controllers={"arm": arm, "base": base},
             sensors=sensors,
+        )
+
+    def _assemble_devices(self, config: dict):
+        devices = config["controllers"]
+        return (
+            RmController("arm", devices["arm"]),
+            WaterBaseController("base", devices["base"]),
+            {name: RealsenseCameraSensor(name, settings) for name, settings in config.get("sensors", {}).items()},
         )
 
     def _read_map_pose(self) -> dict[str, Any]:
@@ -125,6 +131,10 @@ class SingleRmMobileRobot(BaseRobot):
         return super().execute(component, operation, target)
 
     def execute_robot(self, operation: str, target: Any) -> Any:
+        if operation == "pixel_to_point":
+            return self.sensors["scene"].pixel_to_point(target)
+        if operation == "pixels_to_points":
+            return self.sensors["scene"].pixels_to_points(target)
         if operation == "track_map_target":
             return self._map_tracker.execute(target)
         raise ValueError(f"unknown robot operation {operation!r}")

@@ -17,13 +17,19 @@
 from __future__ import annotations
 
 import base64
+import copy
 import threading
 import time
+import uuid
+from collections import OrderedDict
 from typing import Any, Protocol
 
+import cv2
 import numpy as np
 
 from robot.calibration.frames import FrameCalibration
+from robot.kinematics.transforms import back_project_pixel, transform_point
+from robot.sensor.depth_samples import DepthSamples
 from robot.sensor.sensor import Sensor
 
 ARM_MOVING_TOL_RAD = 0.01
@@ -55,6 +61,8 @@ class SceneSnapshot(Sensor):
 
     KIND = "scene"
     OBSERVATIONS = ("snapshot",)
+    CACHE_SIZE = 8
+    CACHE_TTL_S = 30.0
 
     def __init__(
         self,
@@ -76,6 +84,7 @@ class SceneSnapshot(Sensor):
         self.camera_name = camera_name
         self._lock = threading.RLock()
         self._connected = False
+        self._snapshots = OrderedDict()
         # Validate the calibration entry at construction, before any hardware lookup.
         self.calibration.flange_camera(camera_name)
 
@@ -83,7 +92,106 @@ class SceneSnapshot(Sensor):
         self._connected = True
 
     def disconnect(self) -> None:
-        self._connected = False
+        with self._lock:
+            self._connected = False
+            self._snapshots.clear()
+
+    def pixel_to_point(self, target: dict) -> dict:
+        """Read-only projection of a color pixel using an immutable RGB-D snapshot."""
+        if not isinstance(target, dict) or set(target) != {"snapshot_id", "u", "v", "frame"}:
+            raise ValueError("pixel_to_point requires snapshot_id, u, v and frame")
+        snapshot_id, u, v, frame = (target[k] for k in ("snapshot_id", "u", "v", "frame"))
+        if not isinstance(snapshot_id, str) or type(u) is not int or type(v) is not int:
+            raise ValueError("snapshot_id must be a string; u and v must be integer pixels")
+        if frame not in ("camera", "arm_base"):
+            raise ValueError("frame must be camera or arm_base")
+        with self._lock:
+            if not self._connected:
+                raise RuntimeError("scene sensor is not connected")
+            self._expire_snapshots()
+            cached = self._snapshots.get(snapshot_id)
+            if cached is None:
+                raise ValueError("unknown or expired snapshot_id; capture a new scene snapshot")
+            _, depth, snapshot = cached
+            if depth is None or snapshot["camera"]["depth_alignment"] != "aligned_to_color":
+                raise ValueError("pixel_to_point requires depth aligned_to_color")
+            if snapshot["sync"]["arm_moved_during_capture"]:
+                raise ValueError("arm moved during capture; stop and capture again")
+            delta = snapshot["sync"]["color_depth_delta_ns"]
+            if delta is None or abs(delta) > 50_000_000:
+                raise ValueError("color/depth timestamps must be within 50 ms")
+            scale = snapshot["camera"]["intrinsics"].get("depth_scale_m")
+            if type(scale) not in (float, int) or not np.isfinite(scale) or scale <= 0:
+                raise ValueError("snapshot has no valid depth_scale_m")
+            intrinsics = snapshot["camera"]["intrinsics"]["color"]
+            if (
+                not isinstance(depth, (np.ndarray, DepthSamples))
+                or (isinstance(depth, np.ndarray) and depth.dtype != np.uint16)
+                or depth.shape != (intrinsics["height"], intrinsics["width"])
+            ):
+                raise ValueError("depth must be uint16 and match color dimensions")
+            if not (0 <= u < depth.shape[1] and 0 <= v < depth.shape[0]):
+                raise ValueError("pixel is outside the snapshot image")
+            z = int(depth.sample(u, v) if isinstance(depth, DepthSamples) else depth[v, u]) * scale
+            if z <= 0:
+                raise ValueError("pixel has invalid depth")
+            # Validate the pinhole calibration even when distortion is present.
+            point = back_project_pixel(u, v, z, intrinsics)
+            model = intrinsics.get("model", "none")
+            coeffs = np.asarray(intrinsics.get("coeffs", [0] * 5), dtype=float)
+            if coeffs.shape != (5,) or not np.all(np.isfinite(coeffs)):
+                raise ValueError("invalid distortion coefficients")
+            if model not in ("none", "brown_conrady"):
+                raise ValueError(f"unsupported distortion model {model!r}")
+            if np.any(coeffs):
+                if model == "none":
+                    raise ValueError("nonzero distortion with model none")
+                k = intrinsics
+                matrix = np.array([[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], dtype=float)
+                xy = cv2.undistortPoints(np.array([[[u, v]]], dtype=float), matrix, coeffs)[0, 0]
+                point = np.array([xy[0] * z, xy[1] * z, z])
+            if frame == "arm_base":
+                point = transform_point(np.asarray(snapshot["calibration"]["T_arm_cam"]), point)
+            return {
+                "snapshot_id": snapshot_id,
+                "pixel": [u, v],
+                "frame": frame,
+                "point": point.tolist(),
+                "depth_m": float(z),
+                "length_unit": "m",
+                "timestamp_ns": snapshot["camera"]["depth_query"]["timestamp_ns"],
+            }
+
+    def pixels_to_points(self, target: dict) -> dict:
+        """Project a bounded selection, keeping invalid depth local to each pixel."""
+        if not isinstance(target, dict) or set(target) != {"snapshot_id", "pixels", "frame"}:
+            raise ValueError("pixels_to_points requires snapshot_id, pixels and frame")
+        pixels = target["pixels"]
+        if (
+            not isinstance(pixels, list)
+            or not 1 <= len(pixels) <= 64
+            or any(not isinstance(p, list) or len(p) != 2 or any(type(v) is not int for v in p) for p in pixels)
+        ):
+            raise ValueError("pixels requires 1 to 64 integer [u, v] pairs")
+        samples = []
+        with self._lock:
+            for u, v in pixels:
+                try:
+                    samples.append(
+                        self.pixel_to_point(
+                            {"snapshot_id": target["snapshot_id"], "u": u, "v": v, "frame": target["frame"]}
+                        )
+                    )
+                except ValueError as exc:
+                    if str(exc) != "pixel has invalid depth":
+                        raise
+                    samples.append({"snapshot_id": target["snapshot_id"], "pixel": [u, v], "error": str(exc)})
+        return {"snapshot_id": target["snapshot_id"], "samples": samples}
+
+    def _expire_snapshots(self):
+        now = time.monotonic()
+        while self._snapshots and now - next(iter(self._snapshots.values()))[0] > self.CACHE_TTL_S:
+            self._snapshots.popitem(last=False)
 
     def read(self, observation: str) -> Any:
         if observation != "snapshot":
@@ -96,7 +204,8 @@ class SceneSnapshot(Sensor):
     def _snapshot(self) -> dict[str, Any]:
         started_ns = time.time_ns()
         joint_before = self._joint()
-        frame = self.camera.read("frame")
+        read_snapshot = getattr(self.camera, "read_snapshot", None)
+        frame = read_snapshot() if read_snapshot is not None else self.camera.read("frame")
         captured_at_ns = time.time_ns()
         joint_after = self._joint()
         arm_observed_ns = time.time_ns()
@@ -142,14 +251,17 @@ class SceneSnapshot(Sensor):
                 "height": int(depth.shape[0]),
                 "timestamp_ns": self._timestamp_ns(frame, "depth"),
                 "depth_alignment": self.camera.depth_alignment,
+                "depth_scale_m": intrinsics.get("depth_scale_m"),
+                "invalid_value": 0,
                 "data_base64": base64.b64encode(depth_bytes).decode("ascii"),
             }
 
         color_ts = images["color"]["timestamp_ns"]
-        depth_ts = images.get("depth", {}).get("timestamp_ns")
+        depth_ts = self._timestamp_ns(frame, "depth") if depth is not None else None
         color_depth_delta_ns = int(depth_ts) - int(color_ts) if color_ts is not None and depth_ts is not None else None
         camera_metadata = self.calibration.camera_metadata(self.camera_name)
-        return {
+        snapshot = {
+            "snapshot_id": uuid.uuid4().hex,
             "capture_started_ns": started_ns,
             "captured_at_ns": captured_at_ns,
             "camera": {
@@ -157,6 +269,12 @@ class SceneSnapshot(Sensor):
                 "name": self.camera_name,
                 "depth_alignment": self.camera.depth_alignment,
                 "intrinsics": intrinsics,
+                "depth_query": {
+                    "mode": "on_demand" if isinstance(depth, DepthSamples) else "image",
+                    "timestamp_ns": depth_ts,
+                }
+                if depth is not None
+                else None,
             },
             "images": images,
             "arm": {
@@ -191,6 +309,19 @@ class SceneSnapshot(Sensor):
                 "base_observed_at_ns": base_observed_ns,
             },
         }
+        self._expire_snapshots()
+        # Cache only metadata and the depth source; do not duplicate encoded image payloads.
+        metadata = copy.deepcopy(snapshot)
+        for image in metadata["images"].values():
+            image.pop("data_base64", None)
+        self._snapshots[snapshot["snapshot_id"]] = (
+            time.monotonic(),
+            depth.copy() if isinstance(depth, np.ndarray) else depth,
+            metadata,
+        )
+        while len(self._snapshots) > self.CACHE_SIZE:
+            self._snapshots.popitem(last=False)
+        return snapshot
 
     def _joint(self) -> np.ndarray:
         joint = np.asarray(self.arm.read("joint"), dtype=np.float64).reshape(-1)

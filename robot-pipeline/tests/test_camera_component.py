@@ -122,6 +122,7 @@ def test_camera_stream_encodes_color_and_depth_with_metadata():
             return {
                 "color": np.full((2, 2, 3), [255, 0, 0], dtype=np.uint8),
                 "depth": np.full((2, 2), 1234, dtype=np.uint16),
+                "depth_scale_m": 0.0001,
                 "timestamps_ns": {"color": 11, "depth": 12},
             }
 
@@ -149,6 +150,8 @@ def test_camera_stream_encodes_color_and_depth_with_metadata():
         "X-Timestamp-Ns": "12",
         "X-Depth-Alignment": "aligned_to_color",
         "X-Depth-Encoding": "16UC1",
+        "X-Depth-Scale-M": "0.0001",
+        "X-Depth-Invalid-Value": "0",
     }
     assert np.all(cv2.imdecode(np.frombuffer(depth, dtype=np.uint8), cv2.IMREAD_UNCHANGED) == 1234)
     robot.disconnect()
@@ -198,3 +201,24 @@ def test_realsense_encoding_failure_is_reported(monkeypatch):
     monkeypatch.setattr(cv2, "imencode", lambda *args: (False, None))
     with pytest.raises(RuntimeError, match="encoding failed"):
         camera.read_stream("frame", "color")
+
+
+def test_realsense_driver_reads_actual_device_depth_scale():
+    rs = pytest.importorskip("pyrealsense2")
+    from types import SimpleNamespace
+
+    from robot.sensor.drivers.realsense import RealsenseSensor
+
+    intr = SimpleNamespace(width=4, height=4, fx=4, fy=4, ppx=2, ppy=2, model=rs.distortion.none, coeffs=[0] * 5)
+    stream = SimpleNamespace(get_intrinsics=lambda: intr)
+    stream.as_video_stream_profile = lambda: stream
+    sensor = SimpleNamespace(get_depth_scale=lambda: 0.0001)
+    profile = SimpleNamespace(
+        get_stream=lambda _: stream, get_device=lambda: SimpleNamespace(first_depth_sensor=lambda: sensor)
+    )
+    driver = RealsenseSensor("fake")
+    driver.enable_depth = True
+    driver.depth_alignment = "aligned_to_color"
+    result = driver._read_intrinsics(profile)
+    assert result["depth_scale_m"] == 0.0001
+    assert result["depth"] == result["color"]
