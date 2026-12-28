@@ -116,6 +116,41 @@ def test_move_delta_reaches_relative_pose(delta, expected):
     assert all(1.0 >= abs(angular) for _, angular in chassis.commands)
 
 
+def test_move_delta_controls_past_reporting_tolerance_then_settles():
+    chassis = SimChassis()
+    mover, _joy, now = _mover(chassis)
+    mover.start({"forward_m": 0.10, "turn_rad": 0.04})
+    while mover.status()["phase"] != "settle":
+        assert mover.step(now[0])
+        now[0] += 0.1
+    assert mover.status()["state"] == "running"
+    assert chassis.commands[-1] == (0.0, 0.0)
+    assert mover.status()["final_error"] is None
+    _run_until_terminal(mover, now)
+    status = mover.status()
+    assert status["state"] == "succeeded"
+    assert status["settled_s"] >= 0.2
+    assert status["final_error"]["position_m"] <= 0.01
+    assert status["final_error"]["heading_rad"] <= 0.01
+
+
+def test_move_delta_recontrols_if_pose_drifts_outside_tolerance_while_settling():
+    chassis = SimChassis()
+    mover, _joy, now = _mover(chassis)
+    mover.start({"turn_rad": 0.04})
+    while mover.status()["phase"] != "settle":
+        assert mover.step(now[0])
+        now[0] += 0.1
+    assert mover.step(now[0])
+    chassis.theta -= 0.06
+    now[0] += 0.1
+    assert mover.step(now[0])
+    assert mover.status()["phase"] == "rotate"
+    assert mover.status()["settled_s"] == 0.0
+    _run_until_terminal(mover, now)
+    assert mover.status()["state"] == "succeeded"
+
+
 def test_move_delta_reverse_uses_negative_linear_velocity():
     chassis = SimChassis()
     mover, _joy, now = _mover(chassis)
@@ -169,6 +204,19 @@ def test_move_delta_stall_stops_chassis_before_timeout():
     assert status["state"] == "failed"
     assert status["reason"] == "stalled"
     assert now[0] < 5.0
+    assert chassis.commands[-1] == (0.0, 0.0)
+
+
+def test_move_delta_stops_when_contact_pushes_chassis_off_route():
+    chassis = SimChassis(integrate=False)
+    mover, _joy, now = _mover(chassis)
+    mover.start({"forward_m": 0.08, "left_m": 0.015, "turn_rad": -0.026})
+    assert mover.step(now[0])
+    chassis.y = -0.11
+    now[0] += 0.1
+    assert mover.step(now[0]) is False
+    assert mover.status()["state"] == "failed"
+    assert mover.status()["reason"] == "off_route"
     assert chassis.commands[-1] == (0.0, 0.0)
 
 

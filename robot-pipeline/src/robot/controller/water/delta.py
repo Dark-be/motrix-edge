@@ -50,6 +50,12 @@ _KP_LINEAR = 0.8
 _KP_ANGULAR = 1.5
 _STALL_MIN_TRANSLATION_M = 0.01
 _STALL_MIN_ROTATION_RAD = 0.03
+_CONTROL_POSITION_TOLERANCE_M = 0.01
+_CONTROL_HEADING_TOLERANCE_RAD = 0.01
+_SETTLE_S = 0.2
+_STABLE_POSITION_M = 0.002
+_STABLE_HEADING_RAD = 0.005
+_MAX_ROUTE_DEVIATION_M = 0.10
 
 
 def _finite_number(value: Any, label: str) -> float:
@@ -268,6 +274,13 @@ class WaterMoveDelta:
         self._progress_stage: str | None = None
         self._progress_pose: tuple[float, float, float] | None = None
         self._progress_at = 0.0
+        self._settled_since: float | None = None
+        self._settle_anchor: tuple[float, float, float] | None = None
+
+    @property
+    def motion_limits(self) -> dict[str, float]:
+        """Expose the same displacement bounds used to validate commands."""
+        return {key: self._config[key] for key in ("max_translation_m", "max_turn_rad")}
 
     def start(self, target: Any) -> dict[str, str]:
         delta, timeout_s = self._parse_target(target)
@@ -287,7 +300,7 @@ class WaterMoveDelta:
         start_pose = _state_pose(state)
         target_pose = _relative_target(start_pose, delta)
         maneuver = _plan_maneuver(start_pose, target_pose)
-        phase = "align" if _distance(start_pose, target_pose) > self._config["position_tolerance_m"] else "rotate"
+        phase = "align" if _distance(start_pose, target_pose) > self._control_position_tolerance else "rotate"
         now = self._clock()
         task = {
             "state": "accepted",
@@ -299,6 +312,7 @@ class WaterMoveDelta:
             "phase": phase,
             "maneuver": maneuver,
             "final_error": None,
+            "settled_s": 0.0,
             "reason": None,
             "updated_at_ns": time.time_ns(),
         }
@@ -312,6 +326,8 @@ class WaterMoveDelta:
             self._progress_stage = None
             self._progress_pose = None
             self._progress_at = 0.0
+            self._settled_since = None
+            self._settle_anchor = None
             if self._background:
                 thread = threading.Thread(
                     target=self._loop,
@@ -383,7 +399,14 @@ class WaterMoveDelta:
             phase = task["phase"]
             target = task["target_pose"]
             maneuver = task["maneuver"]
+            start = task["start_pose"]
 
+        if _route_deviation(pose, start, target) > _MAX_ROUTE_DEVIATION_M:
+            self._finish(task, "failed", reason="off_route")
+            return False
+
+        if phase == "settle":
+            return self._settle(task, cancel_event, current, pose, target)
         plan = self._command_for(phase, pose, target, maneuver)
         if plan["finish"] is not None:
             self._finish(
@@ -469,8 +492,8 @@ class WaterMoveDelta:
         dx, dy = target["x"] - x, target["y"] - y
         position_error = math.hypot(dx, dy)
         heading_to_target = _wrap_angle(target["theta"] - theta)
-        position_tolerance = self._config["position_tolerance_m"]
-        heading_tolerance = self._config["heading_tolerance_rad"]
+        position_tolerance = self._control_position_tolerance
+        heading_tolerance = self._control_heading_tolerance
         result: dict[str, Any] = {
             "linear": 0.0,
             "angular": 0.0,
@@ -499,11 +522,7 @@ class WaterMoveDelta:
         elif phase == "rotate":
             if abs(heading_to_target) <= heading_tolerance:
                 if position_error <= position_tolerance:
-                    result["finish"] = "succeeded"
-                    result["final_error"] = {
-                        "position_m": position_error,
-                        "heading_rad": abs(heading_to_target),
-                    }
+                    result["next_phase"] = "settle"
                 else:
                     result["next_phase"] = "align"
                     result["maneuver"] = _plan_maneuver(pose, (target["x"], target["y"], target["theta"]))
@@ -533,6 +552,53 @@ class WaterMoveDelta:
         else:
             result["progress_mode"] = "rotate"
         return result
+
+    @property
+    def _control_position_tolerance(self) -> float:
+        return min(_CONTROL_POSITION_TOLERANCE_M, self._config["position_tolerance_m"] / 2)
+
+    @property
+    def _control_heading_tolerance(self) -> float:
+        return min(_CONTROL_HEADING_TOLERANCE_RAD, self._config["heading_tolerance_rad"] / 2)
+
+    def _settle(
+        self,
+        task: dict[str, Any],
+        cancel_event: threading.Event | None,
+        now: float,
+        pose: tuple[float, float, float],
+        target: Mapping[str, float],
+    ) -> bool:
+        position_error = math.hypot(target["x"] - pose[0], target["y"] - pose[1])
+        heading_error = abs(_wrap_angle(target["theta"] - pose[2]))
+        if (
+            position_error > self._config["position_tolerance_m"]
+            or heading_error > self._config["heading_tolerance_rad"]
+        ):
+            with self._lock:
+                task["phase"] = "align" if position_error > self._config["position_tolerance_m"] else "rotate"
+                task["settled_s"] = 0.0
+                self._settled_since = self._settle_anchor = None
+            return self._send(task, cancel_event, 0.0, 0.0)
+        anchor = self._settle_anchor
+        if (
+            anchor is None
+            or math.hypot(pose[0] - anchor[0], pose[1] - anchor[1]) > _STABLE_POSITION_M
+            or abs(_wrap_angle(pose[2] - anchor[2])) > _STABLE_HEADING_RAD
+        ):
+            self._settle_anchor = pose
+            self._settled_since = now
+        settled_s = max(0.0, now - self._settled_since)
+        with self._lock:
+            task["settled_s"] = settled_s
+        if settled_s >= _SETTLE_S:
+            self._finish(
+                task,
+                "succeeded",
+                final_error={"position_m": position_error, "heading_rad": heading_error},
+            )
+            return False
+        return self._send(task, cancel_event, 0.0, 0.0)
 
     def _angular_command(self, error: float) -> float:
         magnitude = _KP_ANGULAR * abs(error)
@@ -671,6 +737,17 @@ class WaterMoveDelta:
 
 def _distance(start: tuple[float, float, float], target: tuple[float, float, float]) -> float:
     return math.hypot(target[0] - start[0], target[1] - start[1])
+
+
+def _route_deviation(
+    pose: tuple[float, float, float], start: Mapping[str, float], target: Mapping[str, float]
+) -> float:
+    dx, dy = target["x"] - start["x"], target["y"] - start["y"]
+    length_squared = dx * dx + dy * dy
+    if length_squared == 0:
+        return math.hypot(pose[0] - start["x"], pose[1] - start["y"])
+    progress = max(0.0, min(1.0, ((pose[0] - start["x"]) * dx + (pose[1] - start["y"]) * dy) / length_squared))
+    return math.hypot(pose[0] - start["x"] - progress * dx, pose[1] - start["y"] - progress * dy)
 
 
 def _pose_dict(pose: tuple[float, float, float]) -> dict[str, float]:
