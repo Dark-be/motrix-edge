@@ -39,12 +39,14 @@ from robot.kinematics.transforms import (
 
 from .controller import Controller
 from .rm.grasp_planning import plan_rm_grasp
+from .rm.move_feedback import JointMoveFeedback
 from .rm.protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
 from .rm.tool_camera_tracking import camera_tracking_metrics, camera_tracking_step
 from .rm.tracking import TRACK_CONVERGED_RAD, tracking_metrics, tracking_step, wrist_center
 
 
 class RmController(Controller):
+    DRIVER = "rm65"
     KIND = "arm"
     REQUIRES_TICK = True
     OPERATIONS = (
@@ -57,7 +59,7 @@ class RmController(Controller):
         "track_target",
         "plan_grasp",
     )
-    OBSERVATIONS = ("joint", "gripper", "pose", "control", "tracking")
+    OBSERVATIONS = ("joint", "gripper", "pose", "control", "tracking", "move_status")
     FRAMES = {"pose": "arm_base", "tracking": "arm_base"}
 
     def __init__(self, name: str, config: dict[str, Any], *, arm=None, udp=None, kinematics=None):
@@ -71,13 +73,8 @@ class RmController(Controller):
             "control",
         }:
             raise ValueError(f"controller {name!r} has invalid RM config")
-        if config.get("driver", "rm65") != "rm65":
-            raise ValueError(f"controller {name!r} requires driver rm65")
-        host, port, udp_port = config.get("host"), config.get("port"), config.get("udp_port")
-        if not isinstance(host, str) or not host.strip() or type(port) is not int or not 0 < port < 65536:
-            raise ValueError(f"controller {name!r} requires RM TCP host and port")
-        if type(udp_port) is not int or not 0 < udp_port < 65536:
-            raise ValueError(f"controller {name!r} requires local UDP port")
+        if config.get("driver", self.DRIVER) != self.DRIVER:
+            raise ValueError(f"controller {name!r} requires driver {self.DRIVER}")
         if "tcp_offset_m" not in config:
             raise ValueError(f"controller {name!r} requires tcp_offset_m with three finite values")
         self._tcp_offset = self._offset(config["tcp_offset_m"])
@@ -89,12 +86,18 @@ class RmController(Controller):
             "init_joint",
             "joint_limits_rad",
             "ik",
+            "move_timeout_s",
         }:
             raise ValueError(f"controller {name!r} has invalid control config")
         speed = control.get("max_joint_speed_rad_s")
         if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
             raise ValueError(f"controller {name!r} requires positive max_joint_speed_rad_s")
         self.max_joint_speed_rad_s = float(speed)
+        timeout = control.get("move_timeout_s", 30.0)
+        if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("move_timeout_s must be finite and positive")
+        self.move_timeout_s = float(timeout)
+        self._move = JointMoveFeedback()
         self.init_joint = self._vector(control["init_joint"], "init_joint") if "init_joint" in control else None
         self.ik_config = control.get("ik", {})
         if not isinstance(self.ik_config, dict) or set(self.ik_config) - IK_CONFIG_KEYS:
@@ -103,8 +106,7 @@ class RmController(Controller):
         if self.init_joint is not None and not self.kinematics.within_limits(self.init_joint):
             raise ValueError(f"controller {name!r} init_joint exceeds configured limits")
         self._arm_state_at = 0.0
-        self.arm = arm or RmArmChannel(host, port, name=f"{name}.tcp", on_state=self._on_arm_state)
-        self.udp = udp or RmUdpMonitor(udp_port, name=f"{name}.udp")
+        self._configure_transport(config, arm=arm, udp=udp)
         self._target_joint: np.ndarray | None = None
         self._commanded_joint: np.ndarray | None = None
         self._target_gripper: float | None = None
@@ -115,6 +117,21 @@ class RmController(Controller):
         self._tool_camera_transform: np.ndarray | None = None
         self._gravity_down_arm = np.array([0.0, 0.0, -1.0])
         self._tracking_reason: str | None = None
+
+    def _configure_transport(self, config: dict, *, arm=None, udp=None) -> None:
+        host, port, udp_port = config.get("host"), config.get("port"), config.get("udp_port")
+        if not isinstance(host, str) or not host.strip() or type(port) is not int or not 0 < port < 65536:
+            raise ValueError(f"controller {self.name!r} requires RM TCP host and port")
+        if type(udp_port) is not int or not 0 < udp_port < 65536:
+            raise ValueError(f"controller {self.name!r} requires local UDP port")
+        self.arm = arm or RmArmChannel(host, port, name=f"{self.name}.tcp", on_state=self._on_arm_state)
+        self.udp = udp or RmUdpMonitor(udp_port, name=f"{self.name}.udp")
+
+    def _write_joint_target(self, joint: np.ndarray) -> None:
+        self.arm.send_json(build_movej_canfd(joint))
+
+    def _write_gripper_target(self, frame: dict) -> None:
+        self.arm.send_json(frame)
 
     def set_tool_camera_calibration(self, transform: np.ndarray, *, gravity_down_arm: np.ndarray | None = None) -> None:
         """Configure static tool-camera geometry for pointing and local grasp IK."""
@@ -168,6 +185,7 @@ class RmController(Controller):
         self._tracking_reason = None
 
     def connect(self) -> None:
+        self._move = JointMoveFeedback()
         self.arm.connect()
         self.udp.start()
         deadline = time.monotonic() + 6.0
@@ -193,7 +211,22 @@ class RmController(Controller):
     def _on_arm_state(self, state: dict) -> None:
         self._arm_state_at = time.monotonic()
 
+    def _motion_time(self):
+        return time.monotonic()
+
+    def _motion_feedback(self):
+        snapshot = self.udp.snapshot()
+        joint, age = snapshot["joint_rad"], snapshot["age"]
+        if joint is None or age is None or not 0 <= age <= 0.5:
+            return None, None
+        joint = np.asarray(joint, dtype=float)
+        if joint.shape != (6,) or not np.all(np.isfinite(joint)):
+            return None, None
+        return joint.copy(), snapshot.get("timestamp")
+
     def read(self, observation: str) -> Any:
+        if observation == "move_status":
+            return self._move.snapshot()
         if observation == "joint":
             joint = self._joint_snapshot()
             if joint is None:
@@ -324,6 +357,7 @@ class RmController(Controller):
                 self.stop()
                 return {"state": "accepted"}
             point = self._point(target, "track_target")
+            self._move.finish("canceled", "tracking_started")
             if self._tracking_target is None:
                 seed = self._commanded_joint
                 if seed is None:
@@ -375,7 +409,8 @@ class RmController(Controller):
             raise ValueError("RM joint target exceeds configured limits")
         self._clear_tracking()
         self._target_joint = joint
-        return {"state": "accepted"}
+        _, sample = self._motion_feedback()
+        return self._move.start(joint, operation, self._motion_time(), self.move_timeout_s, sample)
 
     def _update_tracking_target(self, dt: float) -> None:
         if self._tracking_target is None or dt <= 0.0:
@@ -415,6 +450,10 @@ class RmController(Controller):
             self._target_joint = step.joint
 
     def tick(self, dt: float) -> None:
+        if self._move.expired(self._motion_time()):
+            self._move.update(self._motion_time(), None, None, False)
+            self.stop()
+            return
         if self._tracking_target is not None:
             self._update_tracking_target(dt)
         if self._target_joint is not None:
@@ -425,16 +464,28 @@ class RmController(Controller):
                 self.max_joint_speed_rad_s * dt,
             )
             if self._commanded_joint is None or not np.allclose(candidate, self._commanded_joint, atol=1e-6, rtol=0):
-                self.arm.send_json(build_movej_canfd(candidate))
+                try:
+                    self._write_joint_target(candidate)
+                except Exception:
+                    self._move.finish("failed", "command_write_failed")
+                    self.stop()
+                    raise
             self._commanded_joint = candidate
+        if self._move.active:
+            joint, sample = self._motion_feedback()
+            at_target = self._commanded_joint is not None and np.allclose(
+                self._commanded_joint, self._target_joint, atol=1e-6, rtol=0
+            )
+            self._move.update(self._motion_time(), joint, sample, at_target)
         if self._target_gripper is not None:
             frame = build_gripper_position(self._target_gripper)
             if frame["position"] != self._gripper_position:
-                self.arm.send_json(frame)
+                self._write_gripper_target(frame)
                 self._gripper_position = frame["position"]
             self._target_gripper = None
 
     def stop(self) -> None:
+        self._move.finish("canceled", "stopped")
         self._target_joint = None
         self._target_gripper = None
         self._commanded_joint = None

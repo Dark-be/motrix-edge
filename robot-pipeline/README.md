@@ -139,3 +139,9 @@ uv run pytest
 真机需启用深度并设置 `alignment: aligned_to_color`，`depth_scale_m` 从设备读取；仿真默认开启对齐深度。深度流同为 PNG/`16UC1`，头字段包含 `X-Depth-Scale-M`、`X-Depth-Invalid-Value: 0`、`X-Depth-Alignment`、`X-Timestamp-Ns`；Edge 保留这些字段。解码后 `depth_m = raw_depth * depth_scale_m`，不能默认所有设备单位都是毫米。真机的 `scene.snapshot.images.depth` 也包含比例与无效值定义；仿真快照按所选像素查询深度。
 
 多个像素可通过 `pixels_to_points` 一次查询：target 为 `snapshot_id`、`pixels: [[u, v], ...]`（1–64 点）和 `frame`，返回 `samples`。无效深度只在对应 sample 返回 `error`；其余快照或参数错误使整个请求失败。真机从缓存深度图采样，仿真对截图时刻冻结的完整场景计算射线；两者坐标与单位契约一致。
+
+## 单 RM 到位与抓取对位反馈
+
+单 RM 有限机械臂动作（`joint_target`、`joint_delta`、`pose_target`、`pose_delta`、`tcp_delta`）的接受结果包含 `move_id`。等待方轮询 `arm.move_status`，首先比较 ID，再处理 `accepted/running` 或末态 `succeeded/canceled/failed/timed_out`；ID 不一致表示动作已被替换或连接已重建，不能等待新动作后把成功归给旧动作。观测使用现有 `GET /v2/observations?component=arm&name=move_status`，Edge 通用观测路由直接透传。RPent 的等待封装可按此契约实现，无须刷新图像。
+
+默认到位条件为所有实测关节误差不超过 0.05 rad，且新样本在 0.2 s 内相对稳定基准的变化不超过 0.002 rad；限速目标也必须已下发至终点。重复同一 UDP 样本不能完成动作，超过 0.5 s 的反馈不可用于成功判定。超时由 `controllers.arm.control.move_timeout_s` 配置，默认 30 s，超时后取消继续下发该目标；这不替代硬件急停。仿真期限使用物理时间。状态包含误差、实测关节、反馈有效性、已用时间及稳定时长；末态保存的是完成时结果。仿真水平伸直姿态约 0.016 rad 的重力稳态误差处于该容差内；仍须满足稳定时长，不能只据“已停止变化”宣称到位。

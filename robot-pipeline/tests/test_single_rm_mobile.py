@@ -42,6 +42,85 @@ TCP_OFFSET = np.array([0.0, 0.0, 0.20])
 SAMPLE_JOINT = np.array([0.2, -1.0, 1.0, 0.5, 0.3, 0.2])
 
 
+@pytest.fixture
+def measured_motion(monkeypatch):
+    stream = JointStream()
+    clock = [0.0]
+    sample = {"timestamp": 0.0, "age": 0.0}
+    monkeypatch.setattr(stream, "snapshot", lambda: {"joint_rad": stream.joint.copy(), **sample})
+    arm = ArmChannel()
+    controller = RmController("arm", RM_CONFIG, arm=arm, udp=stream)
+    monkeypatch.setattr(controller, "_motion_time", lambda: clock[0])
+    return controller, stream, clock, sample, arm
+
+
+def test_move_completion_uses_distinct_settled_measurements(measured_motion):
+    controller, stream, clock, sample, _ = measured_motion
+    receipt = controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0])
+    controller.tick(1)
+    assert controller.read("move_status")["state"] == "running"
+    # Sending the entire target is insufficient while measured joints have not moved.
+    assert controller.read("move_status")["max_joint_error_rad"] == pytest.approx(0.2)
+    stream.joint[0] = 0.2
+    clock[0] = sample["timestamp"] = 0.1
+    controller.tick(0.1)
+    for _ in range(10):
+        clock[0] += 0.03
+        controller.tick(0.03)
+    assert controller.read("move_status")["state"] == "running"  # Same sample cannot settle.
+    sample["age"] = 0.6
+    controller.tick(0.01)
+    assert controller.read("move_status")["feedback_valid"] is False
+    sample["age"] = 0
+    for t in (0.5, 0.6, 0.71):
+        clock[0] = sample["timestamp"] = t
+        controller.tick(0.1)
+    status = controller.read("move_status")
+    assert status["state"] == "succeeded" and status["move_id"] == receipt["move_id"]
+    assert status["max_joint_error_rad"] == 0
+    status["target_joint"][0] = 99
+    assert controller.read("move_status")["target_joint"][0] == 0.2
+
+
+def test_move_timeout_stop_replace_and_invalid_command(measured_motion):
+    controller, _, clock, _, arm = measured_motion
+    first = controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0])
+    with pytest.raises(ValueError):
+        controller.execute("joint_target", [100] * 6)
+    assert controller.read("move_status")["move_id"] == first["move_id"]
+    second = controller.execute("joint_target", [0.3, 0, 0, 0, 0, 0])
+    assert second["move_id"] != first["move_id"]
+    assert controller.read("move_status")["supersedes_move_id"] == first["move_id"]
+    controller.execute("gripper_target", 1)
+    assert controller.read("move_status")["move_id"] == second["move_id"]
+    controller.stop()
+    assert controller.read("move_status")["state"] == "canceled"
+    controller.execute("joint_target", [0.4, 0, 0, 0, 0, 0])
+    controller.execute("track_target", [0.1, 0.2, 0.5])
+    assert controller.read("move_status")["reason"] == "tracking_started"
+    controller.execute("joint_target", [0.4, 0, 0, 0, 0, 0])
+    controller.tick(0.1)
+    sent = len(arm.sent)
+    clock[0] = 31
+    controller.tick(0.1)
+    assert controller.read("move_status")["state"] == "timed_out"
+    assert len(arm.sent) == sent
+    assert controller._target_joint is None
+
+
+def test_move_write_failure_is_not_reported_as_success(measured_motion, monkeypatch):
+    controller, _, _, _, arm = measured_motion
+    controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0])
+
+    def fail(packet):
+        raise RuntimeError("socket closed")
+
+    monkeypatch.setattr(arm, "send_json", fail)
+    with pytest.raises(RuntimeError, match="socket closed"):
+        controller.tick(0.1)
+    assert controller.read("move_status")["state"] == "failed"
+
+
 def test_rm_packets_use_millidegrees_and_gripper_position():
     packet = build_movej_canfd([math.pi / 2, 0, 0, 0, 0, 0])
     assert packet == {"command": "movej_canfd", "joint": [90000, 0, 0, 0, 0, 0], "follow": False, "expand": 0}
@@ -51,7 +130,7 @@ def test_rm_packets_use_millidegrees_and_gripper_position():
 def test_rm_controller_limits_joints_and_uses_one_tick_per_command():
     arm = ArmChannel()
     controller = RmController("arm", RM_CONFIG, arm=arm, udp=JointStream())
-    assert controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0]) == {"state": "accepted"}
+    assert controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0])["state"] == "accepted"
     controller.tick(0.1)
     assert arm.sent[-1]["joint"][0] == round(0.1 * 180000 / math.pi)
     controller.tick(0.1)

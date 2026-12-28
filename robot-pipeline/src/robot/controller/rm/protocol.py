@@ -390,7 +390,7 @@ class RmUdpMonitor:
     def snapshot(self) -> dict:
         with self.lock:
             age = time.time() - self.stamp if self.stamp else None
-            return dict(joint_rad=self.joint_rad, err=self.err, age=age, rate=self.rate)
+            return dict(joint_rad=self.joint_rad, err=self.err, age=age, rate=self.rate, timestamp=self.stamp)
 
 
 # ---------------------------------------------------------------- 控制器
