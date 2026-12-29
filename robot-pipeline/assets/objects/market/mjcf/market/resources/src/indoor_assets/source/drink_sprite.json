@@ -1,0 +1,19 @@
+{
+  "name": "drink_sprite",
+  "description": "Sprite Soda Can",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.031015,
+    -0.030899,
+    0.0
+  ],
+  "bounding_box_max": [
+    0.030776,
+    0.030892,
+    0.24171
+  ]
+}

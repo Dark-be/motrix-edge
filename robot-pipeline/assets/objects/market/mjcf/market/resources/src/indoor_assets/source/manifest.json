@@ -1,0 +1,151 @@
+{
+  "project": "baichuan.zheng1/indoor-assets",
+  "commit": "51e7c406baab5e00690e2f8b0c7cd9928456d6d6",
+  "files": [
+    {
+      "source": "assets/indoor_scene/jiazi_shelf_33_01/jiazi_shelf_33_01.xml",
+      "local": "source/jiazi_shelf_33_01.xml",
+      "sha256": "188d47debd42918443af63ac1c8a46f9f98521e087e4fd9639b281269efaea15"
+    },
+    {
+      "source": "assets/indoor_scene/jiazi_shelf_33_01/meta_data.json",
+      "local": "source/jiazi_shelf_33_01.json",
+      "sha256": "c3937a3a363003f1fa94d61b06591b4656fdaad05cb26e2a34b0b1080c98f028"
+    },
+    {
+      "source": "assets/indoor_scene/jiazi_shelf_33_01/assets/archisketch_316320_frame_acacia_800_basecolor.jpg",
+      "local": "textures/jiazi_shelf_33_01__archisketch_316320_frame_acacia_800_basecolor.jpg",
+      "sha256": "a48896df0bbed9f2583f8cedf6c4e34222c1ae3756d638ba7c8523eb20a014a1"
+    },
+    {
+      "source": "assets/indoor_scene/jiazi_shelf_33_01/assets/archisketch_316320_frame_acacia_800_normal.jpg",
+      "local": "textures/jiazi_shelf_33_01__archisketch_316320_frame_acacia_800_normal.jpg",
+      "sha256": "c31134089b39ee4f2e6a9a71ea7812a6352e543ec4662d331be38e1eba2f4a7c"
+    },
+    {
+      "source": "assets/indoor_scene/jiazi_shelf_33_01/assets/V_shelf_33_01.obj",
+      "local": "meshes/jiazi_shelf_33_01__V_shelf_33_01.obj",
+      "sha256": "9086df62257d08f8137cb9d8a93091c27907f2a085f87dbae08130f986bd6fcf"
+    },
+    {
+      "source": "assets/goods/drink_pepsi/drink_pepsi.xml",
+      "local": "source/drink_pepsi.xml",
+      "sha256": "e784708063c9d1dc59a90bb3e66aeadf05bbafbef52b0d8707e5371f423b3787"
+    },
+    {
+      "source": "assets/goods/drink_pepsi/meta_data.json",
+      "local": "source/drink_pepsi.json",
+      "sha256": "f8dce0ff10858c15b027438ae7f5bb4db680ae967ed1aea9c47df9c555a511a8"
+    },
+    {
+      "source": "assets/goods/drink_pepsi/assets/pepsi_new.jpg",
+      "local": "textures/drink_pepsi__pepsi_new.jpg",
+      "sha256": "9a2d6213f1b8d103d46b4972a8729d44ed4e290b437e16ebbb60a25febf5bd31"
+    },
+    {
+      "source": "assets/goods/drink_pepsi/assets/V_pepsi_new.obj",
+      "local": "meshes/drink_pepsi__V_pepsi_new.obj",
+      "sha256": "5f239da96231f5c82837b203d31f793ee5e925fe90ecbbddbcb1767dcc814aad"
+    },
+    {
+      "source": "assets/goods/drink_sprite/drink_sprite.xml",
+      "local": "source/drink_sprite.xml",
+      "sha256": "1307a986e369e6917f6c2a8828bb40f61134e277e68ed5ce7a7090205da84cfb"
+    },
+    {
+      "source": "assets/goods/drink_sprite/meta_data.json",
+      "local": "source/drink_sprite.json",
+      "sha256": "e444a24dfc4f7f8f58759a2a656dc643a01c1d233f269f1ecda30edb9cbab00e"
+    },
+    {
+      "source": "assets/goods/drink_sprite/assets/sprite_1024_rgba.jpg",
+      "local": "textures/drink_sprite__sprite_1024_rgba.jpg",
+      "sha256": "2432b7148a21f311fe7b2439ee5928c31faf13ae961584e21238559b9f569085"
+    },
+    {
+      "source": "assets/goods/drink_sprite/assets/V_sprite.obj",
+      "local": "meshes/drink_sprite__V_sprite.obj",
+      "sha256": "08cc54561dae2937639af6a84d01392ca2ce0dc809b694de6ecb8591c9ea0f7a"
+    },
+    {
+      "source": "assets/goods/drink_wahaha/drink_wahaha.xml",
+      "local": "source/drink_wahaha.xml",
+      "sha256": "f483ca06ccf1ee172f73f425836bc7973817410a7110764ab8b122bea8b4b3b0"
+    },
+    {
+      "source": "assets/goods/drink_wahaha/meta_data.json",
+      "local": "source/drink_wahaha.json",
+      "sha256": "32ba184ea2fd94444bae43f3d63cfe3c573be19d443c037978006f6c1d1f993e"
+    },
+    {
+      "source": "assets/goods/drink_wahaha/assets/wahaha_1024_rgba.jpg",
+      "local": "textures/drink_wahaha__wahaha_1024_rgba.jpg",
+      "sha256": "87a39a194bfca6aafbf5581a7e182aef8de1af0a983e53a4daf697d6c58eb14b"
+    },
+    {
+      "source": "assets/goods/drink_wahaha/assets/V_wahaha_mi.obj",
+      "local": "meshes/drink_wahaha__V_wahaha_mi.obj",
+      "sha256": "dcb18830f4008458242804e133b47faabe7a71f3b1af2f7aeba3db44b529b142"
+    },
+    {
+      "source": "assets/goods/drink_tea_green/drink_tea_green.xml",
+      "local": "source/drink_tea_green.xml",
+      "sha256": "ade3c743e5e7d577913274c59e0b99dc311d1253b225a4c838ae0ee10dfa77b3"
+    },
+    {
+      "source": "assets/goods/drink_tea_green/meta_data.json",
+      "local": "source/drink_tea_green.json",
+      "sha256": "5129bd51b2e1d4373035063af9582e0b6bb4f48fbe160ac0c9f8640dd4ad43ff"
+    },
+    {
+      "source": "assets/goods/drink_tea_green/assets/tea_green_1024.jpg",
+      "local": "textures/drink_tea_green__tea_green_1024.jpg",
+      "sha256": "9fe87316df80fa086074c06ef7512139caaeabdcfc1f11ac8382a43b00222d5d"
+    },
+    {
+      "source": "assets/goods/drink_tea_green/assets/V_tea_green.obj",
+      "local": "meshes/drink_tea_green__V_tea_green.obj",
+      "sha256": "04b597fff4362a46b6a211e3d90a13e63ecfbc4a1dccd123543798bc9e056730"
+    },
+    {
+      "source": "assets/goods/food_aoliao/food_aoliao.xml",
+      "local": "source/food_aoliao.xml",
+      "sha256": "3eb07a1721e993201fc913213939091f244f282762875ff117af7eed5931db16"
+    },
+    {
+      "source": "assets/goods/food_aoliao/meta_data.json",
+      "local": "source/food_aoliao.json",
+      "sha256": "0090dca631ab39637d06fe3e104042a66bd0e52af6515bcac9c4aaa1b15d4640"
+    },
+    {
+      "source": "assets/goods/food_aoliao/assets/aoliao_1024.jpg",
+      "local": "textures/food_aoliao__aoliao_1024.jpg",
+      "sha256": "b45c7d726c0703d117bd0ebccb1ef2f7682acc8b7436b14399b2406aa7a4e22f"
+    },
+    {
+      "source": "assets/goods/food_aoliao/assets/V_aoliao_test.obj",
+      "local": "meshes/food_aoliao__V_aoliao_test.obj",
+      "sha256": "08dfe7f1153dec286ec23bed0385e3c4bbc9299094584c306696ba8986109510"
+    },
+    {
+      "source": "assets/goods/food_lays_pack/food_lays_pack.xml",
+      "local": "source/food_lays_pack.xml",
+      "sha256": "91aa3262f9eaec349d510ed4756c361f20585b2c36de136383ac0661c4fd5108"
+    },
+    {
+      "source": "assets/goods/food_lays_pack/meta_data.json",
+      "local": "source/food_lays_pack.json",
+      "sha256": "fcc76951d00150631ef1cc1cf6635d8558d3ce0682dd87cb61924bacec710fad"
+    },
+    {
+      "source": "assets/goods/food_lays_pack/assets/lays_pack_1024.jpg",
+      "local": "textures/food_lays_pack__lays_pack_1024.jpg",
+      "sha256": "3be9ee0f4f7a617a9727c5207deeff75cfc9350dac491605490454095f4e7998"
+    },
+    {
+      "source": "assets/goods/food_lays_pack/assets/V_lays_pack.obj",
+      "local": "meshes/food_lays_pack__V_lays_pack.obj",
+      "sha256": "27630762e609ca03c3f3097772bd4a883ffb8bbfc74787e3f274116472e502d1"
+    }
+  ]
+}

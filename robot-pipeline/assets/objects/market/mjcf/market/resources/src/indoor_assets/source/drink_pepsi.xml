@@ -1,0 +1,40 @@
+<mujoco model="pepsi">
+  <compiler angle="radian" assetdir="assets" autolimits="true"/>
+
+  <asset>
+    <!-- Textures -->
+    <texture type="2d" colorspace="sRGB" name="pepsi_1024" file="pepsi_new.jpg"/>
+    <!-- Materials -->
+    <material name="MI_pepsi" rgba="1 1 1 1" reflectance="0.5" metallic="0.8" roughness="1.0">
+      <layer texture="pepsi_1024" role="rgba"/>
+    </material>
+    <!-- Visual meshes -->
+    <mesh name="V_pepsi" file="V_pepsi_new.obj"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0"/>
+    </default>
+    <default class="collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1"/>
+        <default class="C_pepsi_cylinder_001">
+          <geom type="cylinder" size="0.0325 0.0898" quat="1.0 0.0 0.0 0.0"
+                pos="0.0 0.0 0.0898" density="1000.0"/>
+        </default>
+        <default class="C_pepsi_cylinder_002">
+          <geom type="cylinder" size="0.015 0.0312" quat="1.0 0.0 0.0 0.0"
+                pos="0.0 0.0 0.2107" density="1000.0"/>
+        </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="pepsi" pos="0 0 0">
+      <joint name="pepsi_free_joint" type="free"/>
+      <geom class="C_pepsi_cylinder_001"/>
+      <geom class="C_pepsi_cylinder_002"/>
+      <geom class="visual" mesh="V_pepsi" pos="0.0 0.0 0.0" quat="1.0 0.0 0.0 0.0" material="MI_pepsi"/>
+    </body>
+  </worldbody>
+</mujoco>

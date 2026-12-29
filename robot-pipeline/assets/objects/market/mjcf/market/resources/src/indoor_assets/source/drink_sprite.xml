@@ -1,0 +1,38 @@
+<mujoco model="sprite">
+  <compiler angle="radian" assetdir="assets" autolimits="true"/>
+
+  <asset>
+    <!-- Textures -->
+    <texture type="2d" colorspace="sRGB" name="sprite_1024" file="sprite_1024_rgba.jpg"/>
+    <!-- Materials -->
+    <material name="MI_sprite" rgba="1 1 1 0.99999" reflectance="0.5" metallic="0.0" roughness="0.5">
+      <layer texture="sprite_1024" role="rgba"/>
+    </material>
+    <!-- Visual meshes -->
+    <mesh name="V_sprite" file="V_sprite.obj"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0"/>
+    </default>
+    <default class="collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1"/>
+        <default class="C_sprite_cylinder_001">
+          <geom type="cylinder" size="0.0295 0.0843" quat="1.0 0.0 0.0 0.0" pos="0.0 0.0 0.0843" density="1000.0"/>
+        </default>
+        <default class="C_sprite_cylinder_002">
+          <geom type="cylinder" size="0.0150 0.0362" quat="1.0 0.0 0.0 0.0" pos="0.0 0.0 0.2051" density="1000.0"/>
+        </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="sprite" pos="0 0 0">
+      <joint name="sprite_free_joint" type="free"/>
+      <geom class="C_sprite_cylinder_001"/>
+      <geom class="C_sprite_cylinder_002"/>
+      <geom class="visual" mesh="V_sprite" pos="0.0 0.0 0.0" quat="1.0 0.0 0.0 0.0" material="MI_sprite"/>
+    </body>
+  </worldbody>
+</mujoco>

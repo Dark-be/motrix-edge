@@ -1,0 +1,34 @@
+<mujoco model="Aoliao">
+  <compiler angle="radian" assetdir="assets" autolimits="true"/>
+
+  <asset>
+    <!-- Textures -->
+    <texture type="2d" colorspace="sRGB" name="Aoliao_1024" file="aoliao_1024.jpg"/>
+    <!-- Materials -->
+    <material name="MI_Aoliao" rgba="1 1 1 1" reflectance="0.5" metallic="0.0" roughness="0.5">
+      <layer texture="Aoliao_1024" role="rgb"/>
+    </material>
+    <!-- Visual meshes -->
+    <mesh name="V_aoliao" file="V_aoliao_test.obj"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0"/>
+    </default>
+    <default class="collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1"/>
+        <default class="C_aoliao_cylinder">
+          <geom type="cylinder" size="0.0340 0.0555" quat="1.0 0.0 0.0 0.0" pos="0.0 0.0 0.0555" density="1000.0"/>
+        </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="Aoliao" pos="0 0 0">
+      <joint name="Aoliao_free_joint" type="free"/>
+      <geom class="C_aoliao_cylinder"/>
+      <geom class="visual" mesh="V_aoliao" pos="0.0 0.0 0.0" quat="1.0 0.0 0.0 0.0" material="MI_Aoliao"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -1,0 +1,19 @@
+{
+  "name": "drink_wahaha",
+  "description": "Wahaha Beverage Bottle",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.0318,
+    -0.0318,
+    -0.000141
+  ],
+  "bounding_box_max": [
+    0.0318,
+    0.0318,
+    0.225
+  ]
+}

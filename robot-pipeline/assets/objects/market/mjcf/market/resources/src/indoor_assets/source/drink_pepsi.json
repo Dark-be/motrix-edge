@@ -1,0 +1,19 @@
+{
+  "name": "drink_pepsi",
+  "description": "Pepsi Soda Can",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.032626,
+    -0.032504,
+    0.0
+  ],
+  "bounding_box_max": [
+    0.0325,
+    0.0325,
+    0.2419
+  ]
+}

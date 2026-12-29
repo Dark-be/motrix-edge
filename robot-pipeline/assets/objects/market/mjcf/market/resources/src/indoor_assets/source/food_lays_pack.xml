@@ -1,0 +1,34 @@
+<mujoco model="lays_pack">
+  <compiler angle="radian" assetdir="assets" autolimits="true"/>
+
+  <asset>
+    <!-- Textures -->
+    <texture type="2d" colorspace="sRGB" name="lays_pack_1024" file="lays_pack_1024.jpg"/>
+    <!-- Materials -->
+    <material name="MI_lays_pack" rgba="1 1 1 1" reflectance="0.5" metallic="0.0" roughness="0.5">
+      <layer texture="lays_pack_1024" role="rgb"/>
+    </material>
+    <!-- Visual meshes -->
+    <mesh name="V_lays_pack" file="V_lays_pack.obj"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom type="mesh" contype="0" conaffinity="0" group="2" density="0"/>
+    </default>
+    <default class="collision">
+      <geom type="mesh" group="3" contype="1" conaffinity="1"/>
+        <default class="C_lays_p_cube">
+          <geom type="box" size="0.0621 0.0521 0.01437" quat="1.0 0.0 0.0 0.0" pos="0.0 0.0 0.0229" density="1000.0"/>
+        </default>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="lays_pack" pos="0 0 0">
+      <joint name="lays_pack_free_joint" type="free"/>
+      <geom class="C_lays_p_cube"/>
+      <geom class="visual" mesh="V_lays_pack" pos="0.0 0.0 0.0" quat="1.0 0.0 0.0 0.0" material="MI_lays_pack"/>
+    </body>
+  </worldbody>
+</mujoco>

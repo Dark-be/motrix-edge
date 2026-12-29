@@ -1,0 +1,19 @@
+{
+  "name": "drink_tea_green",
+  "description": "Green Tea Bottle",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.033298,
+    -0.033298,
+    0.0
+  ],
+  "bounding_box_max": [
+    0.033298,
+    0.033298,
+    0.213
+  ]
+}

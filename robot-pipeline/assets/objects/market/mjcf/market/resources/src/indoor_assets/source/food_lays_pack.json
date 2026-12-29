@@ -1,0 +1,19 @@
+{
+  "name": "food_lays_pack",
+  "description": "Lays Potato Chips Pack",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.104556,
+    -0.059022,
+    0.0
+  ],
+  "bounding_box_max": [
+    0.104556,
+    0.059022,
+    0.045877
+  ]
+}

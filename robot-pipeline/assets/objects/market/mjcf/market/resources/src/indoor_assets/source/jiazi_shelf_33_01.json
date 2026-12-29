@@ -1,0 +1,19 @@
+{
+  "name": "jiazi_shelf_33_01",
+  "description": "B body",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.4,
+    -0.158983,
+    -0.0028
+  ],
+  "bounding_box_max": [
+    0.4,
+    0.1592,
+    1.8024
+  ]
+}

@@ -1,0 +1,13 @@
+Mixed-source mobile RM model. See ../../README.md for adaptation details.
+
+Internal chassis, lift and 4C2 gripper CAD:
+http://gitlab.mp/motphys-robotics/rm-lifting-console
+Commit e940093357624935863230d3fd5f13b2f22a2f9a
+Path ros_ws/src/rm_robot/rm_description/rm_Lifting_robot_65B_jaw_description
+Internal source rights remain with their owners. No redistribution license is granted here.
+
+Official RM65 arm meshes and canonical kinematics:
+https://github.com/RealManRobot/ros2_rm_robot
+Commit 5f6c295d4f181c8428302e211e9cb53a4c3983bf
+Path rm_description/meshes/rm_65_arm
+Apache-2.0 license retained as LICENSE; it does not cover the internal CAD.

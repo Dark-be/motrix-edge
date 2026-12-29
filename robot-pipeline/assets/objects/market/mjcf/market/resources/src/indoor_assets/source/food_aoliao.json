@@ -1,0 +1,19 @@
+{
+  "name": "food_aoliao",
+  "description": "Aoliao Snack Package",
+  "category": "small_items",
+  "is_container": false,
+  "is_manipuland": true,
+  "material": "plastic",
+  "placement_type": "on_object",
+  "bounding_box_min": [
+    -0.05,
+    -0.05,
+    0.0
+  ],
+  "bounding_box_max": [
+    0.05,
+    0.05,
+    0.111
+  ]
+}

@@ -10,3 +10,5 @@ docs/build/
 # vendored 第三方（Apache-2.0 头，非 Motphys 专有头）：lint / format / 头检查均跳过
 src/lerobot/
 
+# Pinned asset exports and checksums must retain their original bytes.
+robot-pipeline/assets/objects/market/mjcf/market/resources/src/indoor_assets/source/
