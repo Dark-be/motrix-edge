@@ -10,19 +10,19 @@ Piper 执行臂可在 MIT 下发时根据实测关节角计算重力力矩前馈
 
 ```yaml
 robot:
-  controllers:
-    arm/left:
-      driver: piper
-      role: follower
-      port: can_left
-      control:
-        mode: mit
-        max_joint_speed_rad_s: 3.0
-        gravity:
-          enabled: true
-          alpha: 1.0
-          t_ff_limit: 16.0
-          params: gravity/piper_6dof.json
+    controllers:
+        arm/left:
+            driver: piper
+            role: follower
+            port: can_left
+            control:
+                mode: mit
+                max_joint_speed_rad_s: 3.0
+                gravity:
+                    enabled: true
+                    alpha: 1.0
+                    t_ff_limit: 16.0
+                    params: gravity/piper_6dof.json
 ```
 
 参数路径先查运行根配置，再查随包只读配置。`alpha` 控制补偿比例，`t_ff_limit` 收紧前馈上限。参数文件与当前运动学模型不匹配时拒绝装载；采样缺失或数值无效时本拍降为零前馈。
