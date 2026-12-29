@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { type Component, type CurrentMap, type Manifest, type MapPose } from "./api";
 import { formatDecimal } from "./format";
+import { armTargetFields } from "./armTarget";
 
 type Execute = (component: string, operation: string, target: unknown) => void;
 type PanelProps = {
@@ -39,14 +40,9 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
           }
         | undefined;
 
-    const labels =
-        operation.startsWith("pose") || operation === "tcp_delta"
-            ? ["x", "y", "z", "rx", "ry", "rz"]
-            : ["J1", "J2", "J3", "J4", "J5", "J6"];
-    const initial = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
-    const target = targets[operation] ?? labels.map((_, index) => formatDecimal(initial[index] ?? 0));
-    const current = operation === "joint_target" ? joint : operation === "pose_target" ? pose : [];
-    const setTarget = (next: string[]) => setTargets((previous) => ({ ...previous, [operation]: next }));
+    const draftKey = operation.startsWith("joint_") ? operation + ":" + joint.length : operation;
+    const { labels, values: target, current, canSend } = armTargetFields(operation, joint, pose, targets[draftKey]);
+    const setTarget = (next: string[]) => setTargets((previous) => ({ ...previous, [draftKey]: next }));
     const title: Record<string, string> = {
         joint_target: "关节目标",
         pose_target: "末端位姿目标",
@@ -85,6 +81,9 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                             ))}
                         </select>
                     </label>
+                    {operation.startsWith("joint_") && joint.length === 0 && (
+                        <p className="manual-state">等待关节观测以确定机械臂轴数。</p>
+                    )}
                     <div className="manual-grid joints">
                         {labels.map((label, index) => (
                             <label className="field" key={index}>
@@ -112,7 +111,7 @@ function ArmPanel({ name, component, enabled, execute, observations }: PanelProp
                     <div className="manual-actions">
                         <button
                             className="button primary"
-                            disabled={!enabled}
+                            disabled={!enabled || !canSend}
                             onClick={() => execute(name, operation, target.map(Number))}
                         >
                             发送{title[operation]}
