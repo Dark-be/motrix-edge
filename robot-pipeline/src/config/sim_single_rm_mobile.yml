@@ -1,0 +1,43 @@
+INFO_LEVEL: INFO
+server:
+  host: 127.0.0.1
+  port: 8090
+robot:
+  type: sim_single_rm_mobile
+  name: sim_single_rm_mobile
+  simulation:
+    viewer: true
+    timestep_s: 0.002
+    # RM65 base housing underside to WATER chassis top: 0.618 m.
+    initial_lift_m: 0.52315
+    # Base origin starts about 3 m before the shelf's front edge (X ≈ 1.19 m).
+    initial_base_pose: { x_m: -1.81, y_m: 0, yaw_rad: 0 }
+    # Each startup samples a fresh layout; set scene_seed to an integer to replay it.
+    product_jitter_m: 0.05
+  controllers:
+    arm:
+      driver: motrixsim_rm65
+      # 4C2 inner pad center: approximately 0.12634–0.13275 m over the opening range.
+      tcp_offset_m: [0, 0, 0.130]
+      control:
+        max_joint_speed_rad_s: 1.5
+        init_joint: [0, 0, 0, 0, 0, 0]
+    base:
+      driver: motrixsim_base
+    lift:
+      driver: motrixsim_lift
+  sensors:
+    camera/wrist:
+      driver: motrixsim_camera
+      camera: wrist
+      depth: true
+      width: 320
+      height: 240
+  calibration:
+    frames: calibration/single_rm_mobile_frames.json
+    camera_name: cam_wrist
+    gravity_down_arm: [-1, 0, 0]
+  scene:
+    camera: camera/wrist
+runtime:
+  control_hz: 50

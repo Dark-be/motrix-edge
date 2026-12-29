@@ -924,6 +924,9 @@ kinematics = [
 realsense = [
     { name = "pyrealsense2" },
 ]
+simulation = [
+    { name = "motrixsim" },
+]
 udev = [
     { name = "pyudev" },
 ]
@@ -943,6 +946,7 @@ requires-dist = [
     { name = "mcap-ros2-support" },
     { name = "motrix-edge", editable = "../" },
     { name = "motrixsim", marker = "extra == 'kinematics'", specifier = "==0.10.1" },
+    { name = "motrixsim", marker = "extra == 'simulation'", specifier = "==0.10.1" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "pyrealsense2", specifier = ">=2.58.1.10581" },
@@ -956,7 +960,7 @@ requires-dist = [
     { name = "v4l2-python3", specifier = ">=0.3.5" },
     { name = "v4l2-python3", marker = "extra == 'v4l2'" },
 ]
-provides-extras = ["kinematics", "realsense", "v4l2", "udev", "camera"]
+provides-extras = ["simulation", "kinematics", "realsense", "v4l2", "udev", "camera"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]

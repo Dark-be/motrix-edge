@@ -33,6 +33,7 @@ dev = ["pytest"]
 motrix-edge = { path = "../", editable = true }
 
 [project.optional-dependencies]
+simulation = ["motrixsim==0.10.1"]
 kinematics = ["motrixsim==0.10.1"]
 # ===== 硬件相关（按需安装）=====
 # 相机设备
@@ -80,6 +81,39 @@ exclude = ["tests*", "third_party*", "docs*", "assets*", "packages*", "build*"]
 ]
 "share/robot-pipeline/assets/robots/piper/mjcf/arm/resources/src/piper_description/meshes" = [
   "assets/robots/piper/mjcf/arm/resources/src/piper_description/meshes/*.STL",
+]
+
+# Shared simulation resources retain their relative MJCF include/mesh paths in wheels.
+"share/robot-pipeline/assets/robots/rm_mobile" = ["assets/robots/rm_mobile/README.md"]
+"share/robot-pipeline/assets/robots/rm_mobile/mjcf/robot" = [
+  "assets/robots/rm_mobile/mjcf/robot/robot.xml",
+  "assets/robots/rm_mobile/mjcf/robot/LICENSE",
+  "assets/robots/rm_mobile/mjcf/robot/NOTICES",
+]
+"share/robot-pipeline/assets/robots/rm_mobile/mjcf/robot/resources/src/rm_Lifting_robot_65B_jaw_description/urdf" = [
+  "assets/robots/rm_mobile/mjcf/robot/resources/src/rm_Lifting_robot_65B_jaw_description/urdf/*.urdf",
+]
+"share/robot-pipeline/assets/robots/rm_mobile/mjcf/robot/resources/src/rm_Lifting_robot_65B_jaw_description/meshes" = [
+  "assets/robots/rm_mobile/mjcf/robot/resources/src/rm_Lifting_robot_65B_jaw_description/meshes/*.STL",
+]
+"share/robot-pipeline/assets/robots/rm_mobile/mjcf/robot/resources/src/rm_description/meshes/rm_65_arm" = [
+  "assets/robots/rm_mobile/mjcf/robot/resources/src/rm_description/meshes/rm_65_arm/*.STL",
+]
+"share/robot-pipeline/assets/scenes" = ["assets/scenes/*.xml"]
+"share/robot-pipeline/assets/objects/market" = ["assets/objects/market/README.md"]
+"share/robot-pipeline/assets/objects/market/mjcf/market" = [
+  "assets/objects/market/mjcf/market/market.xml",
+  "assets/objects/market/mjcf/market/NOTICES",
+]
+"share/robot-pipeline/assets/objects/market/mjcf/market/resources/src/indoor_assets/source" = [
+  "assets/objects/market/mjcf/market/resources/src/indoor_assets/source/*.xml",
+  "assets/objects/market/mjcf/market/resources/src/indoor_assets/source/*.json",
+]
+"share/robot-pipeline/assets/objects/market/mjcf/market/resources/src/indoor_assets/meshes" = [
+  "assets/objects/market/mjcf/market/resources/src/indoor_assets/meshes/*.obj",
+]
+"share/robot-pipeline/assets/objects/market/mjcf/market/resources/src/indoor_assets/textures" = [
+  "assets/objects/market/mjcf/market/resources/src/indoor_assets/textures/*.jpg",
 ]
 
 [tool.pytest.ini_options]

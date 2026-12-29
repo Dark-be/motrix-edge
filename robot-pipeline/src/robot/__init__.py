@@ -27,6 +27,7 @@ ROBOT_MODELS = {
     "single_piper": ("robot.single_piper_robot", "SinglePiperRobot"),
     "rm_mobile": ("robot.mobile_base_robot", "MobileBaseRobot"),
     "single_rm_mobile": ("robot.single_rm_mobile_robot", "SingleRmMobileRobot"),
+    "sim_single_rm_mobile": ("robot.sim_single_rm_mobile_robot", "SimSingleRmMobileRobot"),
     "test_robot": ("robot.test_robot", "TestRobot"),
 }
 

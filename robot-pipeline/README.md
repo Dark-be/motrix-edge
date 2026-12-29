@@ -11,6 +11,7 @@
 -   `single_piper.yml`：单 Piper 主从臂。
 -   `mobile_base.yml`：WATER 轮式底盘导航。
 -   `single_rm_mobile.yml`：RM65 单臂、WATER 底盘与可选腕部 RealSense；现场填写机械臂 TCP 偏移、底盘地址和 UDP 监听端口。
+-   `sim_single_rm_mobile.yml`：MotrixSim 单 RM 臂、WATER 底盘、升降台及腕部 RGB-D 相机，默认打开原生观察窗口。
 -   `test_robot.yml`：无需硬件的双臂三相机演示机型，头部相机提供合成深度。
 
 `robot.controllers` 和 `robot.sensors` 以组件名为键。每个控制器自行解析端口、MIT、重力、IK 和限速配置；执行臂的 `control.init_joint` 是 `robot reset` 提交的六关节目标，可在机器档案中单独覆盖。每个相机自行解析分辨率、帧率及深度对齐设置。机器档案放在 `$MOTRIX_ROBOT_PIPELINE_DIR/config/robot/<machine>.yml`，按配置树深合并，适合填入现场端口和相机序列号。缺少必需连接参数时启动会报错。
@@ -155,3 +156,51 @@ uv run pytest
 `robot.align_base_to_tool` 接收新的 `arm_base` 点及可选 `surface_offset_m`（0–0.03 m），根据当前夹持中心计算短距离直行底盘动作；返回 `ready`、`move` 或带原因的 `reposition_required`。`move` 含底盘命令回执，调用方等待 `base.move_delta_status` 后重新测量。侧向、工具高度或姿态不合适时不会猜测绕行路线。操作需要底盘、升降台、机械臂停稳，并有 `T_base_arm` 标定。
 
 这些接口只提供单步几何和执行结果。选取商品、连续观察、夹爪闭合、回撤以及确认物品是否仍在夹爪之间由任务层编排。机械臂端点求解与短距离底盘动作不检查完整碰撞路径。
+
+## MotrixSim 单 RM 仿真
+
+`sim_single_rm_mobile` 与真机共享 `arm`、`base`、`camera/wrist`、`map_tracking`、`scene` 契约，额外提供 `lift.position_target`（米，0–1.05）。仿真控制器、传感器与共享世界都在本项目内；Edge 和 Console 不需要仿真分支。
+
+现有仿真夹爪使用独立 TCP `[0, 0, 0.130]` m，真机保持原标定。几何依据见 [RM 模型说明](assets/robots/rm_mobile/README.md)。可读取 `arm.grip_center` 及 `arm.gripper`；开度残差只能作为夹持线索，物品身份与留存仍需重新观察。
+
+在 `robot-pipeline/` 执行：
+
+```bash
+uv sync --extra simulation
+bash scripts/start.sh
+# 在菜单选择 sim_single_rm_mobile.yml，也可直接指定：
+bash scripts/start.sh sim_single_rm_mobile
+```
+
+沿用本目录的统一启动脚本，菜单自动列出仿真配置。首次使用先安装上述 simulation 可选依赖；仓库根目录的同名脚本用于启动 Edge，不是机器人选型入口。
+
+机器人默认监听 `127.0.0.1:8090`，与真机使用相同端口。Edge 保持默认 `adapter.host: 127.0.0.1`、`adapter.port: 8090`，切换机型只需停止当前机器人进程，再启动真机或仿真配置；同机同端口只能运行其中一个。跨主机部署时修改 bind 地址和 Edge 地址，Console 继续连接该 Edge。不要把原真机机器档案叠加到仿真配置。机器人接口仍是 `/v2/discover`、`/v2/commands`、`/v2/observations`、`/v2/streams`。
+
+示例配置默认设置 `robot.simulation.viewer: true`，启动服务即在仿真电脑弹出原生观察窗口：左键拖动旋转、右键拖动平移、滚轮缩放。该系统相机独立于腕部相机，移动观察视角不会改变腕部图像或标定。即使没有相机订阅，窗口也会持续更新。关闭窗口后服务报告渲染错误并停止推进仿真，重启服务恢复。需要桌面显示环境；无桌面部署将该项设为 `false`，仅使用离屏相机。
+
+```json
+{"component":"base","operation":"move_delta","target":{"forward_m":0.1}}
+{"component":"lift","operation":"position_target","target":0.4}
+{"component":"arm","operation":"joint_target","target":[0.1,0,0,0,0,0]}
+```
+
+`base.navigate_to_pose` 使用地图 `simulation`、楼层 `0`，坐标范围为 [-5,5) 米；使用转向—直行局部控制，不包含 SLAM 或全局避障，阻挡可能导致超时。`map_pose` 明确标为仿真真值。`robot.track_map_target` 与真机复用组合逻辑，并随升降高度更新装配外参。
+
+唯一物理世界按 `simulation.timestep_s` 固定步长推进；不足一个物理步长的控制时间累计保留，查询与渲染不推进时间。默认底盘起点距货架前沿约 3 m；每次启动或场景重置时，50 件商品在各自标称位置周围随机偏移至多 5 cm。`simulation.scene_seed` 可固定布局。
+
+仿真机型通过现有 `POST /v2/commands` 提供 `robot.reset_scene`；它停止当前动作、清空旧快照并重建物理世界，恢复底盘、机械臂、夹爪和升降台初始状态。并发的命令、观测和相机流会等待重置完成，再读取新场景。`target: null` 使用配置种子（未配置则重新抽样）；`target: {"seed": 148}` 临时指定可复现布局。同步结果含 `scene_seed` 和 `base_pose`，服务地址不变。真机不暴露该操作；普通 `robot reset` 沿用原有设备复位语义。
+
+```bash
+curl -X POST 'http://127.0.0.1:8090/v2/commands' -H 'Content-Type: application/json' \
+  -d '{"component":"robot","operation":"reset_scene","target":null}'
+```
+
+相机提供 RGB、与彩色图对齐的数值深度、内参、JPEG/16 位 PNG 流及 `scene.snapshot`。深度通过同一世界状态下的射线查询生成，表示光学 Z 距离；仿真 `depth_scale_m=0.001`，0 表示无效，范围 0.02–20 m。射线使用碰撞几何，可能与显示网格表面不同，不模拟真实深度相机噪声。可用相机配置 `depth: false` 关闭深度。RGB 流不计算深度；`scene.snapshot` 仅返回彩色图，并冻结场景供所选像素按需射线查询（`camera.depth_query.mode=on_demand`）。显式读取完整 frame 或 depth 流仍计算全帧深度，会占用世界锁，不保证实时帧率。需要有效 Vulkan 渲染环境；无 GPU 可按[官方软件渲染文档](https://motrixsim.readthedocs.io/en/latest/user_guide/render/headless_cpu.html)使用 Mesa lavapipe，速度较慢。纯动力学测试可删除 sensors 和 scene 配置。
+
+MotrixSim 是可选依赖；真机关节控制无需安装。现有 RM/Piper 笛卡尔 FK/IK（及依赖它的重力计算）仍使用 MotrixSim，启用这些能力时安装 `--extra kinematics`。模型来源、坐标、近似和重建方式见[资源说明](assets/robots/rm_mobile/README.md)。
+
+机械臂显示使用与运动学同版本的官方完整 STL 网格；默认场景包含横向连续的五组五层货架及 6 类、共 50 件可碰撞商品，每层单排两件、按品类分区，使用内网资产的网格和贴图，见[商超资源说明](assets/objects/market/README.md)。夹爪采用内网 4C2 的七个精细网格和六关节联动，保留现有开合接口，见[夹爪近景](assets/scenes/previews/rm_gripper.png)。RM 与商超模型遵循 Piper 的 `mjcf/<模型>/resources/src/<来源包>/` 资源布局。
+
+![仿真机器人与多层商品货架](assets/scenes/previews/single_rm_mobile.png)
+
+实现依据：[官方执行器文档](https://motrixsim.readthedocs.io/en/latest/user_guide/kinematics/actuator.html)、[官方相机文档](https://motrixsim.readthedocs.io/en/latest/user_guide/render/camera.html)、[离屏示例](https://github.com/Motphys/motrixsim-docs/blob/main/examples/viewer/headless.py)。
