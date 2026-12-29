@@ -161,7 +161,7 @@ def solve_ik(
             return IkResult(True, q.copy(), initial_pos_err, initial_rot_err, 0, "", 0.0)
 
         # MotrixSim 使用一个组合残差作为停止条件；用更严格的用户容差驱动迭代，结束后再分别核验。
-        tolerance = max(min(pos_tol, rot_tol), np.finfo(np.float64).eps)
+        tolerance = max(min(pos_tol, rot_tol, 1e-4), np.finfo(np.float64).eps)
         residual = float("inf")
         try:
             solved = kinematics.solve_dls(

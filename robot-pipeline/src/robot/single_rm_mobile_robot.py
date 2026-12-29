@@ -25,13 +25,14 @@ from robot.base_robot import BaseRobot
 from robot.calibration.frames import load_frames
 from robot.composition.map_tracking import MapTargetTracker, MapTrackingSensor
 from robot.composition.scene_snapshot import SceneSnapshot
+from robot.composition.tool_alignment import base_tool_delta, target_center_from_surface
 from robot.controller.rm_controller import RmController
 from robot.controller.water_base_controller import WaterBaseController
 from robot.sensor.realsense_camera_sensor import RealsenseCameraSensor
 
 
 class SingleRmMobileRobot(BaseRobot):
-    OPERATIONS = ("track_map_target",)
+    OPERATIONS = ("track_map_target", "prepare_level_tool", "align_base_to_tool")
     _ARM_TAKEOVER_OPERATIONS = frozenset(
         {"joint_target", "joint_delta", "pose_target", "pose_delta", "tcp_delta", "track_target"}
     )
@@ -44,6 +45,7 @@ class SingleRmMobileRobot(BaseRobot):
         map_tracking = config.get("map_tracking", {})
         if not isinstance(map_tracking, dict) or set(map_tracking) - {"T_base_arm"}:
             raise ValueError("robot.map_tracking only accepts T_base_arm")
+        self._base_arm_mount = map_tracking.get("T_base_arm")
         self._map_tracker = MapTargetTracker(
             read_map_pose=self._read_map_pose,
             set_arm_target=self._set_arm_target,
@@ -119,18 +121,70 @@ class SingleRmMobileRobot(BaseRobot):
         """Read the base map pose directly; the map poller is read-only and lock-free."""
         return self.controllers["base"].read("map_pose")
 
+    def _read_mount_transform(self):
+        if self._base_arm_mount is None:
+            raise RuntimeError("tool alignment requires calibrated T_base_arm")
+        return self._base_arm_mount
+
     def _set_arm_target(self, point: np.ndarray | None) -> None:
         with self._controller_locks["arm"]:
             self.controllers["arm"].execute("track_target", None if point is None else point.tolist())
 
-    def execute(self, component: str, operation: str, target: Any) -> Any:
+    def _execute_component(self, component, operation, target):
         if self.ready and component == "arm" and operation in self._ARM_TAKEOVER_OPERATIONS:
             with self._motion_lock:
                 self._map_tracker.cancel(clear_arm=True)
                 return super().execute(component, operation, target)
         return super().execute(component, operation, target)
 
+    def execute(self, component: str, operation: str, target: Any) -> Any:
+        if component == "arm" and operation in self._ARM_TAKEOVER_OPERATIONS:
+            return self._execute_component(component, operation, target)
+        return super().execute(component, operation, target)
+
     def execute_robot(self, operation: str, target: Any) -> Any:
+        if operation == "prepare_level_tool":
+            if not isinstance(target, dict) or set(target) != {"point"}:
+                raise ValueError("prepare_level_tool requires an arm_base point")
+            base = self.controllers["base"]
+            if any(
+                base.read(name)["state"] in {"accepted", "running"}
+                for name in ("move_delta_status", "navigation_status")
+            ):
+                raise RuntimeError("stop the base before positioning the tool")
+            if "lift" in self.controllers and self.controllers["lift"].read("control").get("moving"):
+                raise RuntimeError("stop the lift before positioning the tool")
+            arm = self.controllers["arm"]
+            with self._controller_locks["arm"]:
+                posture = arm.plan_level_tool(target["point"])
+                self._map_tracker.cancel(clear_arm=False)
+                receipt = arm.execute("joint_target", posture["joint"])
+            return {**receipt, "posture": {key: value for key, value in posture.items() if key != "joint"}}
+        if operation == "align_base_to_tool":
+            if not isinstance(target, dict) or set(target) - {"point", "surface_offset_m"} or "point" not in target:
+                raise ValueError("align_base_to_tool requires an arm_base point and optional surface offset")
+            base = self.controllers["base"]
+            if any(
+                base.read(name)["state"] in {"accepted", "running"}
+                for name in ("move_delta_status", "navigation_status")
+            ):
+                raise RuntimeError("stop the base before tool alignment")
+            if "lift" in self.controllers and self.controllers["lift"].read("control").get("moving"):
+                raise RuntimeError("stop the lift before tool alignment")
+            arm = self.controllers["arm"]
+            with self._controller_locks["arm"]:
+                if arm.read("tracking")["enabled"] or arm.read("move_status")["state"] in {"accepted", "running"}:
+                    raise RuntimeError("wait for the arm and stop tracking before tool alignment")
+                joint = arm.read("joint")
+                center, source, _ = arm.grip_center(joint)
+                axis = arm.tcp_transform(joint)[:3, 2]
+                target_point = target_center_from_surface(target, axis)
+                alignment = base_tool_delta(target_point, center, axis, self._read_mount_transform())
+            alignment["grip_center_source"] = source
+            alignment["target_point"] = target_point.tolist()
+            if alignment["state"] == "move":
+                alignment["base_move"] = base.execute("move_delta", {**alignment["delta"], "timeout_s": 20.0})
+            return alignment
         if operation == "pixel_to_point":
             return self.sensors["scene"].pixel_to_point(target)
         if operation == "pixels_to_points":

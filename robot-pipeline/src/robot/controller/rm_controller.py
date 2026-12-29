@@ -38,7 +38,7 @@ from robot.kinematics.transforms import (
 )
 
 from .controller import Controller
-from .rm.grasp_planning import plan_rm_grasp
+from .rm.level_tool import plan_level_tool
 from .rm.move_feedback import JointMoveFeedback
 from .rm.protocol import RmArmChannel, RmUdpMonitor, build_gripper_position, build_movej_canfd
 from .rm.tool_camera_tracking import TRACK_MAX_OPTICAL_ERROR_RAD, camera_tracking_metrics, camera_tracking_step
@@ -57,10 +57,9 @@ class RmController(Controller):
         "pose_delta",
         "tcp_delta",
         "track_target",
-        "plan_grasp",
     )
-    OBSERVATIONS = ("joint", "gripper", "pose", "control", "tracking", "move_status")
-    FRAMES = {"pose": "arm_base", "tracking": "arm_base"}
+    OBSERVATIONS = ("joint", "gripper", "pose", "grip_center", "control", "tracking", "move_status")
+    FRAMES = {"pose": "arm_base", "grip_center": "arm_base", "tracking": "arm_base"}
 
     def __init__(self, name: str, config: dict[str, Any], *, arm=None, udp=None, kinematics=None):
         super().__init__(name)
@@ -134,7 +133,7 @@ class RmController(Controller):
         self.arm.send_json(frame)
 
     def set_tool_camera_calibration(self, transform: np.ndarray, *, gravity_down_arm: np.ndarray | None = None) -> None:
-        """Configure static tool-camera geometry for pointing and local grasp IK."""
+        """Configure static tool-camera geometry for pointing and level tool positioning."""
         matrix = np.asarray(transform, dtype=np.float64)
         if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
             raise ValueError("tracking camera transform must be a finite 4x4 matrix")
@@ -236,6 +235,15 @@ class RmController(Controller):
             return (self._gripper_position - 1) / 999.0
         if observation == "pose":
             return pose7_to_pose6(self._tcp_pose7(self.read("joint")))
+        if observation == "grip_center":
+            joint = self.read("joint")
+            point, source, spacing = self.grip_center(joint)
+            return {
+                "point": point.tolist(),
+                "axis": self.tcp_transform(joint)[:3, 2].tolist(),
+                "source": source,
+                "finger_spacing_m": spacing,
+            }
         if observation == "control":
             return {
                 "max_joint_speed_rad_s": self.max_joint_speed_rad_s,
@@ -341,31 +349,42 @@ class RmController(Controller):
         flange_pose7[:3] -= quat_xyzw_to_matrix(flange_pose7[3:]) @ self._tcp_offset
         return flange_pose7
 
-    def _solve_ik(self, target_pose7: np.ndarray, seed: np.ndarray) -> np.ndarray:
+    def _solve_ik(
+        self, target_pose7: np.ndarray, seed: np.ndarray, *, tolerance: dict[str, float] | None = None
+    ) -> np.ndarray:
         fallback_seeds = tuple(
             candidate
             for candidate in (self.init_joint, self.kinematics.joint_limits.mean(axis=1))
             if candidate is not None and not np.allclose(candidate, seed, atol=1e-6)
         )
-        result = solve_ik(self.kinematics, target_pose7, seed, fallback_seeds=fallback_seeds, **self.ik_config)
+        options = {**self.ik_config, **(tolerance or {})}
+        result = solve_ik(self.kinematics, target_pose7, seed, fallback_seeds=fallback_seeds, **options)
         if not result.ok or result.q is None:
             raise ValueError(f"RM IK failed: {result.describe()}")
         return self._vector(result.q, "IK result")
 
+    def grip_center(self, joint):
+        """Hardware uses the configured TCP until pad geometry is calibrated."""
+        return self.tcp_transform(joint)[:3, 3], "calibrated_tcp_proxy", None
+
+    def plan_level_tool(self, point: Any) -> dict[str, Any]:
+        """Prepare grip height and level orientation before the base approaches."""
+        if self._tool_camera_transform is None:
+            raise ValueError("level tool positioning requires calibrated gravity and wrist camera")
+        target = self._point(point, "tool target")
+        joint = self.read("joint")
+        return plan_level_tool(
+            self.kinematics,
+            target,
+            joint,
+            self._tcp_pose7(joint),
+            self._tcp_offset,
+            self._gravity_down_arm,
+            self.grip_center,
+            self._solve_ik,
+        )
+
     def execute(self, operation: str, target: Any) -> dict[str, Any]:
-        if operation == "plan_grasp":
-            if self._tool_camera_transform is None:
-                raise ValueError("plan_grasp requires calibrated wrist camera")
-            return plan_rm_grasp(
-                self.kinematics,
-                target,
-                self.read("joint"),
-                self._tcp_offset,
-                self._tool_camera_transform,
-                self._gravity_down_arm,
-                ik_config=self.ik_config,
-                initial_joint=self.init_joint,
-            )
         if operation == "track_target":
             if target is None:
                 self.stop()

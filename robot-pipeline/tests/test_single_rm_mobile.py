@@ -1,3 +1,17 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Product and Trade Secret source code contains trade secrets of Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
 """Offline checks for RM arm packets and the arm/base component boundary."""
 
 import math
@@ -240,8 +254,10 @@ def test_rm65_pose_round_trip_and_mobile_composition():
     )
     manifest = robot.manifest()
     assert set(manifest["components"]) == {"arm", "base", "map_tracking"}
-    assert {operation["name"] for operation in manifest["components"]["arm"]["operations"]} >= {"plan_grasp"}
-    assert manifest["compositions"] == [{"name": "track_map_target"}]
+    assert {item["name"] for item in manifest["compositions"]} == {
+        "track_map_target", "prepare_level_tool", "align_base_to_tool"
+    }
+    assert "grip_center" in {item["name"] for item in manifest["components"]["arm"]["observations"]}
     assert manifest["components"]["map_tracking"]["observations"] == [{"name": "status"}]
     assert {item["name"] for item in manifest["components"]["arm"]["operations"]} >= {
         "joint_target",
@@ -253,3 +269,45 @@ def test_rm65_pose_round_trip_and_mobile_composition():
         "move_delta",
         "stop",
     }
+
+
+def test_tool_alignment_reports_lateral_offset_without_moving(monkeypatch):
+    robot = build_robot(
+        {
+            "type": "single_rm_mobile",
+            "name": "rm01",
+            "controllers": {
+                "arm": RM_CONFIG,
+                "base": {"driver": "water", "host": "192.0.2.11", "port": 31001},
+            },
+        }
+    )
+    robot.ready = True
+    robot._base_arm_mount = np.array([[0, 0, 1, 0.1], [0, -1, 0, 0], [1, 0, 0, 0.6], [0, 0, 0, 1]], dtype=float)
+    arm, base = robot.controllers["arm"], robot.controllers["base"]
+    monkeypatch.setattr(base, "read", lambda name: {"state": "idle"})
+
+    def arm_read(name):
+        if name == "tracking":
+            return {"enabled": False}
+        if name == "move_status":
+            return {"state": "idle"}
+        return np.zeros(6)
+
+    monkeypatch.setattr(arm, "read", arm_read)
+    monkeypatch.setattr(arm, "grip_center", lambda joint: (np.array([0.3, 0, 0.5]), "model", None))
+    monkeypatch.setattr(arm, "tcp_transform", lambda joint: np.eye(4))
+    result = robot.execute("robot", "align_base_to_tool", {"point": [0.3, -0.08, 0.6]})
+    assert result["reason"] == "lateral_route_required"
+    assert result["state"] == "reposition_required"
+
+
+def test_level_tool_requires_explicit_gravity_calibration(measured_motion):
+    controller, _, _, _, channel = measured_motion
+    receipt = controller.execute("joint_target", [0.2, 0, 0, 0, 0, 0])
+    before = controller.read("move_status")
+    with pytest.raises(ValueError, match="calibrated gravity"):
+        controller.plan_level_tool([0.3, 0, 0.4])
+    assert controller.read("move_status") == before
+    assert controller.read("move_status")["move_id"] == receipt["move_id"]
+    assert channel.sent == []

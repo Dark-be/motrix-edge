@@ -1,3 +1,17 @@
+# Confidential Information of Motphys. Not for disclosure or distribution without Motphys's prior
+# written consent.
+#
+# This software contains code, techniques and know-how which is confidential and proprietary to
+# Motphys.
+#
+# Product and Trade Secret source code contains trade secrets of Motphys.
+#
+# Copyright (C) 2020-2026 Motphys Technology Co., Ltd. All Rights Reserved.
+#
+# This software belongs to the Intellectual Property of Motphys. Use of this software is subject to
+# the terms and conditions in the license file accompanying. You may not use this software except
+# in compliance with the license file.
+
 """Synchronized scene snapshots, hand-eye calibration, and coordinate transforms."""
 
 import base64
@@ -426,7 +440,7 @@ def test_pixel_query_invalid_depth_alignment_expiry_and_eviction(monkeypatch):
     [
         ("depth_scale_m", None, "depth_scale"),
         ("depth_scale_m", float("nan"), "depth_scale"),
-        ("model", "inverse_brown_conrady", "unsupported distortion"),
+        ("model", "ftheta", "unsupported distortion"),
     ],
 )
 def test_pixel_query_rejects_unusable_calibration(monkeypatch, field, value, error):
@@ -440,6 +454,28 @@ def test_pixel_query_rejects_unusable_calibration(monkeypatch, field, value, err
     snapshot = scene.read("snapshot")
     with pytest.raises(ValueError, match=error):
         scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 2, "v": 2, "frame": "camera"})
+
+
+def test_pixel_query_accepts_inverse_brown_conrady_with_zero_coefficients(monkeypatch):
+    scene, driver = _scene_for_pixels()
+    intrinsics = _intrinsics()
+    intrinsics["color"]["model"] = "inverse_brown_conrady"
+    monkeypatch.setattr(driver, "get_intrinsics", lambda: intrinsics)
+    snapshot = scene.read("snapshot")
+    result = scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 3, "v": 2, "frame": "camera"})
+    np.testing.assert_allclose(result["point"], [0.25, 0.0, 1.0])
+
+
+def test_pixel_query_deprojects_inverse_brown_conrady(monkeypatch):
+    scene, driver = _scene_for_pixels()
+    intrinsics = _intrinsics()
+    intrinsics["color"].update({"model": "inverse_brown_conrady", "coeffs": [0.1, -0.05, 0.002, -0.003, 0.01]})
+    monkeypatch.setattr(driver, "get_intrinsics", lambda: intrinsics)
+    snapshot = scene.read("snapshot")
+    result = scene.pixel_to_point({"snapshot_id": snapshot["snapshot_id"], "u": 3, "v": 2, "frame": "camera"})
+    np.testing.assert_allclose(
+        result["point"], [0.24906520545482635, -0.00012351115583442152, 1.0], rtol=1e-6, atol=1e-9
+    )
 
 
 def test_hardware_assembly_exposes_same_pixel_command_over_http(monkeypatch):
