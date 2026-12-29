@@ -34,6 +34,36 @@ from robot.sensor.sensor import Sensor
 
 ARM_MOVING_TOL_RAD = 0.01
 
+_INVERSE_BROWN_CONRADY_ITERATIONS = 10
+
+
+def _undistort_pixel_xy(u: int, v: int, intrinsics: dict, model: str, coeffs: np.ndarray) -> np.ndarray:
+    """Undistort a pixel into normalized camera coordinates for a supported distortion model."""
+    if model == "brown_conrady":
+        k = intrinsics
+        matrix = np.array([[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], dtype=float)
+        return cv2.undistortPoints(np.array([[[u, v]]], dtype=float), matrix, coeffs)[0, 0]
+    fx, fy, cx, cy = (float(intrinsics[key]) for key in ("fx", "fy", "cx", "cy"))
+    x = (float(u) - cx) / fx
+    y = (float(v) - cy) / fy
+    x0, y0 = x, y
+    k1, k2, p1, p2, k3 = (float(value) for value in coeffs)
+    for _ in range(_INVERSE_BROWN_CONRADY_ITERATIONS):
+        r2 = x * x + y * y
+        radial = 1.0 + ((k3 * r2 + k2) * r2 + k1) * r2
+        if radial == 0.0 or not np.isfinite(radial):
+            raise ValueError("invalid distortion coefficients")
+        icdist = 1.0 / radial
+        xq = x / icdist
+        yq = y / icdist
+        delta_x = 2.0 * p1 * xq * yq + p2 * (r2 + 2.0 * xq * xq)
+        delta_y = 2.0 * p2 * xq * yq + p1 * (r2 + 2.0 * yq * yq)
+        x = (x0 - delta_x) * icdist
+        y = (y0 - delta_y) * icdist
+    if not (np.isfinite(x) and np.isfinite(y)):
+        raise ValueError("invalid distortion coefficients")
+    return np.array([x, y], dtype=float)
+
 
 class SnapshotArm(Protocol):
     """Only arm state and local FK are needed to compose a snapshot."""
@@ -141,14 +171,12 @@ class SceneSnapshot(Sensor):
             coeffs = np.asarray(intrinsics.get("coeffs", [0] * 5), dtype=float)
             if coeffs.shape != (5,) or not np.all(np.isfinite(coeffs)):
                 raise ValueError("invalid distortion coefficients")
-            if model not in ("none", "brown_conrady"):
+            if model not in ("none", "brown_conrady", "inverse_brown_conrady"):
                 raise ValueError(f"unsupported distortion model {model!r}")
+            if model == "none" and np.any(coeffs):
+                raise ValueError("nonzero distortion with model none")
             if np.any(coeffs):
-                if model == "none":
-                    raise ValueError("nonzero distortion with model none")
-                k = intrinsics
-                matrix = np.array([[k["fx"], 0, k["cx"]], [0, k["fy"], k["cy"]], [0, 0, 1]], dtype=float)
-                xy = cv2.undistortPoints(np.array([[[u, v]]], dtype=float), matrix, coeffs)[0, 0]
+                xy = _undistort_pixel_xy(u, v, intrinsics, model, coeffs)
                 point = np.array([xy[0] * z, xy[1] * z, z])
             if frame == "arm_base":
                 point = transform_point(np.asarray(snapshot["calibration"]["T_arm_cam"]), point)
